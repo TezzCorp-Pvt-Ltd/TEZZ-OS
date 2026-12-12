@@ -61,6 +61,23 @@ class Guest:
         self.call("send-key", keys=[{"type": "qcode", "data": key} for key in keys], **{"hold-time": 35})
         sleep(0.09)
 
+    def hold_key(self, key):
+        self.call("input-send-event", events=[
+            {"type": "key", "data": {"key": {"type": "qcode", "data": key}, "down": True}},
+        ])
+        sleep(0.1)
+
+    def reconnect(self, device, port):
+        kind = device.removeprefix("nova-")
+        previous = self.log()
+        self.call("device_del", id=device)
+        self.until(lambda: self.log().count("xHCI boot input detached") >
+                   previous.count("xHCI boot input detached"), kind + " removal")
+        self.call("device_add", driver="usb-kbd" if kind == "keyboard" else "usb-mouse",
+                  id=device, bus="xhci.0", port=str(port))
+        attached = f"xHCI boot {kind} attached"
+        self.until(lambda: self.log().count(attached) > previous.count(attached), kind + " reattachment")
+
     def type(self, text):
         names = {"\n": "ret", " ": "spc", "/": "slash", ".": "dot", "-": "minus"}
         for character in text:
@@ -107,10 +124,15 @@ def region(frame, x, y, width, height):
                     for row in range(y, y + height))
 
 
-def verify(guest, usb):
+def verify(guest, usb, empty_usb):
     guest.until(lambda: "Type 'help'" in guest.log(), "Nova shell startup")
     assert "PIT timer delivery verified" in guest.log(), "Nova did not receive a hardware timer IRQ"
     if usb:
+        if empty_usb:
+            assert "xHCI boot keyboard attached" not in guest.log(), guest.log()
+            guest.call("device_add", driver="usb-kbd", id="nova-keyboard", bus="xhci.0", port="1")
+            guest.call("device_add", driver="usb-mouse", id="nova-mouse", bus="xhci.0", port="2")
+            guest.until(lambda: "xHCI boot mouse attached" in guest.log(), "mouse on initially empty controller")
         assert "xHCI boot keyboard attached" in guest.log(), guest.log()
         assert "xHCI boot mouse attached" in guest.log(), guest.log()
     guest.capture("shell-start")
@@ -129,6 +151,10 @@ def verify(guest, usb):
     guest.until(timer_painted, "scheduled ready color in the desktop")
     initial = guest.capture("desktop-ready")
     field = (left + 10, top + 86, 120, 32)
+    if usb:
+        guest.hold_key("shift")
+        guest.reconnect("nova-keyboard", 1)
+        guest.reconnect("nova-keyboard", 1)
     guest.type("nova42x")
     guest.key("backspace")
     typed = guest.capture("desktop-note")
@@ -148,6 +174,12 @@ def verify(guest, usb):
     guest.click()
     guest.until(lambda: region(guest.capture(), *sample) == system_color, "taskbar raises System")
     guest.move_to(system_x + 50, system_y - 14, width, height)
+    if usb:
+        guest.button(True)
+        guest.reconnect("nova-mouse", 2)
+        guest.move(10, 0)
+        assert region(guest.capture(), *sample) == system_color, "Detached mouse left a captured drag"
+        guest.move(-10, 0)
     guest.button(True)
     guest.move(100, -60)
     guest.button(False)
@@ -202,10 +234,13 @@ def main():
     args.add_argument("--vars", type=Path)
     args.add_argument("--disk", action="store_true")
     args.add_argument("--usb", action="store_true", help="Disable PS/2 and use an xHCI keyboard and mouse")
+    args.add_argument("--empty-usb", action="store_true", help="Attach the xHCI devices after the shell starts")
     args.add_argument("--timeout", type=float, default=85)
     settings = args.parse_args()
     if bool(settings.firmware) != bool(settings.vars):
         args.error("--firmware and --vars are required together")
+    if settings.empty_usb and not settings.usb:
+        args.error("--empty-usb requires --usb")
     image = settings.image.resolve(strict=True)
     destination = settings.out.resolve()
     destination.mkdir(parents=True, exist_ok=True)
@@ -217,7 +252,10 @@ def main():
         "-serial", "file:" + serial.as_posix(), "-vga", "std",
     ]
     if settings.usb:
-        command += ["-device", "qemu-xhci,id=xhci", "-device", "usb-kbd,bus=xhci.0", "-device", "usb-mouse,bus=xhci.0"]
+        command += ["-device", "qemu-xhci,id=xhci"]
+        if not settings.empty_usb:
+            command += ["-device", "usb-kbd,bus=xhci.0,port=1,id=nova-keyboard",
+                        "-device", "usb-mouse,bus=xhci.0,port=2,id=nova-mouse"]
     if settings.firmware:
         nvram = destination / "vars.fd"
         copyfile(settings.vars, nvram)
@@ -231,7 +269,7 @@ def main():
         with Popen(command, stdin=PIPE, stdout=PIPE, stderr=log) as process:
             try:
                 guest = Guest(process, destination, settings.timeout)
-                verify(guest, settings.usb)
+                verify(guest, settings.usb, settings.empty_usb)
             finally:
                 if process.poll() is None:
                     process.terminate()
@@ -247,7 +285,9 @@ def main():
                       "checks": ["console", "framebuffer", "timer", "typing", "backspace", "mouse",
                                  "overlap", "focus isolation", "Alt+Tab", "taskbar", "window drag, cancellation and close",
                                  "VFS save and reload", "reopen", "keyboard exit", "shell restore",
-                                 "SDK and framebuffer reporting", "package failure status"]}, indent=2))
+                                 "SDK and framebuffer reporting", "package failure status"] +
+                                (["xHCI keyboard and mouse hotplug with held input"] if settings.usb else []) +
+                                (["initially empty xHCI controller"] if settings.empty_usb else [])}, indent=2))
 
 
 if __name__ == "__main__":

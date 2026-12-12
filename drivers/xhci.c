@@ -22,9 +22,11 @@ enum { MMIO_SIZE = 65536, PAGE = 4096, RING_SIZE = 64, DEVICES = 4, SCRATCH_LIMI
 enum { CYCLE = 1, TYPE_SHIFT = 10, IOC = 32, IDT = 64 };
 enum { NORMAL = 1, SETUP = 2, DATA = 3, STATUS = 4, LINK = 6, ENABLE_SLOT = 9,
        DISABLE_SLOT = 10, ADDRESS_DEVICE = 11, CONFIGURE_EP = 12, EVALUATE = 13,
-       TRANSFER_EVENT = 32, COMMAND_EVENT = 33 };
+       TRANSFER_EVENT = 32, COMMAND_EVENT = 33, PORT_EVENT = 34 };
 enum { PORT_CONNECTED = 1, PORT_ENABLED = 2, PORT_RESET = 16, PORT_POWER = 512,
-       PORT_CHANGES = 0xfe0000, SUCCESS = 1, SHORT_PACKET = 13 };
+       PORT_CONNECT_CHANGE = 1u << 17, PORT_CHANGES = 0xfe0000,
+       PORT_WRITABLE = PORT_POWER | (3u << 14) | (7u << 25),
+       SUCCESS = 1, SHORT_PACKET = 13 };
 
 typedef struct { uint64_t parameter; uint32_t status, control; } Trb;
 typedef struct { uint64_t base; uint32_t length, pad; } Segment;
@@ -57,7 +59,11 @@ static uint64_t dma_base;
 static size_t dma_pages;
 static Ring commands;
 static Device devices[DEVICES];
-static unsigned entry_size, event_index, event_cycle, attached, port_power_control;
+static unsigned entry_size, event_index, event_cycle, port_count, slot_count, port_power_control;
+static int ports_dirty;
+static uint8_t attempted_port[256], held_keys[384];
+
+static void dispatch_event(const Trb *message);
 
 _Static_assert(sizeof(Trb) == 16 && sizeof(Segment) == 16, "xHCI ring layout");
 
@@ -132,10 +138,12 @@ static int completion(unsigned type, uint64_t parameter, Trb *result){
     int64_t deadline = pit__uptime_ms() + 700;
     do {
         Trb entry;
-        if(event(&entry) && ((entry.control >> TYPE_SHIFT) & 63) == type &&
-           entry.parameter == parameter){
-            if(result) *result = entry;
-            return entry.status >> 24;
+        if(event(&entry)){
+            if(((entry.control >> TYPE_SHIFT) & 63) == type && entry.parameter == parameter){
+                if(result) *result = entry;
+                return entry.status >> 24;
+            }
+            dispatch_event(&entry);
         }
         __asm__ volatile("pause");
     } while(pit__uptime_ms() < deadline);
@@ -321,39 +329,101 @@ static int controller(uint64_t bar, unsigned *ports, unsigned *slots){
 
 static unsigned root_port(unsigned port){ return 0x400 + (port - 1u) * 16; }
 
-static void probe_ports(unsigned ports, unsigned slots){
+static void power_ports(void){
     if(port_power_control){
-        for(unsigned port = 1; port <= ports; ++port){
+        for(unsigned port = 1; port <= port_count; ++port){
             unsigned offset = root_port(port);
-            if(!(read32(operational,offset) & PORT_POWER)) write32(operational,offset,PORT_POWER);
+            uint32_t state = read32(operational,offset);
+            if(!(state & PORT_POWER)) write32(operational,offset,(state & PORT_WRITABLE) | PORT_POWER);
         }
     }
-    for(unsigned port = 1; port <= ports && attached < DEVICES; ++port){
+}
+
+static unsigned mouse_buttons(void){
+    unsigned buttons = 0;
+    for(unsigned index = 0; index < DEVICES; ++index){
+        if(devices[index].active && devices[index].protocol == 2) buttons |= devices[index].buttons;
+    }
+    return buttons;
+}
+
+static void keyboard(Device *dev, const uint8_t *report);
+
+static void release_input(Device *dev){
+    if(!dev->active) return;
+    unsigned buttons = mouse_buttons();
+    dev->active = 0;
+    if(dev->protocol == 1){
+        static const uint8_t empty[8];
+        keyboard(dev,empty);
+    }else if(buttons != mouse_buttons()){
+        mouse__inject_relative(0,0,mouse_buttons(),0);
+    }
+    serial__log("USB","xHCI boot input detached");
+}
+
+static void detach(Device *dev){
+    release_input(dev);
+    /* A slot can still own DMA after a failed Disable Slot command. */
+    if(command(DISABLE_SLOT,dev->slot,0,0)){
+        dma->dcbaa[dev->slot] = 0;
+        *dev = (Device){0};
+        ports_dirty = 1;
+    }
+}
+
+static void probe_port(unsigned port, unsigned index, uint32_t state){
+    unsigned offset = root_port(port);
+    attempted_port[port] = 1;
+    write32(operational,offset,(state & PORT_WRITABLE) | PORT_RESET);
+    if(!wait_bits(operational,offset,PORT_RESET | PORT_ENABLED,PORT_ENABLED,250)) return;
+    state = read32(operational,offset);
+    unsigned speed = (state >> 10) & 15;
+    /* A disconnect during reset belongs to the next reconciliation. */
+    if(!(state & PORT_CONNECTED) || (state & PORT_CONNECT_CHANGE)){
+        ports_dirty = 1;
+        return;
+    }
+    write32(operational,offset,state & (PORT_WRITABLE | PORT_CHANGES));
+    if(speed < 1 || speed > 3) return;
+    Trb result;
+    if(!command(ENABLE_SLOT,0,0,&result)) return;
+    unsigned slot = result.control >> 24;
+    if(slot == 0 || slot > slot_count) return;
+    Device *dev = &devices[index];
+    *dev = (Device){.memory = &dma->device[index],.port = port,.slot = slot,.speed = speed};
+    memset(dev->memory,0,sizeof(*dev->memory));
+    if(!attach(dev)){
+        detach(dev);
+        return;
+    }
+    arm_report(dev);
+    serial__log("USB",dev->protocol == 1 ? "xHCI boot keyboard attached" : "xHCI boot mouse attached");
+}
+
+static void reconcile_ports(void){
+    ports_dirty = 0;
+    for(unsigned port = 1; port <= port_count; ++port){
         unsigned offset = root_port(port);
         uint32_t state = read32(operational,offset);
-        if(!(state & PORT_CONNECTED) || ((state >> 10) & 15) > 3) continue;
-        write32(operational,offset,(state & PORT_POWER) | PORT_RESET);
-        if(!wait_bits(operational,offset,PORT_RESET | PORT_ENABLED,PORT_ENABLED,250)) continue;
-        state = read32(operational,offset);
-        unsigned speed = (state >> 10) & 15;
-        write32(operational,offset,state & (PORT_POWER | PORT_CHANGES));
-        if(speed < 1 || speed > 3) continue;
-        Trb result;
-        if(!command(ENABLE_SLOT,0,0,&result)) continue;
-        unsigned slot = result.control >> 24;
-        if(slot == 0 || slot > slots) continue;
-        Device *dev = &devices[attached];
-        *dev = (Device){.memory = &dma->device[attached],.port = port,.slot = slot,.speed = speed};
-        memset(dev->memory,0,sizeof(*dev->memory));
-        if(attach(dev)){
-            ++attached;
-            serial__log("USB",dev->protocol == 1 ? "xHCI boot keyboard attached" : "xHCI boot mouse attached");
-        }else{
-            if(!command(DISABLE_SLOT,slot,0,0)) break;
-            dma->dcbaa[slot] = 0;
+        if(state & PORT_CHANGES) write32(operational,offset,state & (PORT_WRITABLE | PORT_CHANGES));
+        int connected = (state & PORT_CONNECTED) != 0;
+        int changed = (state & PORT_CONNECT_CHANGE) != 0;
+        if(changed || !connected) attempted_port[port] = 0;
+        Device *existing = 0;
+        for(unsigned index = 0; index < DEVICES; ++index){
+            if(devices[index].slot && devices[index].port == port){ existing = &devices[index]; break; }
+        }
+        if(existing && (!existing->active || !connected || changed)){
+            detach(existing);
+            if(existing->slot) continue;
+            existing = 0;
+        }
+        if(existing || !connected || attempted_port[port] || ((state >> 10) & 15) > 3) continue;
+        for(unsigned index = 0; index < DEVICES; ++index){
+            if(!devices[index].slot){ probe_port(port,index,state); break; }
         }
     }
-    for(unsigned i = 0; i < attached; ++i) arm_report(&devices[i]);
 }
 
 int64_t NOVA_ABI nova_usb_init(void){
@@ -369,7 +439,12 @@ int64_t NOVA_ABI nova_usb_init(void){
         unsigned pci_command = (unsigned)pci__read_32(bus,dev,fn,4) & 65535;
         pci__write_32(bus,dev,fn,4,pci_command | 6);
         unsigned ports, slots;
-        if(controller(bar,&ports,&slots)) probe_ports(ports,slots);
+        if(controller(bar,&ports,&slots)){
+            port_count = ports;
+            slot_count = slots;
+            power_ports();
+            reconcile_ports();
+        }
         else{
             if(operational){
                 write32(operational,0,0);
@@ -378,13 +453,15 @@ int64_t NOVA_ABI nova_usb_init(void){
             pci__write_32(bus,dev,fn,4,pci_command);
             serial__log("USB","xHCI initialization unavailable");
         }
+        int attached = 0;
+        for(unsigned i = 0; i < DEVICES; ++i) attached += devices[i].active;
         return attached;
     }
     return 0;
 }
 
 int64_t NOVA_ABI nova_usb_has_mouse(void){
-    for(unsigned i = 0; i < attached; ++i)
+    for(unsigned i = 0; i < DEVICES; ++i)
         if(devices[i].active && devices[i].protocol == 2) return 1;
     return 0;
 }
@@ -403,7 +480,12 @@ static unsigned scan(unsigned usage){
 }
 
 static void deliver_key(unsigned code, unsigned release){
-    if(!code) return;
+    if(!code || code >= sizeof(held_keys)) return;
+    if(release){
+        if(held_keys[code] == 0 || --held_keys[code] != 0) return;
+    }else if(held_keys[code]++ != 0){
+        return;
+    }
     if(code & 0x100) keyboard__inject_scan(0xe0);
     keyboard__inject_scan((code & 127) | (release ? 128 : 0));
 }
@@ -427,34 +509,38 @@ static void keyboard(Device *dev, const uint8_t *report){
     for(unsigned i = 0; i < 8; ++i) dev->keyboard[i] = report[i];
 }
 
-int64_t NOVA_ABI nova_usb_poll(void){
-    if(!attached) return 0;
-    Trb message;
-    for(unsigned i = 0; i < RING_SIZE && event(&message); ++i){
-        if(((message.control >> TYPE_SHIFT) & 63) != TRANSFER_EVENT) continue;
-        unsigned slot = message.control >> 24, code = message.status >> 24;
-        unsigned residue = message.status & 0xffffff;
-        for(unsigned index = 0; index < attached; ++index){
-            Device *dev = &devices[index];
-            if(!dev->active || dev->slot != slot || dev->transfer != message.parameter) continue;
-            if((code != SUCCESS && code != SHORT_PACKET) || residue > dev->packet ||
-               !(read32(operational,root_port(dev->port)) & PORT_CONNECTED)){
-                static const uint8_t empty[8];
-                if(dev->protocol == 1) keyboard(dev,empty);
-                else mouse__inject_relative(0,0,0,0);
-                dev->active = 0;
-                continue;
-            }
-            const uint8_t *report = dev->memory->report;
-            unsigned length = dev->packet - residue;
-            if(dev->protocol == 1 && length >= 8) keyboard(dev,report);
-            else if(dev->protocol == 2 && length >= 3){
-                dev->buttons = report[0] & 7;
-                mouse__inject_relative((int8_t)report[1],(int8_t)report[2],dev->buttons,
-                                       length >= 4 ? -(int8_t)report[3] : 0);
-            }
-            arm_report(dev);
+static void dispatch_event(const Trb *message){
+    unsigned type = (message->control >> TYPE_SHIFT) & 63;
+    if(type == PORT_EVENT) ports_dirty = 1;
+    if(type != TRANSFER_EVENT) return;
+    unsigned slot = message->control >> 24, code = message->status >> 24;
+    unsigned residue = message->status & 0xffffff;
+    for(unsigned index = 0; index < DEVICES; ++index){
+        Device *dev = &devices[index];
+        if(!dev->active || dev->slot != slot || dev->transfer != message->parameter) continue;
+        if((code != SUCCESS && code != SHORT_PACKET) || residue > dev->packet ||
+           !(read32(operational,root_port(dev->port)) & PORT_CONNECTED)){
+            release_input(dev);
+            ports_dirty = 1;
+            return;
         }
+        const uint8_t *report = dev->memory->report;
+        unsigned length = dev->packet - residue;
+        if(dev->protocol == 1 && length >= 8) keyboard(dev,report);
+        else if(dev->protocol == 2 && length >= 3){
+            dev->buttons = report[0] & 7;
+            mouse__inject_relative((int8_t)report[1],(int8_t)report[2],mouse_buttons(),
+                                   length >= 4 ? -(int8_t)report[3] : 0);
+        }
+        arm_report(dev);
+        return;
     }
+}
+
+int64_t NOVA_ABI nova_usb_poll(void){
+    if(!port_count) return 0;
+    Trb message;
+    for(unsigned i = 0; i < RING_SIZE && event(&message); ++i) dispatch_event(&message);
+    if(ports_dirty) reconcile_ports();
     return 0;
 }
