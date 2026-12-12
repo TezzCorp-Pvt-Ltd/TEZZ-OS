@@ -17,8 +17,9 @@ struct Desktop:
     views:[DesktopView;2]
     active:int
     drag:int
-    drag_x:int
-    drag_y:int
+    drag_start:TzRect
+    pointer_x:int
+    pointer_y:int
     capture:int
 
 fn _title_height() -> int: ret 28
@@ -97,6 +98,14 @@ fn desktop_input(desktop:*Desktop, input:*GuiEvent) -> int:
     unsafe:
         event:GuiEvent = input[0]
         active:int = desktop[0].active
+        if desktop[0].drag >= 0 && event.kind == TZ_EVENT_KEY:
+            if event.key == 27:
+                index:int = desktop[0].drag
+                if _damage_view(desktop, index) < 0: ret -1
+                desktop[0].views[index].bounds = desktop[0].drag_start
+                desktop[0].drag = -1
+                if _damage_view(desktop, index) < 0: ret -1
+            ret 0
         if event.kind == TZ_EVENT_KEY:
             if event.key == 27:
                 if active == 1: ret _close_system(desktop)
@@ -110,8 +119,10 @@ fn desktop_input(desktop:*Desktop, input:*GuiEvent) -> int:
         if desktop[0].drag >= 0:
             index:int = desktop[0].drag
             view:*DesktopView = &desktop[0].views[index]
-            x:int = frame._tz_max(0, frame._tz_min(desktop[0].drag_x + event.x, desktop[0].screen.width - view[0].bounds.w))
-            y:int = frame._tz_max(_title_height(), frame._tz_min(desktop[0].drag_y + event.y, desktop[0].screen.height - _task_height() - view[0].bounds.h))
+            dx:int = event.x - desktop[0].pointer_x
+            dy:int = event.y - desktop[0].pointer_y
+            x:int = frame._tz_max(0, frame._tz_min(desktop[0].drag_start.x + dx, desktop[0].screen.width - view[0].bounds.w))
+            y:int = frame._tz_max(_title_height(), frame._tz_min(desktop[0].drag_start.y + dy, desktop[0].screen.height - _task_height() - view[0].bounds.h))
             if x != view[0].bounds.x || y != view[0].bounds.y:
                 if _damage_view(desktop, index) < 0: ret -1
                 view[0].bounds.x = x
@@ -138,8 +149,9 @@ fn desktop_input(desktop:*Desktop, input:*GuiEvent) -> int:
                     if index == 0: ret 1
                     ret _close_system(desktop)
                 desktop[0].drag = index
-                desktop[0].drag_x = view[0].bounds.x - event.x
-                desktop[0].drag_y = view[0].bounds.y - event.y
+                desktop[0].drag_start = view[0].bounds
+                desktop[0].pointer_x = event.x
+                desktop[0].pointer_y = event.y
             ret 0
         if down: desktop[0].capture = index
         ret _route(desktop, index, event)

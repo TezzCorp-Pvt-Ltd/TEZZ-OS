@@ -154,6 +154,11 @@ def verify(guest, usb):
     moved = (sample[0] + 100, sample[1] - 60, sample[2], sample[3])
     guest.until(lambda: region(guest.capture(), *moved) == system_color, "title-bar drag follows the pointer")
     assert region(guest.capture("desktop-overlap"), *sample) == region(typed, *sample), "Old window area was not recomposited"
+    guest.button(True)
+    guest.move(-90, 70)
+    guest.key("esc")
+    guest.button(False)
+    guest.until(lambda: region(guest.capture(), *moved) == system_color, "Escape restores the in-progress drag")
     guest.key("esc")
     guest.until(lambda: region(guest.capture(), *moved) == region(typed, *moved), "close reveals Notes")
     guest.move_to(left + half // 2, top + 156, width, height)
@@ -240,7 +245,7 @@ def main():
                       "input": "xhci-hid" if settings.usb else "i8042",
                       "media": "disk" if settings.disk else "cdrom",
                       "checks": ["console", "framebuffer", "timer", "typing", "backspace", "mouse",
-                                 "overlap", "focus isolation", "Alt+Tab", "taskbar", "window drag and close",
+                                 "overlap", "focus isolation", "Alt+Tab", "taskbar", "window drag, cancellation and close",
                                  "VFS save and reload", "reopen", "keyboard exit", "shell restore",
                                  "SDK and framebuffer reporting", "package failure status"]}, indent=2))
 
