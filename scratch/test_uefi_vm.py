@@ -154,6 +154,12 @@ def verify(guest, usb):
     guest.type("echo desktop-ok\n")
     guest.until(lambda: "\ndesktop-ok\n" in guest.log().replace("\r", ""), "responsive restored shell")
     guest.capture("shell-restored")
+    guest.type("version\n")
+    guest.until(lambda: "TezzNative v1.0.0" in guest.log(), "current compiler version")
+    guest.type("gpuinfo\n")
+    guest.until(lambda: f"{width}x{height} at 32 bpp" in guest.log(), "reported framebuffer geometry")
+    guest.type("tezz install example\n")
+    guest.until(lambda: "Package operation unavailable on this kernel." in guest.log(), "package failure status")
 
 
 def main():
@@ -208,7 +214,8 @@ def main():
                       "input": "xhci-hid" if settings.usb else "i8042",
                       "media": "disk" if settings.disk else "cdrom",
                       "checks": ["console", "framebuffer", "timer", "typing", "backspace", "mouse",
-                                 "VFS save and reload", "reopen", "keyboard exit", "shell restore"]}, indent=2))
+                                 "VFS save and reload", "reopen", "keyboard exit", "shell restore",
+                                 "SDK and framebuffer reporting", "package failure status"]}, indent=2))
 
 
 if __name__ == "__main__":
