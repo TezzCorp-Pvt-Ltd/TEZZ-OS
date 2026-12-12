@@ -1,0 +1,207 @@
+import "event"
+import "frame"
+import "gui"
+import "tzgui.app"
+
+struct DesktopView:
+    window:*TzAppWindow
+    surface:GuiSurface
+    bounds:TzRect
+    title:str
+    visible:bool
+    focus:int
+
+struct Desktop:
+    screen:GuiSurface
+    damage:TzDamage
+    views:[DesktopView;2]
+    active:int
+    drag:int
+    drag_x:int
+    drag_y:int
+    capture:int
+
+fn _title_height() -> int: ret 28
+fn _task_height() -> int: ret 30
+
+fn _contains(box:TzRect, x:int, y:int) -> bool:
+    ret x >= box.x && y >= box.y && x < box.x + box.w && y < box.y + box.h
+
+fn _chrome(view:*DesktopView) -> TzRect:
+    unsafe:
+        box:TzRect = view[0].bounds
+        box.y -= _title_height()
+        box.h += _title_height()
+        ret box
+
+fn _damage_view(desktop:*Desktop, index:int) -> int:
+    unsafe:
+        view:*DesktopView = &desktop[0].views[index]
+        if !view[0].visible: ret 0
+        box:TzRect = _chrome(view)
+        ret frame.tz_damage_add(&desktop[0].damage, box.x, box.y, box.w, box.h)
+
+fn desktop_attach(desktop:*Desktop, app:*TzApp, window:*TzAppWindow, index:int, bounds:TzRect, title:str, visible:bool) -> int:
+    unsafe:
+        bytes:int = bounds.w * bounds.h * 4
+        pixels:*char = malloc(bytes)
+        if pixels == 0: ret -1
+        surface:GuiSurface = GuiSurface{addr:pixels,width:bounds.w,height:bounds.h,pitch:bounds.w * 4,bpp:32}
+        if tzgui.app.app_open_surface(app, window, &surface, bytes, 96) != 0:
+            free(pixels)
+            ret -1
+        desktop[0].views[index] = DesktopView{window:window,surface:surface,bounds:bounds,title:title,visible:visible}
+        ret 0
+
+fn desktop_release(desktop:*Desktop) -> int:
+    unsafe:
+        free(desktop[0].views[0].surface.addr)
+        free(desktop[0].views[1].surface.addr)
+        ret frame.tz_damage_deinit(&desktop[0].damage)
+
+fn desktop_invalidate(desktop:*Desktop) -> int:
+    unsafe:
+        ret frame.tz_damage_add(&desktop[0].damage, 0, 0, desktop[0].screen.width, desktop[0].screen.height)
+
+fn _focus(desktop:*Desktop, index:int) -> int:
+    unsafe:
+        previous:int = desktop[0].active
+        view:*DesktopView = &desktop[0].views[index]
+        if previous == index && view[0].visible: ret 0
+        old:*DesktopView = &desktop[0].views[previous]
+        old[0].focus = old[0].window[0].tree.focus_id
+        if tzgui.app.app_focus(old[0].window, 0) != 0: ret -1
+        desktop[0].active = index
+        view[0].visible = true
+        if tzgui.app.app_focus(view[0].window, view[0].focus) != 0: ret -1
+        if _damage_view(desktop, previous) < 0 || _damage_view(desktop, index) < 0: ret -1
+        y:int = desktop[0].screen.height - _task_height()
+        if frame.tz_damage_add(&desktop[0].damage, 0, y, desktop[0].screen.width, _task_height()) < 0: ret -1
+        ret 0
+
+fn _close_system(desktop:*Desktop) -> int:
+    if _damage_view(desktop, 1) < 0: ret -1
+    unsafe:
+        desktop[0].views[1].visible = false
+    ret _focus(desktop, 0)
+
+fn _route(desktop:*Desktop, index:int, input:GuiEvent) -> int:
+    unsafe:
+        view:*DesktopView = &desktop[0].views[index]
+        input.x -= view[0].bounds.x
+        input.y -= view[0].bounds.y
+        ret tzgui.app.app_send_event(view[0].window, &input)
+
+// A positive result requests a return to the shell.
+fn desktop_input(desktop:*Desktop, input:*GuiEvent) -> int:
+    unsafe:
+        event:GuiEvent = input[0]
+        active:int = desktop[0].active
+        if event.kind == TZ_EVENT_KEY:
+            if event.key == 27:
+                if active == 1: ret _close_system(desktop)
+                ret 1
+            if event.key == 113: ret _focus(desktop, 1)
+            if event.key == 9 && (event.mods & 4) != 0 && desktop[0].views[1].visible:
+                ret _focus(desktop, 1 - active)
+        if event.kind != TZ_EVENT_POINTER && event.kind != TZ_EVENT_BUTTON && event.kind != TZ_EVENT_SCROLL:
+            ret _route(desktop, active, event)
+        primary:bool = (event.buttons & 1) != 0
+        if desktop[0].drag >= 0:
+            index:int = desktop[0].drag
+            view:*DesktopView = &desktop[0].views[index]
+            x:int = frame._tz_max(0, frame._tz_min(desktop[0].drag_x + event.x, desktop[0].screen.width - view[0].bounds.w))
+            y:int = frame._tz_max(_title_height(), frame._tz_min(desktop[0].drag_y + event.y, desktop[0].screen.height - _task_height() - view[0].bounds.h))
+            if x != view[0].bounds.x || y != view[0].bounds.y:
+                if _damage_view(desktop, index) < 0: ret -1
+                view[0].bounds.x = x
+                view[0].bounds.y = y
+                if _damage_view(desktop, index) < 0: ret -1
+            if !primary: desktop[0].drag = -1
+            ret 0
+        if desktop[0].capture >= 0:
+            index:int = desktop[0].capture
+            if !primary: desktop[0].capture = -1
+            ret _route(desktop, index, event)
+        down:bool = event.kind == TZ_EVENT_BUTTON && event.key == 1 && primary
+        if event.y >= desktop[0].screen.height - _task_height():
+            if down && event.x < 180: ret _focus(desktop, event.x / 90)
+            ret 0
+        index:int = active
+        if !_contains(_chrome(&desktop[0].views[index]), event.x, event.y): index = 1 - index
+        view:*DesktopView = &desktop[0].views[index]
+        if !view[0].visible || !_contains(_chrome(view), event.x, event.y): ret 0
+        if down && _focus(desktop, index) < 0: ret -1
+        if event.y < view[0].bounds.y:
+            if down:
+                if event.x >= view[0].bounds.x + view[0].bounds.w - 28:
+                    if index == 0: ret 1
+                    ret _close_system(desktop)
+                desktop[0].drag = index
+                desktop[0].drag_x = view[0].bounds.x - event.x
+                desktop[0].drag_y = view[0].bounds.y - event.y
+            ret 0
+        if down: desktop[0].capture = index
+        ret _route(desktop, index, event)
+
+fn desktop_collect(desktop:*Desktop) -> int:
+    unsafe:
+        index:int = 0
+        while index < len(desktop[0].views):
+            view:*DesktopView = &desktop[0].views[index]
+            if view[0].visible:
+                region:int = 0
+                while true:
+                    box:TzRect
+                    count:int = tzgui.app.app_surface_damage(view[0].window, region, &box)
+                    if count < 0: ret -1
+                    if count == 0: break
+                    if frame.tz_damage_add(&desktop[0].damage, box.x + view[0].bounds.x, box.y + view[0].bounds.y, box.w, box.h) < 0: ret -1
+                    region += 1
+            index += 1
+        ret 0
+
+fn _fill(screen:*GuiSurface, clip:*TzRect, box:TzRect, color:int) -> int:
+    unsafe:
+        if frame.tz_rect_intersect(&box, &box, clip) == 0: ret 0
+        ret gui.gui_surface_fill(screen, box.x, box.y, box.w, box.h, color)
+
+fn _text(screen:*GuiSurface, clip:*TzRect, x:int, y:int, title:str) -> int:
+    unsafe:
+        origin:*char = screen[0].addr + clip[0].y * screen[0].pitch + clip[0].x * 4
+        cropped:GuiSurface = GuiSurface{addr:origin,width:clip[0].w,height:clip[0].h,pitch:screen[0].pitch,bpp:32}
+        ret gui.gui_text(&cropped, x - clip[0].x, y - clip[0].y, title, 0xFFFFFF)
+
+fn _paint_view(desktop:*Desktop, index:int, clip:*TzRect) -> int:
+    unsafe:
+        view:*DesktopView = &desktop[0].views[index]
+        if !view[0].visible: ret 0
+        screen:*GuiSurface = &desktop[0].screen
+        box:TzRect = view[0].bounds
+        title:TzRect = TzRect{x:box.x,y:box.y - _title_height(),w:box.w,h:_title_height()}
+        color:int = 0x26384B
+        if index == desktop[0].active: color = 0x235D58
+        if _fill(screen, clip, title, color) < 0: ret -1
+        if _text(screen, clip, title.x + 10, title.y + 10, view[0].title) < 0: ret -1
+        if _text(screen, clip, title.x + title.w - 19, title.y + 10, "x") < 0: ret -1
+        if frame.tz_rect_intersect(&box, &box, clip) == 0: ret 0
+        row:int = 0
+        while row < box.h:
+            src:*char = view[0].surface.addr + (box.y + row - view[0].bounds.y) * view[0].surface.pitch + (box.x - view[0].bounds.x) * 4
+            dst:*char = screen[0].addr + (box.y + row) * screen[0].pitch + box.x * 4
+            memcpy(dst, src, box.w * 4)
+            row += 1
+        ret 0
+
+fn desktop_paint(desktop:*Desktop, clip:*TzRect) -> int:
+    unsafe:
+        screen:*GuiSurface = &desktop[0].screen
+        if gui.gui_surface_fill(screen, clip[0].x, clip[0].y, clip[0].w, clip[0].h, 0x0C1722) < 0: ret -1
+        active:int = desktop[0].active
+        if _paint_view(desktop, 1 - active, clip) < 0 || _paint_view(desktop, active, clip) < 0: ret -1
+        top:int = screen[0].height - _task_height()
+        bar:TzRect = TzRect{y:top,w:screen[0].width,h:_task_height()}
+        tab:TzRect = TzRect{x:active * 90,y:top,w:90,h:_task_height()}
+        if _fill(screen, clip, bar, 0x172635) < 0 || _fill(screen, clip, tab, 0x235D58) < 0: ret -1
+        if _text(screen, clip, 12, top + 11, "Notes") < 0: ret -1
+        ret _text(screen, clip, 100, top + 11, "System (F2)")

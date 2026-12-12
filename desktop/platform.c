@@ -163,13 +163,14 @@ static int blit(unsigned x, unsigned y, unsigned width, unsigned height){
 int64_t nova_desktop_present(int64_t x, int64_t y, int64_t width, int64_t height){
     if(x < 0 || y < 0 || x >= scanout.width || y >= scanout.height || width <= 0 || height <= 0 ||
        width > scanout.width - x || height > scanout.height - y) return -1;
-    repaint_pointer = 1;
+    if(pointer_drawn && x < shown_x + CURSOR_W && shown_x < x + width &&
+       y < shown_y + CURSOR_H && shown_y < y + height) repaint_pointer = 1;
     return blit((unsigned)x, (unsigned)y, (unsigned)width, (unsigned)height);
 }
 
 int64_t nova_desktop_pointer(void){
     if(!repaint_pointer && pointer_drawn && shown_x == mouse_x && shown_y == mouse_y) return 0;
-    if(pointer_drawn){
+    if(pointer_drawn && (shown_x != mouse_x || shown_y != mouse_y)){
         unsigned width = scanout.width - shown_x, height = scanout.height - shown_y;
         if(blit(shown_x, shown_y, width < CURSOR_W ? width : CURSOR_W,
                 height < CURSOR_H ? height : CURSOR_H)) return -1;

@@ -57,8 +57,8 @@ class Guest:
     def log(self):
         return self.serial.read_text(encoding="utf-8", errors="replace")
 
-    def key(self, key):
-        self.call("send-key", keys=[{"type": "qcode", "data": key}], **{"hold-time": 35})
+    def key(self, *keys):
+        self.call("send-key", keys=[{"type": "qcode", "data": key} for key in keys], **{"hold-time": 35})
         sleep(0.09)
 
     def type(self, text):
@@ -90,12 +90,15 @@ class Guest:
             x -= dx
             y -= dy
 
+    def button(self, down):
+        self.call("input-send-event", events=[
+            {"type": "btn", "data": {"button": "left", "down": down}},
+        ])
+        sleep(0.10)
+
     def click(self):
-        for down in (True, False):
-            self.call("input-send-event", events=[
-                {"type": "btn", "data": {"button": "left", "down": down}},
-            ])
-            sleep(0.10)
+        self.button(True)
+        self.button(False)
 
 
 def region(frame, x, y, width, height):
@@ -130,6 +133,29 @@ def verify(guest, usb):
     guest.key("backspace")
     typed = guest.capture("desktop-note")
     assert region(typed, *field) != region(initial, *field), "Typed text did not change the editor"
+    view_left = (width - min(width, 584)) // 2
+    system_x = min(width - min(width, 362), view_left + 112)
+    system_y = min(height - 166, top + 42)
+    sample = (system_x + 3, system_y + 4, 8, 6)
+    system_color = bytes.fromhex("1b2d3f") * 48
+    guest.key("f2")
+    guest.until(lambda: region(guest.capture(), *sample) == system_color, "System overlaps Notes")
+    guest.type("ignored")
+    guest.key("alt", "tab")
+    guest.until(lambda: region(guest.capture(), *sample) == region(typed, *sample), "Alt+Tab raises Notes")
+    assert region(guest.capture(), *field) == region(typed, *field), "Keyboard input leaked to the background editor"
+    guest.move_to(120, height - 15, width, height)
+    guest.click()
+    guest.until(lambda: region(guest.capture(), *sample) == system_color, "taskbar raises System")
+    guest.move_to(system_x + 50, system_y - 14, width, height)
+    guest.button(True)
+    guest.move(100, -60)
+    guest.button(False)
+    moved = (sample[0] + 100, sample[1] - 60, sample[2], sample[3])
+    guest.until(lambda: region(guest.capture(), *moved) == system_color, "title-bar drag follows the pointer")
+    assert region(guest.capture("desktop-overlap"), *sample) == region(typed, *sample), "Old window area was not recomposited"
+    guest.key("esc")
+    guest.until(lambda: region(guest.capture(), *moved) == region(typed, *moved), "close reveals Notes")
     guest.move_to(left + half // 2, top + 156, width, height)
     before_save = guest.capture()
     guest.click()
@@ -214,6 +240,7 @@ def main():
                       "input": "xhci-hid" if settings.usb else "i8042",
                       "media": "disk" if settings.disk else "cdrom",
                       "checks": ["console", "framebuffer", "timer", "typing", "backspace", "mouse",
+                                 "overlap", "focus isolation", "Alt+Tab", "taskbar", "window drag and close",
                                  "VFS save and reload", "reopen", "keyboard exit", "shell restore",
                                  "SDK and framebuffer reporting", "package failure status"]}, indent=2))
 

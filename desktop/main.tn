@@ -8,6 +8,7 @@ import "tzgui.retained_input"
 import "tzgui.state"
 import "tzgui.tree"
 import "tzgui.widgets"
+import "./lib/compositor.tn"
 
 extern fn nova_desktop_surface(out:int) -> int
 extern fn nova_desktop_poll(out:int) -> int
@@ -20,6 +21,8 @@ extern fn nova_desktop_save(text:str) -> int
 
 static let app:TzApp
 static let window:TzAppWindow
+static let system_view:TzAppWindow
+static let desktop:Desktop
 static let editor:TzRetainedInput
 static let status_id:int
 static let save_id:int
@@ -66,17 +69,10 @@ fn activate(view:*TzAppWindow, id:int) -> int:
         ret set_status(view,"Saved to /home/desktop-note.txt",0x8CE6CD)
     ret 0
 
-fn on_event(view:*TzAppWindow, input:*GuiEvent) -> int:
-    unsafe:
-        if input[0].kind == TZ_EVENT_KEY && input[0].key == 27:
-            if tzgui.app.app_close(view) < 0: ret -1
-            ret 1
-    ret 0
-
 fn mount(tree:*TzWidgetTree) -> int:
     unsafe:
         width:int = frame._tz_min(tree[0].width - 24,560)
-        height:int = 216
+        height:int = tree[0].height
         x:int = (tree[0].width - width) / 2
         y:int = (tree[0].height - height) / 2
         if tzgui.tree.tree_set_clear_color(tree,0x0C1722) < 0: ret -1
@@ -88,8 +84,9 @@ fn mount(tree:*TzWidgetTree) -> int:
         x += 16
         width -= 32
         if label(tree,"Session note",x,y+14,width,32,22,0xF2F7FC) <= 0: ret -1
-        if label(tree,"Notes stay in RAM until shutdown.",x,y+52,width,20,13,0xBACBDC) <= 0: ret -1
-        input:TzWidgetSpec = TzWidgetSpec{visible:1,x:x,y:y+82,w:width,h:42}
+        if height >= 196 && label(tree,"Notes stay in RAM until shutdown.",x,y+52,width,20,13,0xBACBDC) <= 0: ret -1
+        field_y:int = frame._tz_min(82,height - 116)
+        input:TzWidgetSpec = TzWidgetSpec{visible:1,x:x,y:y+field_y,w:width,h:42}
         options:TzRetainedInputOptions = TzRetainedInputOptions{placeholder:"Write a note",name:"Session note",limit:511}
         if tzgui.retained_input.retained_input_mount(tree,1,&input,&editor,&options) <= 0: ret -1
         field:TzWidgetStyle = TzWidgetStyle{bg:0x0F1A26,fg:0xEAF3FC,border_color:0x406077,border_width:1,radius:7,font_size:16,focus_color:0x7FE2CA}
@@ -97,38 +94,63 @@ fn mount(tree:*TzWidgetTree) -> int:
         let saved = nova_desktop_read()
         if saved != 0 && tzgui.retained_input.retained_input_set(&editor,saved) < 0: ret -1
         half:int = (width - 10) / 2
-        save_id = button(tree,2,"Save note",x,y+136,half,true)
-        close_id = button(tree,3,"Back to shell",x+half+10,y+136,width-half-10,false)
-        status_id = label(tree,"Starting",x,y+184,width,20,12,0xBACBDC)
+        save_id = button(tree,2,"Save note",x,y+height-80,half,true)
+        close_id = button(tree,3,"Back to shell",x+half+10,y+height-80,width-half-10,false)
+        status_id = label(tree,"Starting",x,y+height-32,width,20,12,0xBACBDC)
         if save_id <= 0 || close_id <= 0 || status_id <= 0: ret -1
     ret 0
 
+fn mount_system(tree:*TzWidgetTree) -> int:
+    unsafe:
+        width:int = tree[0].width - 32
+        if tzgui.tree.tree_set_clear_color(tree,0x1B2D3F) < 0: ret -1
+        if label(tree,"Nova System",16,12,width,26,20,0xF2F7FC) <= 0: ret -1
+        if label(tree,"Framebuffer desktop",16,45,width,20,14,0xBACBDC) <= 0: ret -1
+        if label(tree,"Drag the title bar to move.",16,70,width,20,12,0xBACBDC) <= 0: ret -1
+        if label(tree,"Alt+Tab switches windows.",16,92,width,20,12,0xBACBDC) <= 0: ret -1
+        if label(tree,"Esc closes System.",16,112,width,18,12,0xBACBDC) <= 0: ret -1
+        ret 0
+
 fn present() -> int:
     unsafe:
+        if compositor.desktop_collect(&desktop) != 0: ret -1
         index:int = 0
         region:TzRect
-        while true:
-            count:int = tzgui.app.app_surface_damage(&window,index,&region)
-            if count < 0: ret -1
-            if count == 0: break
+        while index < frame.tz_damage_count(&desktop.damage):
+            if frame.tz_damage_take(&desktop.damage,index,&region) != 1: ret -1
+            if compositor.desktop_paint(&desktop,&region) < 0: ret -1
             if nova_desktop_present(region.x,region.y,region.w,region.h) != 0: ret -1
             index += 1
+        frame.tz_damage_reset(&desktop.damage)
     ret nova_desktop_pointer()
 
 fn main() -> int:
     unsafe:
         app = TzApp{}
         window = TzAppWindow{}
+        system_view = TzAppWindow{}
         editor = TzRetainedInput{}
         fields:[int;5]
         if nova_desktop_surface((&fields[0]) as int) != 0: ret 1
         surface:GuiSurface = GuiSurface{addr:fields[0] as *char,width:fields[1],height:fields[2],pitch:fields[3],bpp:32}
+        desktop = Desktop{screen:surface,drag:-1,capture:-1}
+        defer compositor.desktop_release(&desktop)
         if tzgui.app.app_set_clock(&app,nova_desktop_micros()) != 0: ret 2
         defer tzgui.app.app_deinit(&app)
-        if tzgui.app.app_open_surface(&app,&window,&surface,fields[4],96) != 0: ret 3
+        notes_width:int = frame._tz_min(surface.width,584)
+        notes_height:int = frame._tz_min(216,surface.height - 58)
+        notes_y:int = frame._tz_max(28,(surface.height - notes_height) / 2)
+        notes_y = frame._tz_min(notes_y,surface.height - 30 - notes_height)
+        notes:TzRect = TzRect{x:(surface.width - notes_width) / 2,y:notes_y,w:notes_width,h:notes_height}
+        info_width:int = frame._tz_min(surface.width,362)
+        info_x:int = frame._tz_min(surface.width - info_width,notes.x + 112)
+        info_y:int = frame._tz_min(surface.height - 166,notes.y + 42)
+        info:TzRect = TzRect{x:info_x,y:info_y,w:info_width,h:136}
+        if compositor.desktop_attach(&desktop,&app,&window,0,notes,"Notes",true) != 0: ret 3
+        if compositor.desktop_attach(&desktop,&app,&system_view,1,info,"System",false) != 0: ret 3
         if mount(&window.tree) < 0: ret 4
+        if mount_system(&system_view.tree) < 0 || compositor.desktop_invalidate(&desktop) < 0: ret 4
         window.handlers.activate = activate
-        window.handlers.event = on_event
         if tzgui.app.app_focus(&window,editor.widget) < 0: ret 5
         if tzgui.app.app_timer(&window,0,120,0,ready,0 as *char,0 as fn(*char)->int) <= 0: ret 6
         while true:
@@ -138,12 +160,13 @@ fn main() -> int:
                 available:int = nova_desktop_poll((&input) as int)
                 if available < 0: ret 7
                 if available == 0: break
-                if tzgui.app.app_send_event(&window,&input) != 0: ret 8
+                routed:int = compositor.desktop_input(&desktop,&input)
+                if routed < 0: ret 8
+                if routed > 0: ret 0
                 handled += 1
             if tzgui.app.app_set_clock(&app,nova_desktop_micros()) != 0: ret 9
             active:int = tzgui.app.app_step(&app)
             if active < 0: ret 10
-            if active == 0: ret 0
+            if window.app == 0: ret 0
             if present() != 0: ret 11
             if handled < 64: nova_desktop_wait(tzgui.app.app_wait_timeout_ms(&app))
-    ret 0
