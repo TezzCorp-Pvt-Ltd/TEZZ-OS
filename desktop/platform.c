@@ -33,7 +33,7 @@ extern int64_t NOVA_ABI keyboard__read_event(Key *);
 extern int64_t NOVA_ABI mouse__read_event(Mouse *);
 
 enum { KEY = 1, POINTER = 2, BUTTON = 3, SCROLL = 7, TEXT = 9, KEY_UP = 10 };
-enum { PAGE = 4096, ARENA = 2 * 1024 * 1024, CURSOR_W = 11, CURSOR_H = 16 };
+enum { PAGE = 4096, ARENA = 4 * 1024 * 1024, CURSOR_W = 11, CURSOR_H = 16 };
 typedef struct { unsigned bits, shift; uint32_t max; } Channel;
 static Channel red, green, blue;
 static TnGuiScanout scanout;

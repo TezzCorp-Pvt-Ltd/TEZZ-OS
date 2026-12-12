@@ -3,6 +3,7 @@ import "frame"
 import "gui"
 import "tzgui.app"
 import "tzgui.controls"
+import "tzgui.geometry"
 import "tzgui.layout"
 import "tzgui.retained_input"
 import "tzgui.state"
@@ -27,6 +28,10 @@ static let editor:TzRetainedInput
 static let status_id:int
 static let save_id:int
 static let close_id:int
+static let panel_id:int
+static let headline_id:int
+static let subtitle_id:int
+static let system_labels:[int;5]
 
 fn label(tree:*TzWidgetTree, text:str, x:int, y:int, width:int, height:int, size:int, color:int) -> int:
     unsafe:
@@ -69,6 +74,22 @@ fn activate(view:*TzAppWindow, id:int) -> int:
         ret set_status(view,"Saved to /home/desktop-note.txt",0x8CE6CD)
     ret 0
 
+fn arrange_notes(view:*TzAppWindow, resized:bool) -> int:
+    if !resized: ret 0
+    unsafe:
+        tree:*TzWidgetTree = &view[0].tree
+        height:int = tree[0].height
+        width:int = tree[0].width - 56
+        half:int = (width - 10) / 2
+        if tzgui.layout.widget_update_bounds(tree,panel_id,12,0,width+32,height) < 0: ret -1
+        if tzgui.layout.widget_update_bounds(tree,headline_id,28,14,width,32) < 0: ret -1
+        if tzgui.layout.widget_update_bounds(tree,subtitle_id,28,52,width,20) < 0: ret -1
+        if tzgui.widgets.widget_set_visible(tree,subtitle_id,height >= 210) < 0: ret -1
+        if tzgui.layout.widget_update_bounds(tree,editor.widget,28,frame._tz_min(82,height-130),width,42) < 0: ret -1
+        if tzgui.layout.widget_update_bounds(tree,save_id,28,height-80,half,40) < 0: ret -1
+        if tzgui.layout.widget_update_bounds(tree,close_id,38+half,height-80,width-half-10,40) < 0: ret -1
+        ret tzgui.layout.widget_update_bounds(tree,status_id,28,height-32,width,20)
+
 fn mount(tree:*TzWidgetTree) -> int:
     unsafe:
         width:int = frame._tz_min(tree[0].width - 24,560)
@@ -77,15 +98,17 @@ fn mount(tree:*TzWidgetTree) -> int:
         y:int = (tree[0].height - height) / 2
         if tzgui.tree.tree_set_clear_color(tree,0x0C1722) < 0: ret -1
         panel:TzWidgetSpec = TzWidgetSpec{kind:tzgui.state._get_TZ_WIDGET_PANEL(),visible:1,x:x,y:y,w:width,h:height,bg:0x172635}
-        id:int = tzgui.tree.widget_add(tree,&panel)
-        if id <= 0: ret -1
+        panel_id = tzgui.tree.widget_add(tree,&panel)
+        if panel_id <= 0: ret -1
         edge:TzWidgetStyle = TzWidgetStyle{bg:0x172635,border_color:0x344F64,border_width:1,radius:12}
-        if tzgui.layout.widget_set_style(tree,id,&edge) < 0: ret -1
+        if tzgui.layout.widget_set_style(tree,panel_id,&edge) < 0: ret -1
         x += 16
         width -= 32
-        if label(tree,"Session note",x,y+14,width,32,22,0xF2F7FC) <= 0: ret -1
-        if height >= 196 && label(tree,"Notes stay in RAM until shutdown.",x,y+52,width,20,13,0xBACBDC) <= 0: ret -1
-        field_y:int = frame._tz_min(82,height - 116)
+        headline_id = label(tree,"Session note",x,y+14,width,32,22,0xF2F7FC)
+        subtitle_id = label(tree,"Notes stay in RAM until shutdown.",x,y+52,width,20,13,0xBACBDC)
+        if headline_id <= 0 || subtitle_id <= 0: ret -1
+        if tzgui.widgets.widget_set_visible(tree,subtitle_id,height >= 210) < 0: ret -1
+        field_y:int = frame._tz_min(82,height - 130)
         input:TzWidgetSpec = TzWidgetSpec{visible:1,x:x,y:y+field_y,w:width,h:42}
         options:TzRetainedInputOptions = TzRetainedInputOptions{placeholder:"Write a note",name:"Session note",limit:511}
         if tzgui.retained_input.retained_input_mount(tree,1,&input,&editor,&options) <= 0: ret -1
@@ -104,11 +127,29 @@ fn mount_system(tree:*TzWidgetTree) -> int:
     unsafe:
         width:int = tree[0].width - 32
         if tzgui.tree.tree_set_clear_color(tree,0x1B2D3F) < 0: ret -1
-        if label(tree,"Nova System",16,12,width,26,20,0xF2F7FC) <= 0: ret -1
-        if label(tree,"Framebuffer desktop",16,45,width,20,14,0xBACBDC) <= 0: ret -1
-        if label(tree,"Drag the title bar to move.",16,70,width,20,12,0xBACBDC) <= 0: ret -1
-        if label(tree,"Alt+Tab switches windows.",16,92,width,20,12,0xBACBDC) <= 0: ret -1
-        if label(tree,"Esc closes System.",16,112,width,18,12,0xBACBDC) <= 0: ret -1
+        system_labels[0] = label(tree,"Nova System",16,12,width,26,20,0xF2F7FC)
+        system_labels[1] = label(tree,"Framebuffer desktop",16,45,width,20,14,0xBACBDC)
+        system_labels[2] = label(tree,"Drag the title bar to move.",16,70,width,20,12,0xBACBDC)
+        system_labels[3] = label(tree,"Resize from the lower-right corner.",16,92,width,20,12,0xBACBDC)
+        system_labels[4] = label(tree,"Alt+Tab switches windows.",16,112,width,18,12,0xBACBDC)
+        i:int = 0
+        while i < len(system_labels):
+            if system_labels[i] <= 0: ret -1
+            i += 1
+        ret 0
+
+fn arrange_system(view:*TzAppWindow, resized:bool) -> int:
+    if !resized: ret 0
+    unsafe:
+        tree:*TzWidgetTree = &view[0].tree
+        i:int = 0
+        while i < len(system_labels):
+            bounds:TzRect
+            slot:int = tzgui.geometry._tree_widget_slot_by_id(tree,system_labels[i])
+            if slot < 0: ret -1
+            tzgui.geometry._tree_screen_rect(tree,slot,&bounds)
+            if tzgui.layout.widget_update_bounds(tree,system_labels[i],bounds.x,bounds.y,tree[0].width-32,bounds.h) < 0: ret -1
+            i += 1
         ret 0
 
 fn present() -> int:
@@ -151,6 +192,8 @@ fn main() -> int:
         if mount(&window.tree) < 0: ret 4
         if mount_system(&system_view.tree) < 0 || compositor.desktop_invalidate(&desktop) < 0: ret 4
         window.handlers.activate = activate
+        window.handlers.prepare = arrange_notes
+        system_view.handlers.prepare = arrange_system
         if tzgui.app.app_focus(&window,editor.widget) < 0: ret 5
         if tzgui.app.app_timer(&window,0,120,0,ready,0 as *char,0 as fn(*char)->int) <= 0: ret 6
         while true:

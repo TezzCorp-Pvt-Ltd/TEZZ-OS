@@ -159,6 +159,30 @@ def verify(guest, usb, empty_usb):
     guest.key("backspace")
     typed = guest.capture("desktop-note")
     assert region(typed, *field) != region(initial, *field), "Typed text did not change the editor"
+    notes_width = min(width, 584)
+    notes_right = (width + notes_width) // 2
+    notes_bottom = top + 216
+    inside_extension = (left + 70, notes_bottom + 12, 12, 4)
+    guest.move_to(notes_right - 8, notes_bottom - 7, width, height)
+    guest.button(True)
+    guest.move(64, 28)
+    outline = (left + 70, notes_bottom + 26, 12, 2)
+    guest.until(lambda: region(guest.capture(), *outline) == bytes.fromhex("97e7d2") * 24, "resize outline")
+    assert region(guest.capture(), *inside_extension) == region(typed, *inside_extension), "Resize allocated a surface before release"
+    guest.key("esc")
+    guest.button(False)
+    guest.until(lambda: region(guest.capture(), *outline) == region(typed, *outline), "resize cancellation")
+    guest.move(-64, -28)
+    guest.button(True)
+    guest.move(64, 28)
+    guest.button(False)
+    guest.until(lambda: region(guest.capture(), *inside_extension) == bytes.fromhex("172635") * 48, "new Notes bounds")
+    assert region(guest.capture("desktop-resized"), *field) != region(initial, *field), "Resize returned to an empty editor"
+    guest.button(True)
+    guest.move(-64, -28)
+    guest.button(False)
+    guest.until(lambda: region(guest.capture(), *inside_extension) == region(typed, *inside_extension), "restored Notes bounds")
+    typed = guest.capture("desktop-restored-size")
     view_left = (width - min(width, 584)) // 2
     system_x = min(width - min(width, 362), view_left + 112)
     system_y = min(height - 166, top + 42)
@@ -284,6 +308,7 @@ def main():
                       "media": "disk" if settings.disk else "cdrom",
                       "checks": ["console", "framebuffer", "timer", "typing", "backspace", "mouse",
                                  "overlap", "focus isolation", "Alt+Tab", "taskbar", "window drag, cancellation and close",
+                                 "resize outline, cancellation, and preserved text",
                                  "VFS save and reload", "reopen", "keyboard exit", "shell restore",
                                  "SDK and framebuffer reporting", "package failure status"] +
                                 (["xHCI keyboard and mouse hotplug with held input"] if settings.usb else []) +

@@ -8,6 +8,8 @@ Limine supplies the framebuffer address, dimensions, pitch, and RGB masks. Nova 
 
 Run `desktop` in TezzShell to open Notes. F2 or the taskbar opens the System window. Drag the title bar to move a window and use Alt+Tab to switch between windows. Esc cancels an in-progress drag, closes System, or returns from Notes to the shell. Both windows run inside the kernel. The QEMU fixture checks overlap, window movement, focus isolation, and note persistence with PS/2 and xHCI devices.
 
+Drag the lower-right handle to resize a window. The compositor draws an outline during the gesture and replaces the view's framebuffer only after release. Notes reflows its field and buttons while preserving the text and focus. Escape discards the proposed bounds. The BIOS and UEFI tests verify the outline, cancellation, redraw, and note persistence across a grow and shrink.
+
 The note editor stores its contents in Nova's RAM filesystem. The GUI can reopen the saved note without rebooting. Display and wireless diagnostics distinguish device discovery from a functioning driver. Networking and remote package installation report unavailable until Nova has those services.
 
 The build produces an x64 hybrid ISO for BIOS and UEFI. `tools/make_usb.ps1 -Image` makes a disk image from a checksum-verified ISO. The `-Drive` path stages the x64 UEFI files on a selected non-system USB disk. `-Format` erases the selected USB volume and `-LegacyBios` writes the selected disk's legacy boot sector.
