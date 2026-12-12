@@ -12,6 +12,7 @@ let PAGE_SIZE:int        = 4096
 let BITMAP_MAX_PAGES:int = 262144  // covers 1024MB @ 4K/page
 
 static let g_bitmap:[int;4096]     // 4096 ints * 64 bits = 262144 pages max
+static let g_managed:[int;4096]
 static let g_total_pages:int = 0
 static let g_free_pages:int  = 0
 static let g_first_free:int  = 0
@@ -64,13 +65,16 @@ fn init(memmap_base:int, memmap_count:int) -> int:
   // Clear bitmap
   i:int = 0
   while i < 4096:
-    unsafe: g_bitmap[i] = 0
+    unsafe:
+      g_bitmap[i] = 0
+      g_managed[i] = 0
     i = i + 1
 
   installed_bytes:int = 0
   usable_bytes:int    = 0
   reserved_bytes:int  = 0
   g_free_pages        = 0
+  g_total_pages       = 0
 
   e:int = 0
   if memmap_base != 0 && memmap_count > 0:
@@ -85,54 +89,36 @@ fn init(memmap_base:int, memmap_count:int) -> int:
         kind:int = (*entry).kind
 
         // Track installed physical RAM vs reserved/MMIO regions
-        if kind == MEMMAP_USABLE || kind == MEMMAP_BOOTLOADER_RECLAIMABLE || kind == MEMMAP_KERNEL_AND_MODULES || kind == MEMMAP_ACPI_RECLAIMABLE || kind == MEMMAP_FRAMEBUFFER:
+        if base < 0 || len <= 0 || len > 0x7fffffffffffffff - base:
+          e += 1
+          continue
+        if kind == MEMMAP_USABLE || kind == MEMMAP_BOOTLOADER_RECLAIMABLE || kind == MEMMAP_KERNEL_AND_MODULES || kind == MEMMAP_ACPI_RECLAIMABLE:
           installed_bytes = installed_bytes + len
         else:
           reserved_bytes = reserved_bytes + len
 
         if kind == MEMMAP_USABLE:
           usable_bytes = usable_bytes + len
-          pbase:int = (base + PAGE_SIZE - 1) / PAGE_SIZE
+          pbase:int = base / PAGE_SIZE
+          if (base & (PAGE_SIZE - 1)) != 0: pbase += 1
           pend:int  = (base + len) / PAGE_SIZE
+          if pbase < 1024: pbase = 1024
+          if pend > BITMAP_MAX_PAGES: pend = BITMAP_MAX_PAGES
           j:int = pbase
           while j < pend:
-            if j < BITMAP_MAX_PAGES:
+            if _bit_test(j) == 0:
               _bit_set(j)
+              unsafe: g_managed[j / 64] = g_managed[j / 64] | (1 << (j % 64))
               g_free_pages = g_free_pages + 1
             j = j + 1
+          if pbase < pend && pend > g_total_pages: g_total_pages = pend
       e = e + 1
 
   g_installed_ram_mb = (installed_bytes + 1048575) / (1024 * 1024)
   g_usable_ram_mb    = (usable_bytes + 1048575) / (1024 * 1024)
   g_reserved_ram_mb  = (reserved_bytes + 1048575) / (1024 * 1024)
 
-  // Fallback if memmap didn't supply usable pages
-  if g_free_pages == 0:
-    g_installed_ram_mb = 512
-    g_usable_ram_mb    = 508
-    g_reserved_ram_mb  = 4
-    fb:int = 1024
-    while fb < 131072:
-      _bit_set(fb)
-      g_free_pages = g_free_pages + 1
-      fb = fb + 1
-
-  if g_installed_ram_mb <= 0:
-    g_installed_ram_mb = 512
-
-  g_total_pages = g_installed_ram_mb * 256
-
-  // Reserve page 0 (null pointer protection)
-  _bit_clear(0)
-
-  // Reserve first 4MB (kernel image, VGA buffer, low DMA)
-  j:int = 1
-  while j < 1024:
-    if _bit_test(j) != 0:
-      _bit_clear(j)
-      g_free_pages = g_free_pages - 1
-    j = j + 1
-
+  if g_free_pages == 0: ret -1
   g_first_free = 1024
   g_inited = 1
   ret 0
@@ -171,26 +157,35 @@ fn alloc_n(n:int) -> int:
       ret i * PAGE_SIZE
   ret (0 - 1)
 
-fn free_frame(addr:int) -> int:
-  page:int = addr / PAGE_SIZE
-  if page <= 0 || page >= BITMAP_MAX_PAGES: ret (0 - 1)
-  _bit_set(page)
-  g_free_pages = g_free_pages + 1
-  if page < g_first_free: g_first_free = page
-  ret 0
-
 fn free_n(addr:int, n:int) -> int:
+  if addr < 0 || (addr & (PAGE_SIZE - 1)) != 0 || n <= 0: ret -1
+  first:int = addr / PAGE_SIZE
+  if first >= g_total_pages || n > g_total_pages - first: ret -1
   i:int = 0
   while i < n:
-    free_frame(addr + i * PAGE_SIZE)
+    page:int = first + i
+    unsafe:
+      if (g_managed[page / 64] & (1 << (page % 64))) == 0 || _bit_test(page) != 0: ret -1
+    i += 1
+  i = 0
+  while i < n:
+    _bit_set(first + i)
     i = i + 1
+  g_free_pages += n
+  if first < g_first_free: g_first_free = first
   ret 0
 
+fn free_frame(addr:int) -> int: ret free_n(addr, 1)
+
 fn reserve(addr:int, size:int) -> int:
+  if addr < 0 || size <= 0 || size > 0x7fffffffffffffff - addr: ret -1
   pstart:int = addr / PAGE_SIZE
-  pend:int   = (addr + size + PAGE_SIZE - 1) / PAGE_SIZE
+  end:int = addr + size
+  pend:int = end / PAGE_SIZE
+  if (end & (PAGE_SIZE - 1)) != 0: pend += 1
   i:int = pstart
   while i < pend && i < BITMAP_MAX_PAGES:
+    unsafe: g_managed[i / 64] = g_managed[i / 64] & ((1 << (i % 64)) ^ 0xffffffffffffffff)
     if _bit_test(i) != 0:
       _bit_clear(i)
       g_free_pages = g_free_pages - 1
@@ -200,9 +195,7 @@ fn reserve(addr:int, size:int) -> int:
 fn free_pages() -> int: ret g_free_pages
 fn total_pages() -> int: ret g_total_pages
 
-fn total_mb() -> int:
-  if g_installed_ram_mb > 0: ret g_installed_ram_mb
-  ret 512
+fn total_mb() -> int: ret g_installed_ram_mb
 
 fn free_mb() -> int:
   f:int = (g_free_pages * PAGE_SIZE) / (1024 * 1024)

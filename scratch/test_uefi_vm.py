@@ -1,79 +1,215 @@
-import subprocess, time, socket, os
-from PIL import Image
+"""Boot the Nova ISO and exercise its retained desktop with real guest input."""
+import argparse
+from hashlib import sha256
+import json
+from pathlib import Path
+from queue import Empty, Queue
+from shutil import copyfile
+from subprocess import PIPE, Popen
+from threading import Thread
+from time import monotonic, sleep
 
-QEMU = r"C:\msys64\clangarm64\bin\qemu-system-x86_64.exe"
-UEFI_BIOS = r"C:\msys64\clangarm64\share\qemu\edk2-x86_64-code.fd"
-MONITOR_PORT = 44557
 
-def send_qmp_cmd(s, cmd):
-    s.sendall((cmd + "\n").encode())
-    time.sleep(0.05)
+class Guest:
+    def __init__(self, process, directory, timeout):
+        self.process = process
+        self.directory = directory
+        self.serial = directory / "serial.log"
+        self.deadline = monotonic() + timeout
+        self.responses = Queue()
+        Thread(target=self.read_responses, daemon=True).start()
+        if "QMP" not in self.receive():
+            raise RuntimeError("QEMU did not open QMP")
+        self.call("qmp_capabilities")
 
-def type_string(s, text):
-    for ch in text:
-        if ch == '/':
-            send_qmp_cmd(s, "sendkey slash")
-        elif ch == ' ':
-            send_qmp_cmd(s, "sendkey spc")
-        elif ch == '\n':
-            send_qmp_cmd(s, "sendkey ret")
-        elif ch == '.':
-            send_qmp_cmd(s, "sendkey dot")
-        elif ch == '-':
-            send_qmp_cmd(s, "sendkey minus")
-        elif ch.isupper():
-            send_qmp_cmd(s, f"sendkey shift-{ch.lower()}")
-        elif ch.islower() or ch.isdigit():
-            send_qmp_cmd(s, f"sendkey {ch}")
-        time.sleep(0.02)
-    send_qmp_cmd(s, "sendkey ret")
-    time.sleep(0.2)
+    def read_responses(self):
+        for line in self.process.stdout:
+            self.responses.put(json.loads(line))
+        self.responses.put(None)
 
-def convert_ppm(ppm_path, png_path):
-    if os.path.exists(ppm_path):
-        im = Image.open(ppm_path)
-        im.save(png_path)
-        print(f"Saved: {png_path} ({im.size[0]}x{im.size[1]})")
+    def receive(self):
+        try:
+            response = self.responses.get(timeout=max(0.0, self.deadline - monotonic()))
+        except Empty as error:
+            raise RuntimeError("QEMU response timed out") from error
+        if response is None:
+            raise RuntimeError("QEMU exited")
+        return response
 
-cmd = [
-    QEMU,
-    "-machine", "q35",
-    "-cpu", "qemu64",
-    "-m", "512M",
-    "-pflash", UEFI_BIOS,
-    "-cdrom", "build/tezzos.iso",
-    "-monitor", f"tcp:127.0.0.1:{MONITOR_PORT},server,nowait",
-    "-vga", "std",
-    "-display", "none"
-]
+    def call(self, name, **arguments):
+        message = json.dumps({"execute": name, "arguments": arguments}).encode()
+        self.process.stdin.write(message + b"\n")
+        self.process.stdin.flush()
+        while True:
+            response = self.receive()
+            if "error" in response:
+                raise RuntimeError(f"QEMU {name} failed: {response['error']}")
+            if "return" in response:
+                return response["return"]
 
-print("Launching QEMU UEFI Virtual Machine with EDK2 OVMF...")
-proc = subprocess.Popen(cmd)
-# UEFI firmware takes a couple seconds to probe EFI boot options and launch Limine BOOTX64.EFI
-time.sleep(7)
+    def until(self, predicate, name):
+        while monotonic() < self.deadline and self.process.poll() is None:
+            if predicate():
+                return
+            sleep(0.05)
+        raise RuntimeError(f"Missing {name}\n{self.serial.read_text(errors='replace')[-2400:]}")
 
-s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-s.connect(("127.0.0.1", MONITOR_PORT))
-time.sleep(0.5)
+    def log(self):
+        return self.serial.read_text(encoding="utf-8", errors="replace")
 
-print("1. Capturing initial UEFI boot screenshot...")
-send_qmp_cmd(s, "screendump build/screen_uefi_boot.ppm")
-time.sleep(0.5)
-convert_ppm("build/screen_uefi_boot.ppm", "build/screen_uefi_boot.png")
+    def key(self, key):
+        self.call("send-key", keys=[{"type": "qcode", "data": key}], **{"hold-time": 35})
+        sleep(0.09)
 
-print("2. Sending 'neofetch' in UEFI VM...")
-type_string(s, "neofetch")
-time.sleep(1.0)
+    def type(self, text):
+        names = {"\n": "ret", " ": "spc", "/": "slash", ".": "dot", "-": "minus"}
+        for character in text:
+            self.key(names.get(character, character))
 
-print("3. Sending 'stat /' in UEFI VM...")
-type_string(s, "stat /")
-time.sleep(1.0)
+    def capture(self, name="current"):
+        path = self.directory / (name + ".ppm")
+        self.call("screendump", filename=path.as_posix())
+        fmt, geometry, depth, pixels = path.read_bytes().split(b"\n", 3)
+        width, height = map(int, geometry.split())
+        assert fmt == b"P6" and depth == b"255" and len(pixels) == width * height * 3
+        return width, height, pixels
 
-print("4. Capturing UEFI shell screenshot...")
-send_qmp_cmd(s, "screendump build/screen_uefi_shell.ppm")
-time.sleep(0.5)
-convert_ppm("build/screen_uefi_shell.ppm", "build/screen_uefi_shell.png")
+    def move(self, dx, dy):
+        self.call("input-send-event", events=[
+            {"type": "rel", "data": {"axis": "x", "value": dx}},
+            {"type": "rel", "data": {"axis": "y", "value": dy}},
+        ])
+        sleep(0.09)
 
-send_qmp_cmd(s, "quit")
-proc.wait()
-print("UEFI VM test finished successfully!")
+    def move_to(self, x, y, width, height):
+        for _ in range(max(width, height) // 180 + 1):
+            self.move(-180, -180)
+        while x or y:
+            dx, dy = min(x, 180), min(y, 180)
+            self.move(dx, dy)
+            x -= dx
+            y -= dy
+
+    def click(self):
+        for down in (True, False):
+            self.call("input-send-event", events=[
+                {"type": "btn", "data": {"button": "left", "down": down}},
+            ])
+            sleep(0.10)
+
+
+def region(frame, x, y, width, height):
+    stride = frame[0] * 3
+    return b"".join(frame[2][row * stride + x * 3:row * stride + (x + width) * 3]
+                    for row in range(y, y + height))
+
+
+def verify(guest, usb):
+    guest.until(lambda: "Type 'help'" in guest.log(), "Nova shell startup")
+    assert "PIT timer delivery verified" in guest.log(), "Nova did not receive a hardware timer IRQ"
+    if usb:
+        assert "xHCI boot keyboard attached" in guest.log(), guest.log()
+        assert "xHCI boot mouse attached" in guest.log(), guest.log()
+    guest.capture("shell-start")
+    guest.type("desktop\n")
+    guest.until(lambda: guest.capture()[2][:3] == bytes.fromhex("0c1722"), "desktop paint")
+    width, height, _ = guest.capture()
+    panel_width = min(width - 24, 560)
+    left = (width - panel_width) // 2 + 16
+    top = (height - 216) // 2
+    content = panel_width - 32
+    half = (content - 10) // 2
+    status_area = (left, top + 184, 70, 20)
+    def timer_painted():
+        band = region(guest.capture(), *status_area)
+        return any(band[i:i+3] == bytes.fromhex("8ce6cd") for i in range(0, len(band), 3))
+    guest.until(timer_painted, "scheduled ready color in the desktop")
+    initial = guest.capture("desktop-ready")
+    field = (left + 10, top + 86, 120, 32)
+    guest.type("nova42x")
+    guest.key("backspace")
+    typed = guest.capture("desktop-note")
+    assert region(typed, *field) != region(initial, *field), "Typed text did not change the editor"
+    guest.move_to(left + half // 2, top + 156, width, height)
+    before_save = guest.capture()
+    guest.click()
+    guest.until(lambda: region(guest.capture(), *status_area) != region(before_save, *status_area), "mouse save")
+    guest.capture("desktop-saved")
+    guest.move(half + 10 if half + 10 < 180 else 180, 0)
+    if half + 10 >= 180:
+        guest.move(half + 10 - 180, 0)
+    guest.click()
+    guest.until(lambda: guest.log().count("Returned to shell") == 1, "mouse close")
+    guest.type("cat /home/desktop-note.txt\n")
+    guest.until(lambda: "\nnova42\n" in guest.log().replace("\r", ""), "saved VFS note")
+    guest.type("desktop\n")
+    guest.until(lambda: guest.capture()[2][:3] == bytes.fromhex("0c1722"), "second desktop session")
+    restored = guest.capture("desktop-reopened")
+    assert region(restored, *field) != region(initial, *field), "The VFS note failed to reload"
+    guest.key("esc")
+    guest.until(lambda: guest.log().count("Returned to shell") == 2, "keyboard close")
+    assert guest.log().count("PIT woke the desktop") == 2
+    if not usb:
+        assert "i8042 delivered desktop input" in guest.log(), guest.log()
+    guest.type("echo desktop-ok\n")
+    guest.until(lambda: "\ndesktop-ok\n" in guest.log().replace("\r", ""), "responsive restored shell")
+    guest.capture("shell-restored")
+
+
+def main():
+    args = argparse.ArgumentParser(description=__doc__)
+    args.add_argument("image", type=Path)
+    args.add_argument("--out", type=Path, required=True)
+    args.add_argument("--qemu", default="qemu-system-x86_64")
+    args.add_argument("--firmware", type=Path)
+    args.add_argument("--vars", type=Path)
+    args.add_argument("--disk", action="store_true")
+    args.add_argument("--usb", action="store_true", help="Disable PS/2 and use an xHCI keyboard and mouse")
+    args.add_argument("--timeout", type=float, default=85)
+    settings = args.parse_args()
+    if bool(settings.firmware) != bool(settings.vars):
+        args.error("--firmware and --vars are required together")
+    image = settings.image.resolve(strict=True)
+    destination = settings.out.resolve()
+    destination.mkdir(parents=True, exist_ok=True)
+    serial = destination / "serial.log"
+    serial.write_bytes(b"")
+    command = [
+        settings.qemu, "-machine", "q35,i8042=off" if settings.usb else "q35", "-cpu", "qemu64", "-m", "512M",
+        "-qmp", "stdio", "-monitor", "none", "-display", "none", "-no-reboot",
+        "-serial", "file:" + serial.as_posix(), "-vga", "std",
+    ]
+    if settings.usb:
+        command += ["-device", "qemu-xhci,id=xhci", "-device", "usb-kbd,bus=xhci.0", "-device", "usb-mouse,bus=xhci.0"]
+    if settings.firmware:
+        nvram = destination / "vars.fd"
+        copyfile(settings.vars, nvram)
+        command += ["-drive", f"if=pflash,format=raw,readonly=on,file={settings.firmware.resolve().as_posix()}",
+                    "-drive", f"if=pflash,format=raw,file={nvram.as_posix()}"]
+    if settings.disk:
+        command += ["-drive", f"format=raw,snapshot=on,file={image.as_posix()}", "-boot", "c"]
+    else:
+        command += ["-cdrom", image.as_posix(), "-boot", "d"]
+    with (destination / "qemu.log").open("wb") as log:
+        with Popen(command, stdin=PIPE, stdout=PIPE, stderr=log) as process:
+            try:
+                guest = Guest(process, destination, settings.timeout)
+                verify(guest, settings.usb)
+            finally:
+                if process.poll() is None:
+                    process.terminate()
+                    process.wait(timeout=10)
+                try:
+                    process.stdin.close()
+                except OSError:
+                    pass
+    print(json.dumps({"status": "pass", "image_sha256": sha256(image.read_bytes()).hexdigest(),
+                      "firmware": "uefi" if settings.firmware else "bios",
+                      "input": "xhci-hid" if settings.usb else "i8042",
+                      "media": "disk" if settings.disk else "cdrom",
+                      "checks": ["console", "framebuffer", "timer", "typing", "backspace", "mouse",
+                                 "VFS save and reload", "reopen", "keyboard exit", "shell restore"]}, indent=2))
+
+
+if __name__ == "__main__":
+    main()

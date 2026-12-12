@@ -64,6 +64,17 @@ _tezzos_entry:
     cli
     cld
 
+    /* Enable the x87 and SSE2 state used by the freestanding x64 C ABI. */
+    movq %cr0, %rax
+    andq $-13, %rax              /* clear EM and TS */
+    orq $0x22, %rax              /* set MP and NE */
+    movq %rax, %cr0
+    movq %cr4, %rax
+    orq $0x600, %rax             /* OSFXSR and OSXMMEXCPT */
+    movq %rax, %cr4
+    fninit
+    ldmxcsr .Lmxcsr(%rip)
+
     /* Set up stack (128 KB) */
     lea _kstack(%rip), %rsp
     add $131072, %rsp
@@ -125,6 +136,8 @@ _tezzos_entry:
     movq %rcx, g_bootinfo+72(%rip)
     movzwq 32(%rdx), %rcx         /* bpp */
     movq %rcx, g_bootinfo+80(%rip)
+    movq 34(%rdx), %rcx           /* memory model and six RGB format bytes */
+    movq %rcx, g_bootinfo+88(%rip)
 4:
 
     /* Allocate 32 bytes shadow space for MS ABI call */
@@ -140,6 +153,11 @@ _tezzos_entry:
     jmp .Lhalt
 
 .size _tezzos_entry, . - _tezzos_entry
+
+.section .rodata, "a", @progbits
+.align 4
+.Lmxcsr:
+    .long 0x1f80
 
 /* ─── Port I/O Hardware Primitives (MS x64 ABI: RCX=port, RDX=val) ── */
 

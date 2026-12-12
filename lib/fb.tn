@@ -9,6 +9,7 @@ extern fn fb_put_pixel_32(addr:int, color:int) -> int
 extern fn fb_get_pixel_32(addr:int) -> int
 extern fn fb_fill_32(addr:int, count:int, color:int) -> int
 extern fn fb_copy_32(dst:int, src:int, count:int) -> int
+extern fn nova_console_color(rgb:int) -> int
 
 static let g_fb_addr:int   = 0
 static let g_width:int     = 0
@@ -50,7 +51,7 @@ static let g_total_lines:int   = 0   // total logical lines written
 static let g_scroll_offset:int = 0   // lines scrolled up from bottom (0 = live prompt)
 static let g_sb_dragging:int   = 0   // 1 if mouse is actively dragging scrollbar
 
-fn vga_to_rgb(c:int) -> int:
+fn _palette(c:int) -> int:
   if c == 0:  ret 0x000F172A   // Deep navy slate
   if c == 1:  ret 0x001E40AF   // Blue
   if c == 2:  ret 0x0016A34A   // Green
@@ -68,6 +69,8 @@ fn vga_to_rgb(c:int) -> int:
   if c == 14: ret 0x00FBBF24   // Yellow
   if c == 15: ret 0x00F8FAFC   // Pure bright white
   ret 0x00F8FAFC
+
+fn vga_to_rgb(c:int) -> int: ret nova_console_color(_palette(c))
 
 fn is_active() -> int: ret g_inited
 fn cols() -> int:      ret g_cols
@@ -98,6 +101,7 @@ fn set_scale(s:int) -> int:
   if s != 1 && s != 2: ret (0 - 1)
   g_scale = s
   g_cols  = (g_width - 16) / (8 * g_scale)
+  if g_cols > HIST_COLS: g_cols = HIST_COLS
   g_rows  = g_height / (16 * g_scale)
   g_head_row      = g_rows - 1
   g_total_lines   = g_rows
@@ -106,7 +110,7 @@ fn set_scale(s:int) -> int:
   ret 0
 
 fn init(addr:int, width:int, height:int, pitch:int, bpp:int) -> int:
-  if addr == 0 || width <= 0 || height <= 0: ret (0 - 1)
+  if addr == 0 || width < 320 || height < 240 || bpp != 32 || pitch < width * 4: ret -1
   g_fb_addr = addr
   g_width   = width
   g_height  = height
@@ -114,6 +118,7 @@ fn init(addr:int, width:int, height:int, pitch:int, bpp:int) -> int:
   g_bpp     = bpp
   g_scale   = 1
   g_cols    = (width - 16) / 8
+  if g_cols > HIST_COLS: g_cols = HIST_COLS
   g_rows    = height / 16
   g_col     = 0
   g_row     = 0
@@ -133,7 +138,7 @@ fn init(addr:int, width:int, height:int, pitch:int, bpp:int) -> int:
 
 fn put_pixel(x:int, y:int, color:int) -> int:
   if x < 0 || x >= g_width || y < 0 || y >= g_height: ret 0
-  fb_put_pixel_32(g_fb_addr + y * g_pitch + x * 4, color)
+  fb_put_pixel_32(g_fb_addr + y * g_pitch + x * 4, nova_console_color(color))
   ret 0
 
 // ─── Direct Glyph Rendering ──────────────────────────────────────
@@ -202,13 +207,13 @@ fn draw_scrollbar() -> int:
   if g_fb_addr == 0: ret 0
   sb_x:int = g_width - 16
 
-  c_border:int = 0x001E293B     // Slate 800
-  c_track:int  = 0x000B1120     // Slate 950 deep track
-  c_btn_bg:int = 0x001E293B     // Button bg
-  c_btn_fg:int = 0x0038BDF8     // Sky blue arrow icon
-  c_thumb:int  = 0x00475569     // Slate 600 default thumb
+  c_border:int = nova_console_color(0x001E293B)
+  c_track:int  = nova_console_color(0x000B1120)
+  c_btn_bg:int = c_border
+  c_btn_fg:int = nova_console_color(0x0038BDF8)
+  c_thumb:int  = nova_console_color(0x00475569)
   if g_scroll_offset > 0:
-    c_thumb = 0x000284C7        // Bright sky/cyan thumb when scrolled!
+    c_thumb = nova_console_color(0x000284C7)
 
   // 1. Separator line at sb_x
   y:int = 0
@@ -304,7 +309,7 @@ fn draw_scrollbar() -> int:
   // 3 grip bars in center of thumb
   if thumb_h >= 24:
     mid:int = thumb_y + thumb_h / 2
-    c_grip:int = 0x00CBD5E1     // Slate 300
+    c_grip:int = nova_console_color(0x00CBD5E1)
     fb_fill_32(g_fb_addr + (mid - 3) * g_pitch + (sb_x + 5) * 4, 7, c_grip)
     fb_fill_32(g_fb_addr + mid * g_pitch + (sb_x + 5) * 4, 7, c_grip)
     fb_fill_32(g_fb_addr + (mid + 3) * g_pitch + (sb_x + 5) * 4, 7, c_grip)
@@ -337,6 +342,11 @@ fn redraw_view() -> int:
 
   draw_scrollbar()
   ret 0
+
+fn restore() -> int:
+  if g_fb_addr == 0: ret -1
+  fb_fill_32(g_fb_addr, (g_pitch / 4) * g_height, vga_to_rgb(g_bg))
+  ret redraw_view()
 
 fn set_scroll_offset(offset:int) -> int:
   ms:int = max_scroll()
@@ -790,7 +800,7 @@ fn mouse_draw(mx:int, my:int) -> int:
   g_mouse_y = my
 
   c_black:int = 0x00000000
-  c_white:int = 0x00FFFFFF
+  c_white:int = nova_console_color(0x00FFFFFF)
 
   // 1. Save background
   y:int = 0

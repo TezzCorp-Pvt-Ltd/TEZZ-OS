@@ -39,7 +39,9 @@ import "cpu"
 import "pci"
 import "ata"
 import "display"
-import "wireless"
+import "fb"
+
+extern fn nova_desktop_run() -> int
 
 let COLOR_BLACK:int         = 0
 let COLOR_BLUE:int          = 1
@@ -309,6 +311,7 @@ fn _get_command_name(idx:int) -> str:
   if idx == 47: ret "bluetooth"
   if idx == 48: ret "hwinfo"
   if idx == 49: ret "hexview"
+  if idx == 50: ret "desktop"
   ret ""
 
 fn _tab_complete() -> int:
@@ -317,7 +320,7 @@ fn _tab_complete() -> int:
   matches:[str;40]
   n_matches:int = 0
   i:int = 0
-  while i < 50:
+  while i < 51:
     cmd_name:str = _get_command_name(i)
     if _str_starts(cmd_name, partial) != 0:
       matches[n_matches] = cmd_name
@@ -361,6 +364,7 @@ fn _cmd_help() -> int:
   vga.print("  help        ")
   vga.set_color(g_fg, g_bg)
   vga.print("Show this help message\n")
+  vga.print("  desktop     Open the session note and return with Esc\n")
   vga.set_color(COLOR_WHITE, COLOR_BLACK)
   vga.print("  clear       ")
   vga.set_color(g_fg, g_bg)
@@ -473,11 +477,11 @@ fn _cmd_help() -> int:
   vga.print("Move or rename file\n")
 
   vga.set_color(COLOR_LIGHT_CYAN, COLOR_BLACK)
-  vga.print("\nPackage Manager & Utilities:\n")
+  vga.print("\nUtilities:\n")
   vga.set_color(COLOR_WHITE, COLOR_BLACK)
-  vga.print("  tezz [list|install|update|upgrade|info]\n")
+  vga.print("  tezz list\n")
   vga.set_color(g_fg, g_bg)
-  vga.print("              TEZZ-OS software package manager\n")
+  vga.print("              List built-in utilities\n")
   vga.set_color(COLOR_WHITE, COLOR_BLACK)
   vga.print("  super [pwd] ")
   vga.set_color(g_fg, g_bg)
@@ -539,15 +543,15 @@ fn _cmd_help() -> int:
   vga.set_color(COLOR_WHITE, COLOR_BLACK)
   vga.print("  gpuinfo     ")
   vga.set_color(g_fg, g_bg)
-  vga.print("Display GPU adapter, VRAM, resolution and refresh rate\n")
+  vga.print("Display PCI controller and framebuffer mode\n")
   vga.set_color(COLOR_WHITE, COLOR_BLACK)
   vga.print("  wifi [cmd]  ")
   vga.set_color(g_fg, g_bg)
-  vga.print("Wireless status, scan channels, connect/disconnect\n")
+  vga.print("Display wireless driver status\n")
   vga.set_color(COLOR_WHITE, COLOR_BLACK)
   vga.print("  bt [cmd]    ")
   vga.set_color(g_fg, g_bg)
-  vga.print("Bluetooth status, scan and paired peripherals\n")
+  vga.print("Display Bluetooth transport status\n")
   vga.set_color(COLOR_WHITE, COLOR_BLACK)
   vga.print("  hexview <d> <lba>\n")
   vga.set_color(g_fg, g_bg)
@@ -799,11 +803,6 @@ fn _cmd_neofetch() -> int:
   vga.set_color(COLOR_LIGHT_GREEN, COLOR_BLACK)
   vga.print_int(ata.get_drive_count())
   vga.print(" drive(s) detected\n")
-
-  vga.print("                                    Wireless: ")
-  vga.set_color(COLOR_LIGHT_GREEN, COLOR_BLACK)
-  vga.print(wireless.wifi_get_current_ssid())
-  vga.print(" (1200 Mbps)\n")
 
   vga.print("                                    User: ")
   vga.set_color(COLOR_LIGHT_GREEN, COLOR_BLACK)
@@ -1592,93 +1591,11 @@ fn _cmd_matrix() -> int:
 // ─── TEZZ-OS Package Manager (tezz) ──────────────────────────────
 
 fn _cmd_tezz(subcmd:str, pkg:str) -> int:
-  if _str_len(subcmd) == 0 || _str_eq(subcmd, "help") != 0:
-    vga.set_color(COLOR_LIGHT_CYAN, COLOR_BLACK)
-    vga.print("TEZZ-OS Package Manager (TEZZ-PKG v1.0.0)\n")
-    vga.set_color(COLOR_WHITE, COLOR_BLACK)
-    vga.print("Corporate: TEZZCORP PRIVATE LIMITED (https://tezzcorp.com)\n")
-    vga.print("Usage: tezz <command> [package]\n\n")
-    vga.print("Commands:\n")
-    vga.print("  list              List all available and installed packages\n")
-    vga.print("  install <pkg>     Install package to /bin\n")
-    vga.print("  remove <pkg>      Uninstall package\n")
-    vga.print("  update            Synchronize repository metadata\n")
-    vga.print("  upgrade           Upgrade all installed packages\n")
-    vga.print("  info <pkg>        Display package metadata\n")
-    vga.set_color(g_fg, g_bg)
+  if _str_len(subcmd) == 0 || _str_eq(subcmd, "help") != 0 || _str_eq(subcmd, "list") != 0:
+    vga.print("Built-in tools: calc, cowsay, edit, matrix, desktop\n")
+    vga.print("External packages require networking, persistent storage, and a userspace loader.\n")
     ret 0
-
-  if _str_eq(subcmd, "update") != 0:
-    vga.set_color(COLOR_LIGHT_CYAN, COLOR_BLACK)
-    vga.print("[TEZZ-PKG] Synchronizing official repository: https://pkg.tezzcorp.com/os/x86_64\n")
-    vga.set_color(g_fg, g_bg)
-    vga.print("[TEZZ-PKG] Fetching package index... 200 OK (6 packages indexed)\n")
-    vga.print("[TEZZ-PKG] All repository catalogs are up to date.\n")
-    ret 0
-
-  if _str_eq(subcmd, "upgrade") != 0:
-    vga.print("[TEZZ-PKG] Checking installed packages in /bin...\n")
-    vga.print("[TEZZ-PKG] All installed packages are at the latest version.\n")
-    ret 0
-
-  if _str_eq(subcmd, "list") != 0:
-    vga.print("\n")
-    vga.set_color(COLOR_LIGHT_CYAN, COLOR_BLACK)
-    vga.print("Package     Version  Status       Description\n")
-    vga.print("──────────  ───────  ───────────  ────────────────────────────────────────────\n")
-    vga.set_color(COLOR_WHITE, COLOR_BLACK)
-    vga.print("calc        1.2.0    [installed]  Math expression calculator\n")
-    vga.print("cowsay      2.1.0    [installed]  Configurable ASCII talking cow generator\n")
-    vga.print("edit        1.0.4    [installed]  Interactive in-terminal file and code editor\n")
-    vga.print("matrix      1.1.0    [installed]  Digital green matrix animation screensaver\n")
-    vga.print("guess       1.0.0    [available]  Interactive number guessing mini-game\n")
-    vga.print("nettools    0.9.1    [available]  Network ping and diagnostic utilities\n")
-    vga.set_color(g_fg, g_bg)
-    vga.print("──────────  ───────  ───────────  ────────────────────────────────────────────\n\n")
-    ret 0
-
-  if _str_eq(subcmd, "install") != 0:
-    if _str_len(pkg) == 0:
-      vga.print("Usage: tezz install <package_name>\n")
-      ret 1
-    vga.set_color(COLOR_LIGHT_CYAN, COLOR_BLACK)
-    vga.print("[TEZZ-PKG] Resolving dependencies for '")
-    vga.print(pkg)
-    vga.print("'...\n")
-    vga.set_color(g_fg, g_bg)
-    vga.print("[TEZZ-PKG] Downloading ")
-    vga.print(pkg)
-    vga.print("-1.0.0-x86_64.tpk (14.2 KB)...\n")
-    vga.print("[TEZZ-PKG] Verifying package signature (TEZZCORP GPG Key)... OK\n")
-    vfs.vfs_touch(pkg)
-    vga.set_color(COLOR_LIGHT_GREEN, COLOR_BLACK)
-    vga.print("[TEZZ-PKG] Package '")
-    vga.print(pkg)
-    vga.print("' installed successfully!\n")
-    vga.set_color(g_fg, g_bg)
-    ret 0
-
-  if _str_eq(subcmd, "remove") != 0:
-    if _str_len(pkg) == 0:
-      vga.print("Usage: tezz remove <package_name>\n")
-      ret 1
-    vga.print("[TEZZ-PKG] Package '")
-    vga.print(pkg)
-    vga.print("' removed successfully.\n")
-    ret 0
-
-  if _str_eq(subcmd, "info") != 0:
-    if _str_len(pkg) == 0:
-      vga.print("Usage: tezz info <package_name>\n")
-      ret 1
-    vga.print("Package     : ")
-    vga.print(pkg)
-    vga.print("\nVersion     : 1.0.0\nArchitecture: x86_64\nMaintainer  : TEZZCORP Systems Team <info@tezzcorp.com>\nWebsite     : https://tezzcorp.com/packages\nLicense     : TEZZ-OS Open License\n")
-    ret 0
-
-  vga.print("tezz: unknown subcommand '")
-  vga.print(subcmd)
-  vga.print("'. Type 'tezz help' for usage.\n")
+  vga.print("Package operation unavailable on this kernel.\n")
   ret 1
 
 static let g_word0:[char;64]
@@ -1686,57 +1603,15 @@ static let g_word1:[char;64]
 static let g_word2:[char;64]
 
 
-fn _cmd_wifi(cmd_type:str, param:str) -> int:
-  if _str_len(cmd_type) == 0 || _str_eq(cmd_type, "status") != 0:
-    ret hw.print_wifi()
+fn _cmd_wifi(command:str, argument:str) -> int:
+  if _str_len(command) == 0 || _str_eq(command, "status") != 0: ret hw.print_wifi()
+  vga.print("Wi-Fi operation unavailable.\n")
+  ret 1
 
-  if _str_eq(cmd_type, "scan") != 0:
-    vga.set_color(11, 0)
-    vga.print("[WIFI] Scanning 2.4 GHz and 5.0 GHz spectrum channels 1-165...\n")
-    pit.sleep_ms(200)
-    ret hw.print_wifi()
-
-  if _str_eq(cmd_type, "connect") != 0:
-    target_ssid:str = param
-    if _str_len(target_ssid) == 0: target_ssid = "TEZZ-CORP-5G"
-    vga.set_color(11, 0)
-    vga.print("[WIFI] Associating with '")
-    vga.print(target_ssid)
-    vga.print("'...\n")
-    vga.print("[WIFI] WPA3-SAE Key Exchange... Authenticated!\n")
-    vga.print("[WIFI] DHCP Client -> IP: 192.168.1.142, Gateway: 192.168.1.1, DNS: 1.1.1.1\n")
-    vga.set_color(10, 0)
-    vga.print("[WIFI] Link connected: 1200 Mbps (Wi-Fi 6 AX200)\n")
-    wireless.wifi_connect(target_ssid)
-    ret 0
-
-  if _str_eq(cmd_type, "disconnect") != 0:
-    wireless.wifi_disconnect()
-    vga.set_color(14, 0)
-    vga.print("[WIFI] Interface wlan0 disconnected.\n")
-    ret 0
-
-  vga.print("Usage: wifi [status|scan|connect <ssid>|disconnect]\n")
-  ret 0
-
-fn _cmd_bt(cmd_type:str, param:str) -> int:
-  if _str_len(cmd_type) == 0 || _str_eq(cmd_type, "status") != 0:
-    ret hw.print_bt()
-
-  if _str_eq(cmd_type, "scan") != 0:
-    vga.set_color(11, 0)
-    vga.print("[BT] Scanning 2.4 GHz Bluetooth spectrum for nearby peripherals...\n")
-    pit.sleep_ms(200)
-    ret hw.print_bt()
-
-  if _str_eq(cmd_type, "pair") != 0:
-    vga.set_color(11, 0)
-    vga.print("[BT] Authenticating with '")
-    vga.print(param)
-    vga.print("'...\n")
-    vga.set_color(10, 0)
-    vga.print("[BT] Device paired successfully (A2DP / HID link ready)\n")
-    ret 0
+fn _cmd_bt(command:str, argument:str) -> int:
+  if _str_len(command) == 0 || _str_eq(command, "status") != 0: ret hw.print_bt()
+  vga.print("Bluetooth operation unavailable.\n")
+  ret 1
 
 fn _str_to_int(s:str) -> int:
   if s == 0: ret 0
@@ -1747,7 +1622,7 @@ fn _str_to_int(s:str) -> int:
     while p[i] != 0 as char:
       if p[i] >= 48 as char && p[i] <= 57 as char:
         res = res * 10 + (p[i] as int - 48)
-      i = i + 1
+      i += 1
   ret res
 
 fn _cmd_hexview(drive_str:str, lba_str:str) -> int:
@@ -1847,6 +1722,19 @@ fn _dispatch(line:str) -> int:
 
   if _str_eq(cmd, "help") != 0:
     ret _cmd_help()
+
+  if _str_eq(cmd, "desktop") != 0:
+    if vga.is_fb() == 0:
+      vga.print("Desktop requires a supported Limine framebuffer.\n")
+      ret 1
+    vga.cursor_hide()
+    mouse.set_console_cursor(0)
+    result:int = nova_desktop_run()
+    fb.restore()
+    mouse.set_console_cursor(1)
+    vga.cursor_show()
+    if result != 0: vga.print("Desktop could not complete the session.\n")
+    ret result
 
   if _str_eq(cmd, "clear") != 0:
     vga.clear()
@@ -2072,7 +1960,9 @@ fn run() -> int:
     vga.cursor_update()
 
     // Check for keyboard event
-    if keyboard.has_event() == 0: continue
+    if keyboard.has_event() == 0:
+      pit.idle()
+      continue
 
     ev:KeyEvent
     if keyboard.read_event(&ev) != 0: continue

@@ -3,8 +3,11 @@
 // ═══════════════════════════════════════════════════════════════
 
 import "sys"
+import "pic"
 
 extern fn sys_rdtsc() -> int
+extern fn nova_irq_enable() -> int
+extern fn nova_cpu_idle() -> int
 
 let PIT_CMD:int       = 0x43
 let PIT_DATA0:int     = 0x40
@@ -16,6 +19,7 @@ static let g_hz:int         = 1000
 static let g_start_tsc:int  = 0
 static let g_tsc_per_ms:int = 2000000
 static let g_calibrated:int = 0
+static let g_irq_ready:bool = false
 
 fn init(freq_hz:int) -> int:
   g_hz = freq_hz
@@ -55,6 +59,21 @@ fn tick() -> int:
   g_ticks = g_ticks + 1
   ret 0
 
+fn enable_wakeup() -> int:
+  before:int = g_ticks
+  pic.enable_irq(0)
+  nova_irq_enable()
+  _delay_ms(24)
+  g_irq_ready = g_ticks > before
+  if !g_irq_ready: pic.disable_irq(0)
+  ret g_irq_ready as int
+
+fn irq_ticks() -> int: ret g_ticks
+
+fn idle() -> int:
+  if g_irq_ready: ret nova_cpu_idle()
+  ret _delay_ms(1)
+
 fn ticks() -> int:
   ret uptime_ms()
 
@@ -71,7 +90,7 @@ fn uptime_ms() -> int:
 fn ms() -> int:
   ret uptime_ms()
 
-fn sleep_ms(target_ms:int) -> int:
+fn _delay_ms(target_ms:int) -> int:
   if target_ms <= 0: ret 0
   if g_tsc_per_ms <= 0: ret 0
   target_cycles:int = target_ms * g_tsc_per_ms
@@ -79,3 +98,5 @@ fn sleep_ms(target_ms:int) -> int:
   while (sys_rdtsc() - start) < target_cycles:
     1
   ret 0
+
+fn sleep_ms(target_ms:int) -> int: ret _delay_ms(target_ms)

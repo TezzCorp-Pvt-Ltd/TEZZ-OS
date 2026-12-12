@@ -1,0 +1,54 @@
+// The i8042 controller multiplexes the keyboard and auxiliary bytes in one port.
+import "sys"
+
+extern fn nova_irq_save() -> int
+extern fn nova_irq_restore(flags:int) -> int
+
+struct Ps2Queue:
+  head:int
+  tail:int
+  data:[int;128]
+
+static let g_keyboard:Ps2Queue
+static let g_mouse:Ps2Queue
+static let g_irq_count:int
+
+fn _capture() -> int:
+  count:int = 0
+  while count < 32:
+    status:int = sys.sys_inb(0x64)
+    if status == 0xff || (status & 1) == 0: break
+    value:int = sys.sys_inb(0x60)
+    count += 1
+    if (status & 0xc0) != 0: continue
+    queue:*Ps2Queue = &g_keyboard
+    if (status & 0x20) != 0: queue = &g_mouse
+    unsafe:
+      next:int = (queue[0].tail + 1) & 127
+      if next != queue[0].head:
+        queue[0].data[queue[0].tail] = value
+        queue[0].tail = next
+  ret count
+
+fn interrupt() -> int:
+  if _capture() > 0: g_irq_count += 1
+  ret 0
+
+fn irq_count() -> int: ret g_irq_count
+
+fn _read(queue:*Ps2Queue) -> int:
+  flags:int = nova_irq_save()
+  defer nova_irq_restore(flags)
+  unsafe:
+    if queue[0].head == queue[0].tail: _capture()
+    if queue[0].head == queue[0].tail: ret -1
+    value:int = queue[0].data[queue[0].head]
+    queue[0].head = (queue[0].head + 1) & 127
+    ret value
+
+fn keyboard_byte() -> int: ret _read(&g_keyboard)
+fn mouse_byte() -> int: ret _read(&g_mouse)
+
+fn clear_mouse() -> int:
+  g_mouse.head = g_mouse.tail
+  ret 0

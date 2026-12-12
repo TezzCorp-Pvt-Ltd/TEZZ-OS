@@ -26,6 +26,11 @@ dep.pci = 0.1.0
 dep.ata = 0.1.0
 dep.display = 0.1.0
 dep.wireless = 0.1.0
+dep.event = 0.1.0
+dep.frame = 0.1.0
+dep.gui = 0.1.0
+dep.tzgui = 0.1.0
+dep.ps2 = 0.1.0
 
 
 

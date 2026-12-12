@@ -1,89 +1,75 @@
 #!/usr/bin/env bash
-# build.sh — TEZZ-OS Build System (Linux/macOS/WSL)
-# Usage: ./build.sh [--iso] [--run]
+set -euo pipefail
 
-set -e
-
-TEZZC="${TEZZC:-../TezzNative/TezzNative-language/bin/tezzc-linux-x64}"
-BUILD_DIR="./build"
-ISO=0
-RUN=0
-
+iso=0
+run=0
 for arg in "$@"; do
-    case $arg in
-        --iso) ISO=1 ;;
-        --run) RUN=1 ;;
+    case "$arg" in
+        --iso) iso=1 ;;
+        --run) iso=1; run=1 ;;
+        *) echo "Usage: $0 [--iso] [--run]" >&2; exit 2 ;;
     esac
 done
+cd -- "$(dirname -- "$0")"
+sdk=${TEZZ_OS_SDK:-}
+if [[ -z $sdk && -f ../TEZZ/lib/tzgui/app.tn ]]; then sdk=..; fi
+sdk=${sdk:-${TEZZ_SDK_ROOT:-}}
+if [[ -z $sdk ]]; then echo "Set TEZZ_OS_SDK or TEZZ_SDK_ROOT to a TezzNative SDK." >&2; exit 1; fi
+sdk=$(cd -- "$sdk" && pwd)
+export TEZZ_SDK_ROOT=$sdk
+runtime=$sdk/runtime
+if [[ -f $sdk/TEZZC/runtime/gui_scanout.c ]]; then runtime=$sdk/TEZZC/runtime; fi
+if [[ ! -f $runtime/gui_scanout.c ]]; then echo "The SDK lacks the freestanding GUI runtime." >&2; exit 1; fi
+compiler=${TEZZC:-$sdk/bin/tezzc}
+if [[ ! -x $compiler && -z ${TEZZC:-} ]]; then compiler=$sdk/TEZZC/bin/tezzc; fi
+if [[ ! -x $compiler ]]; then echo "Set TEZZC to the matching SDK compiler executable." >&2; exit 1; fi
+clang=${CLANG:-clang}
+lld=${LLD:-ld.lld}
+out=${TEZZ_OS_BUILD_DIR:-build}
+mkdir -p -- "$out"
+out=$(cd -- "$out" && pwd)
+triple=--target=x86_64-unknown-none-elf
+objects=()
+for name in boot font interrupts; do
+    "$clang" "$triple" -c "boot/$name.s" -o "$out/$name.o"
+    objects+=("$out/$name.o")
+done
+"$compiler" buildir kernel/main.tn "$out/tezzos.s" --target x86_64 --freestanding
+"$clang" "$triple" -c "$out/tezzos.s" -o "$out/tezzos.o"
+objects+=("$out/tezzos.o")
+"$compiler" buildir desktop/main.tn "$out/desktop.c" --target hosted-c --freestanding
+common=("$triple" -std=c11 -O2 -flto -mcmodel=kernel -mno-red-zone -ffreestanding
+    -fno-pie -fno-stack-protector -fno-unwind-tables -fno-asynchronous-unwind-tables
+    -I "$runtime" -DTN_MINIC_HOSTED_C_ABI=1)
+for source in "$out/desktop.c" desktop/platform.c drivers/xhci.c "$runtime"/{gui_scanout.c,gui_surface_heap.c,gui_bitmap_abi.c,hardware/common/minic.c}; do
+    flags=(-fno-builtin)
+    if [[ $source == "$out/desktop.c" ]]; then flags=(-fbuiltin -Dmain=nova_desktop_main); fi
+    name=${source##*/}
+    object=$out/${name%.c}.o
+    "$clang" "${common[@]}" "${flags[@]}" -c "$source" -o "$object"
+    objects+=("$object")
+done
+"$lld" -m elf_x86_64 -T tools/linker.ld "${objects[@]}" -o "$out/tezzos.elf"
+echo "x64 kernel $out/tezzos.elf"
 
-echo ""
-echo "  ╔═══════════════════════════════╗"
-echo "  ║   TEZZ-OS Build System 0.1   ║"
-echo "  ╚═══════════════════════════════╝"
-echo ""
-
-mkdir -p "$BUILD_DIR"
-
-if [ ! -f "$TEZZC" ]; then
-    echo "  [ERROR] tezzc not found at: $TEZZC"
-    echo "  Set TEZZC env var to your tezzc binary."
-    exit 1
-fi
-
-echo "  [1/4] Compiling kernel..."
-"$TEZZC" buildexe --target=x86_64-bare kernel/main.tn "$BUILD_DIR/tezzos.elf"
-echo "  [1/4] OK — tezzos.elf"
-
-if [ $ISO -eq 1 ]; then
-    echo "  [2/4] Creating bootable ISO..."
-    ISO_ROOT="$BUILD_DIR/iso_root"
-    mkdir -p "$ISO_ROOT/boot/limine"
-    cp boot/limine.cfg "$ISO_ROOT/"
-    cp "$BUILD_DIR/tezzos.elf" "$ISO_ROOT/boot/"
-
-    # Limine
-    if [ ! -d "tools/limine" ]; then
-        echo "  Downloading Limine..."
-        mkdir -p tools/limine
-        wget -q "https://github.com/limine-bootloader/limine/releases/download/v7.x-binary/limine-v7.x-binary.zip" \
-             -O tools/limine.zip
-        unzip -q tools/limine.zip -d tools/limine
-        rm tools/limine.zip
+if ((iso)); then
+    stage=$out/iso-x64
+    mkdir -p -- "$stage/boot/limine" "$stage/EFI/BOOT"
+    cp -- "$out/tezzos.elf" "$stage/boot/tezzos.elf"
+    cp -- boot/limine.cfg "$stage/boot/limine/limine.conf"
+    cp -- tools/limine/BOOTX64.EFI "$stage/EFI/BOOT/"
+    cp -- tools/limine/{limine-bios.sys,limine-bios-cd.bin,limine-uefi-cd.bin} "$stage/boot/limine/"
+    "${XORRISO:-xorriso}" -as mkisofs -b boot/limine/limine-bios-cd.bin -no-emul-boot \
+        -boot-load-size 4 -boot-info-table --efi-boot boot/limine/limine-uefi-cd.bin \
+        -efi-boot-part --efi-boot-image --protective-msdos-label "$stage" -o "$out/tezzos.iso"
+    limine=${LIMINE:-$out/limine}
+    if [[ -z ${LIMINE:-} ]]; then
+        "${CC:-cc}" -O2 -std=c99 -D_FILE_OFFSET_BITS=64 tools/limine/limine.c -o "$limine"
     fi
-
-    cp tools/limine/limine-bios.sys "$ISO_ROOT/boot/limine/"
-    cp tools/limine/limine-bios-cd.bin "$ISO_ROOT/boot/limine/"
-    cp tools/limine/limine-uefi-cd.bin "$ISO_ROOT/boot/limine/"
-
-    xorriso -as mkisofs \
-        -b boot/limine/limine-bios-cd.bin \
-        -no-emul-boot -boot-load-size 4 -boot-info-table \
-        --efi-boot boot/limine/limine-uefi-cd.bin \
-        -efi-boot-part --efi-boot-image --protective-msdos-label \
-        "$ISO_ROOT" -o "$BUILD_DIR/tezzos.iso" 2>/dev/null
-
-    ./tools/limine/limine bios-install "$BUILD_DIR/tezzos.iso"
-    echo "  [2/4] OK — tezzos.iso"
-else
-    echo "  [2/4] SKIP (use --iso to create bootable ISO)"
+    "$limine" bios-install "$out/tezzos.iso"
+    (cd -- "$out" && sha256sum tezzos.iso > tezzos.iso.sha256)
+    echo "x64 ISO $out/tezzos.iso"
 fi
-
-echo "  [3/4] Build complete!"
-echo ""
-echo "  Output: $BUILD_DIR/tezzos.elf"
-[ $ISO -eq 1 ] && echo "  ISO:    $BUILD_DIR/tezzos.iso"
-
-if [ $RUN -eq 1 ]; then
-    echo ""
-    echo "  [4/4] Launching QEMU..."
-    echo ""
-    QEMU_ARGS="-machine q35 -cpu qemu64 -m 256M -serial stdio -vga std"
-    if [ $ISO -eq 1 ] && [ -f "$BUILD_DIR/tezzos.iso" ]; then
-        qemu-system-x86_64 $QEMU_ARGS -cdrom "$BUILD_DIR/tezzos.iso" -boot d
-    else
-        qemu-system-x86_64 $QEMU_ARGS -kernel "$BUILD_DIR/tezzos.elf"
-    fi
-else
-    echo "  [4/4] Use --run to launch in QEMU"
+if ((run)); then
+    qemu-system-x86_64 -machine q35 -m 512M -cdrom "$out/tezzos.iso" -boot d -serial stdio -vga std
 fi
-echo ""

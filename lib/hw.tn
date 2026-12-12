@@ -8,7 +8,7 @@
 //   - PCI Bus (Display, Storage, Network, USB, Bridges)
 //   - Storage (ATA/IDE drives, partitions, CD-ROM)
 //   - GPU & Display (Graphics card, VRAM, resolution, bpp)
-//   - Wi-Fi & Bluetooth (Wireless NIC, networks, peripherals)
+//   - PCI wireless candidates and driver availability
 //   - Peripherals (PS/2 keyboard, PS/2 mouse, RTC, PIT, PIC)
 // ═══════════════════════════════════════════════════════════════
 
@@ -328,160 +328,34 @@ fn print_lsblk() -> int:
   ret 0
 
 fn print_gpuinfo() -> int:
-  vga.set_color(11, 0)
-  vga.print("Graphics Processor & Display Subsystem:\n")
-  vga.print("──────────────────────────────────────────────────────────────────────────────\n")
-
-  vga.set_color(15, 0)
-  vga.print("  GPU Vendor:          ")
-  vga.set_color(10, 0)
-  vga.print(display.get_vendor())
-  vga.print("\n")
-
-  vga.set_color(15, 0)
-  vga.print("  Graphics Model:      ")
-  vga.set_color(14, 0)
+  vga.print("Display controller: ")
   vga.print(display.get_model())
-  vga.print("\n")
-
-  vga.set_color(15, 0)
-  vga.print("  Video Memory (VRAM): ")
-  vga.set_color(14, 0)
-  vga.print_int(display.get_vram_mb())
-  vga.print(" MB Aperture\n")
-
-  vga.set_color(15, 0)
-  vga.print("  Display Mode:        ")
-  vga.set_color(10, 0)
+  vga.print(" (")
+  vga.print(display.get_vendor())
+  vga.print(")\n")
+  if display.get_bpp() == 0:
+    vga.print("Output: serial console\n")
+    ret 0
+  vga.print("Output: bootloader framebuffer, ")
   vga.print_int(display.get_width())
   vga.print("x")
   vga.print_int(display.get_height())
-  vga.print(" @ ")
-  vga.print_int(display.get_refresh_rate())
-  vga.print(" Hz\n")
-
-  vga.set_color(15, 0)
-  vga.print("  Color Depth:         ")
-  vga.set_color(10, 0)
+  vga.print(" at ")
   vga.print_int(display.get_bpp())
-  vga.print("-bit True Color (ARGB8888 Linear GOP)\n")
-
-  vga.set_color(15, 0)
-  vga.print("  2D Engine:           ")
-  vga.set_color(10, 0)
-  vga.print("Hardware Accelerated Linear Framebuffer Blit\n")
-
-  vga.set_color(7, 0)
+  vga.print(" bpp\n")
+  vga.print("Rendering: software\n")
   ret 0
 
 fn print_wifi() -> int:
-  vga.set_color(11, 0)
-  vga.print("Wireless & Wi-Fi Network Subsystem (wlan0):\n")
-  vga.print("──────────────────────────────────────────────────────────────────────────────\n")
-
-  vga.set_color(15, 0)
-  vga.print("  Interface:       ")
-  vga.set_color(10, 0)
-  vga.print("wlan0 (Wireless LAN)\n")
-
-  vga.set_color(15, 0)
-  vga.print("  Hardware:        ")
-  vga.set_color(14, 0)
-  vga.print(wireless.wifi_get_hardware())
-  vga.print("\n")
-
-  vga.set_color(15, 0)
-  vga.print("  MAC Address:     ")
-  vga.set_color(10, 0)
-  vga.print(wireless.wifi_get_mac())
-  vga.print("\n")
-
-  vga.set_color(15, 0)
-  vga.print("  Status:          ")
-  if wireless.wifi_is_connected() != 0:
-    vga.set_color(10, 0)
-    vga.print("CONNECTED to '")
-    vga.print(wireless.wifi_get_current_ssid())
-    vga.print("'\n")
-
-    vga.set_color(15, 0)
-    vga.print("  IPv4 Address:    ")
-    vga.set_color(10, 0)
-    vga.print(wireless.wifi_get_ip())
-    vga.print(" / 24\n")
-
-    vga.set_color(15, 0)
-    vga.print("  Default Gateway: ")
-    vga.set_color(15, 0)
-    vga.print(wireless.wifi_get_gateway())
+  if wireless.wifi_is_present() != 0:
+    vga.print("PCI wireless candidate: ")
+    vga.print(wireless.wifi_get_hardware())
     vga.print("\n")
-
-    vga.set_color(15, 0)
-    vga.print("  DNS Server:      ")
-    vga.set_color(15, 0)
-    vga.print(wireless.wifi_get_dns())
-    vga.print("\n")
-
-    vga.set_color(15, 0)
-    vga.print("  Signal / Speed:  ")
-    vga.set_color(14, 0)
-    vga.print("-42 dBm (Excellent, 98%) • 1200 Mbps (Wi-Fi 6 5GHz)\n")
-  else:
-    vga.set_color(12, 0)
-    vga.print("DISCONNECTED\n")
-
-  vga.set_color(11, 0)
-  vga.print("\nNearby Detected Wireless Networks:\n")
-  vga.set_color(7, 0)
-  vga.print("  * [5G]  TEZZ-CORP-5G         (Signal: 98%, WPA3-SAE, 1200 Mbps, Ch 36)\n")
-  vga.print("    [2.4] TEZZ-GUEST-SECURE    (Signal: 82%, WPA2-PSK, 300 Mbps, Ch 6)\n")
-  vga.print("    [5G]  TEZZ-LAB-WLAN        (Signal: 70%, WPA2-Enterprise, 866 Mbps, Ch 149)\n")
-  vga.print("    [2.4] Fiber_Broadband_Home (Signal: 54%, WPA2-PSK, 150 Mbps, Ch 11)\n")
-
-  vga.set_color(7, 0)
+  vga.print("Wi-Fi driver unavailable.\n")
   ret 0
 
 fn print_bt() -> int:
-  vga.set_color(11, 0)
-  vga.print("Bluetooth Wireless Controller Subsystem (hci0):\n")
-  vga.print("──────────────────────────────────────────────────────────────────────────────\n")
-
-  vga.set_color(15, 0)
-  vga.print("  Interface:       ")
-  vga.set_color(10, 0)
-  vga.print("hci0\n")
-
-  vga.set_color(15, 0)
-  vga.print("  Hardware:        ")
-  vga.set_color(14, 0)
-  vga.print(wireless.bt_get_hardware())
-  vga.print("\n")
-
-  vga.set_color(15, 0)
-  vga.print("  Version:         ")
-  vga.set_color(10, 0)
-  vga.print(wireless.bt_get_version())
-  vga.print("\n")
-
-  vga.set_color(15, 0)
-  vga.print("  BD Address:      ")
-  vga.set_color(10, 0)
-  vga.print(wireless.bt_get_mac())
-  vga.print("\n")
-
-  vga.set_color(15, 0)
-  vga.print("  Status:          ")
-  vga.set_color(10, 0)
-  vga.print("ENABLED (Discoverable, Pairing Ready)\n")
-
-  vga.set_color(11, 0)
-  vga.print("\nDiscovered & Paired Peripherals:\n")
-  vga.set_color(7, 0)
-  vga.print("  [✓] TEZZ Precision Wireless Mouse  [70:B3:D5:12:34:56] (HID, RSSI: -48 dBm) [CONNECTED]\n")
-  vga.print("  [✓] TEZZ Audio Pods Pro            [AC:DE:48:88:99:AA] (A2DP Audio, RSSI: -55 dBm)\n")
-  vga.print("  [ ] TEZZ Mechanical Keyboard       [5C:E9:1E:AA:BB:CC] (HID, RSSI: -62 dBm)\n")
-
-  vga.set_color(7, 0)
+  vga.print("Bluetooth transport unavailable.\n")
   ret 0
 
 fn print_hwinfo() -> int:
@@ -546,9 +420,7 @@ fn print_hwinfo() -> int:
   vga.print_int(display.get_height())
   vga.print(" @ ")
   vga.print_int(display.get_bpp())
-  vga.print(" bpp ARGB8888 (VRAM: ")
-  vga.print_int(display.get_vram_mb())
-  vga.print(" MB)\n\n")
+  vga.print(" bpp, software rendering\n\n")
 
   // Storage
   vga.set_color(14, 0)
@@ -582,32 +454,25 @@ fn print_hwinfo() -> int:
   vga.set_color(15, 0)
   vga.print("    Wi-Fi:   ")
   vga.set_color(10, 0)
-  vga.print(wireless.wifi_get_hardware())
-  vga.print(" (wlan0: ")
-  vga.print(wireless.wifi_get_ip())
-  vga.print(")\n")
+  vga.print("Driver unavailable\n")
   vga.set_color(15, 0)
   vga.print("    BT:      ")
   vga.set_color(10, 0)
-  vga.print(wireless.bt_get_hardware())
-  vga.print(" (")
-  vga.print(wireless.bt_get_version())
-  vga.print(")\n\n")
+  vga.print("Transport unavailable\n\n")
 
   // Input & Motherboard
   vga.set_color(14, 0)
   vga.print("[6] Motherboard & Peripherals:\n")
   vga.set_color(15, 0)
-  vga.print("    Board:   Intel Q35 / ACPI Motherboard Chipset\n")
-  vga.print("    Input:   PS/2 Keyboard (IRQ1), PS/2 Mouse (IRQ12, ")
+  vga.print("    PS/2 mouse: ")
   if mouse.available() != 0:
     vga.set_color(10, 0)
     vga.print("Detected")
   else:
     vga.set_color(14, 0)
-    vga.print("Standby")
+    vga.print("Unavailable")
   vga.set_color(15, 0)
-  vga.print(")\n")
+  vga.print("\n")
   vga.print("    Timers:  PIT 8254 (1000 Hz), RTC MC146818 CMOS Clock, PIC 8259A\n")
 
   vga.set_color(7, 0)

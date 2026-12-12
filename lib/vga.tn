@@ -64,6 +64,11 @@ fn init_fb(addr:int, width:int, height:int, pitch:int, bpp:int) -> int:
   g_use_fb = 1
   ret fb.init(addr, width, height, pitch, bpp)
 
+fn init_serial() -> int:
+  g_vga_base = 0
+  g_use_fb = 0
+  ret 0
+
 fn is_fb() -> int: ret g_use_fb
 fn cols() -> int:
   if g_use_fb != 0: ret fb.cols()
@@ -93,6 +98,7 @@ fn _cell_offset(row:int, col:int) -> int:
   ret (row * VGA_COLS + col) * 2
 
 fn _write_cell(row:int, col:int, ch:int, attr:int) -> int:
+  if g_vga_base == 0: ret 0
   off:int = _cell_offset(row, col)
   unsafe:
     buf:*char = g_vga_base as *char
@@ -101,6 +107,7 @@ fn _write_cell(row:int, col:int, ch:int, attr:int) -> int:
   ret 0
 
 fn _read_char(row:int, col:int) -> int:
+  if g_vga_base == 0: ret 32
   off:int = _cell_offset(row, col)
   unsafe:
     buf:*char = g_vga_base as *char
@@ -108,6 +115,7 @@ fn _read_char(row:int, col:int) -> int:
   ret 0
 
 fn _read_attr(row:int, col:int) -> int:
+  if g_vga_base == 0: ret 7
   off:int = _cell_offset(row, col)
   unsafe:
     buf:*char = g_vga_base as *char
@@ -117,6 +125,7 @@ fn _read_attr(row:int, col:int) -> int:
 // ─── Cursor control ─────────────────────────────────────────────
 
 fn _cursor_move(row:int, col:int) -> int:
+  if g_vga_base == 0: ret 0
   pos:int = row * VGA_COLS + col
   sys.sys_outb(VGA_CRTC_ADDR, VGA_CRTC_CURSOR_HI)
   sys.sys_outb(VGA_CRTC_DATA, (pos >> 8) & 0xFF)
@@ -125,6 +134,7 @@ fn _cursor_move(row:int, col:int) -> int:
   ret 0
 
 fn cursor_enable() -> int:
+  if g_vga_base == 0: ret 0
   // Underline cursor: scan lines 13–15
   sys.sys_outb(VGA_CRTC_ADDR, VGA_CRTC_CURSOR_START)
   sys.sys_outb(VGA_CRTC_DATA, 13)
@@ -133,6 +143,7 @@ fn cursor_enable() -> int:
   ret 0
 
 fn cursor_disable() -> int:
+  if g_vga_base == 0: ret 0
   sys.sys_outb(VGA_CRTC_ADDR, VGA_CRTC_CURSOR_START)
   sys.sys_outb(VGA_CRTC_DATA, 0x20)  // bit 5 set = cursor off
   ret 0
@@ -170,6 +181,9 @@ fn cursor_update() -> int:
 
 fn scroll() -> int:
   if g_use_fb != 0: ret fb.scroll()
+  if g_vga_base == 0:
+    g_row = VGA_ROWS - 1
+    ret 0
   unsafe:
     buf:*char = g_vga_base as *char
     row:int = 1

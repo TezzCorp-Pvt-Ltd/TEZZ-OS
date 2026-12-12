@@ -77,6 +77,7 @@ struct BootInfo:
   fb_height:int             // height in pixels
   fb_pitch:int              // bytes per scanline
   fb_bpp:int                // bits per pixel
+  fb_format:int             // Limine memory model and RGB mask sizes and shifts
   cmdline:str               // kernel command-line string
 
 // Populated by the boot stub before kmain() is called
@@ -98,6 +99,9 @@ let _kstack_top:int = 0                    // set by entry stub
 extern fn _bss_start() -> void
 extern fn _bss_end() -> void
 extern fn _tezzos_entry() -> void  // raw ELF entry — see boot stub
+extern fn nova_framebuffer_ready() -> int
+extern fn nova_usb_init() -> int
+extern fn nova_usb_has_mouse() -> int
 
 fn bss_clear() -> int:
   ret 0
@@ -117,13 +121,14 @@ fn hardware_init() -> int:
   serial.log("HW", "4. PIT")
   pit.init(1000)
   serial.log("HW", "5. PMEM")
-  pmem.init(g_bootinfo.memmap_base, g_bootinfo.memmap_count)
+  if pmem.init(g_bootinfo.memmap_base, g_bootinfo.memmap_count) != 0: ret -1
   serial.log("HW", "6. VMEM")
-  vmem.init(g_bootinfo.hhdm_offset)
+  if vmem.init(g_bootinfo.hhdm_offset) != 0: ret -1
   serial.log("HW", "7. HEAP")
   heap_phys:int = pmem.alloc_n(1024)
+  if heap_phys < 0: ret -1
   heap_virt:int = vmem.phys_to_virt(heap_phys)
-  heap.init(heap_virt, 1024 * 4096)
+  if heap.init(heap_virt, 1024 * 4096) != 0: ret -1
   serial.log("HW", "8. SYSCALL & PROC")
   syscall.init()
   proc.init()
@@ -135,6 +140,15 @@ fn hardware_init() -> int:
   vfs.init()
   serial.log("HW", "12. MASTER HARDWARE (CPU, PCI, ATA, GPU, WIRELESS)")
   hw.init()
+  nova_usb_init()
+  pic.enable_irq(1)
+  if mouse.available() != 0:
+    pic.enable_irq(2)
+    pic.enable_irq(12)
+  if pit.enable_wakeup() != 0:
+    serial.log("IRQ", "PIT timer delivery verified")
+  else:
+    serial.log("IRQ", "PIT IRQ unavailable, using polled clock")
   serial.log("HW", "ALL READY")
   ret 0
 
@@ -196,10 +210,11 @@ fn kmain() -> int:
   serial.print("\r\n")
 
   // Initialize display (linear framebuffer if available)
-  if g_bootinfo.fb_addr != 0:
+  if nova_framebuffer_ready() != 0:
     vga.init_fb(g_bootinfo.fb_addr, g_bootinfo.fb_width, g_bootinfo.fb_height, g_bootinfo.fb_pitch, g_bootinfo.fb_bpp)
   else:
-    vga.init()
+    serial.log("Display", "No supported framebuffer; using the serial console")
+    vga.init_serial()
   vga.clear()
 
   // Display TEZZ-OS Boot Banner
@@ -207,13 +222,14 @@ fn kmain() -> int:
 
   // Initialise hardware
   serial.log("TezzOS", "Initialising hardware...")
-  hardware_init()
+  if hardware_init() < 0: ret kernel_panic("Unable to initialize kernel memory")
   serial.log("TezzOS", "Hardware ready")
 
   tot_mb:int = pmem.total_mb()
   use_mb:int = pmem.used_mb()
   fre_mb:int = pmem.free_mb()
-  pct:int    = (use_mb * 100) / tot_mb
+  pct:int = 0
+  if tot_mb > 0: pct = (use_mb * 100) / tot_mb
   if pct == 0 && use_mb > 0: pct = 1
 
   vga.set_color(COLOR_LIGHT_CYAN, COLOR_BLACK)
@@ -255,13 +271,16 @@ fn kmain() -> int:
 
   // Mouse status line
   vga.set_color(COLOR_LIGHT_CYAN, COLOR_BLACK)
-  vga.print("  Mouse:   PS/2 ")
-  if mouse.available() != 0:
+  vga.print("  Mouse:   ")
+  if nova_usb_has_mouse() != 0:
     vga.set_color(COLOR_LIGHT_GREEN, COLOR_BLACK)
-    vga.print("detected\n")
+    vga.print("USB HID detected\n")
+  else if mouse.available() != 0:
+    vga.set_color(COLOR_LIGHT_GREEN, COLOR_BLACK)
+    vga.print("PS/2 detected\n")
   else:
     vga.set_color(COLOR_YELLOW, COLOR_BLACK)
-    vga.print("not detected (keyboard-only mode)\n")
+    vga.print("none detected\n")
   vga.set_color(COLOR_LIGHT_GREY, COLOR_BLACK)
 
   vga.print("\n")

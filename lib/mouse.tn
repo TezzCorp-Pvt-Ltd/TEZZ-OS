@@ -23,6 +23,10 @@
 import "sys"
 import "vga"
 import "fb"
+import "ps2"
+
+extern fn nova_irq_save() -> int
+extern fn nova_irq_restore(flags:int) -> int
 
 let COLOR_BLACK:int         = 0
 let COLOR_BLUE:int          = 1
@@ -111,6 +115,7 @@ static let g_scroll:int      = 0
 static let g_cursor_saved_ch:int   = 32
 static let g_cursor_saved_attr:int = 7
 static let g_cursor_visible:int    = 0
+static let g_console_cursor:int    = 1
 
 // Sensitivity (higher = faster movement in text cells)
 let MOUSE_SENSITIVITY:int = 8  // divide raw delta by this
@@ -193,6 +198,7 @@ fn _cursor_hide() -> int:
   ret 0
 
 fn _cursor_show() -> int:
+  if g_console_cursor == 0: ret 0
   if vga.is_fb() != 0:
     fb.mouse_draw(g_mouse_px, g_mouse_py)
     ret 0
@@ -243,7 +249,10 @@ fn _process_packet() -> int:
         else:
           scroll = raw_z
 
-  // Update absolute position
+  ret inject_relative(dx,dy,new_buttons,scroll)
+
+fn inject_relative(dx:int, dy:int, new_buttons:int, scroll:int) -> int:
+  // The console and desktop consume the same normalized pointer stream.
   _cursor_hide()
   old_x:int = g_mouse_x
   old_y:int = g_mouse_y
@@ -285,33 +294,6 @@ fn _process_packet() -> int:
   _cursor_show()
   ret 0
 
-// ─── IRQ12 handler ─────────────────────────────────────────────
-
-fn irq_handler() -> int:
-  // Status: make sure this byte came from the mouse (bit 5)
-  status:int = sys.sys_inb(PS2_STATUS)
-  if (status & 0x20) == 0:
-    sys.sys_outb(0x20, 0x20)  // PIC1 EOI
-    sys.sys_outb(0xA0, 0x20)  // PIC2 EOI
-    ret 0
-
-  data:int = sys.sys_inb(PS2_DATA)
-
-  // Accumulate packet bytes
-  g_pkt_buf[g_pkt_byte] = data
-  g_pkt_byte = g_pkt_byte + 1
-
-  pkt_size:int = 3
-  if g_has_wheel != 0: pkt_size = 4
-
-  if g_pkt_byte >= pkt_size:
-    g_pkt_byte = 0
-    _process_packet()
-
-  sys.sys_outb(0x20, 0x20)
-  sys.sys_outb(0xA0, 0x20)
-  ret 0
-
 // ─── Public API ─────────────────────────────────────────────────
 
 fn init() -> int:
@@ -324,6 +306,11 @@ fn init() -> int:
   g_mouse_y   = 12
   g_mouse_px  = 640
   g_mouse_py  = 400
+  if vga.is_fb() != 0:
+    g_mouse_px = fb.width() / 2
+    g_mouse_py = fb.height() / 2
+
+  if sys.sys_inb(PS2_STATUS) == 0xff: ret 0
 
   // 1. Flush any pending data from controller with hardware delay
   flush_t:int = 1000
@@ -400,13 +387,16 @@ fn init() -> int:
   _mouse_send(MOUSE_CMD_STREAM_MODE)
   resp_stream:int = _mouse_read()
 
-  // On bare metal, mark mouse available if ACKed or active
+  if resp_stream != MOUSE_ACK: ret 0
   g_available = 1
   g_inited    = 1
   _cursor_show()
   ret 1
 
 fn reset() -> int:
+  flags:int = nova_irq_save()
+  defer nova_irq_restore(flags)
+  ps2.clear_mouse()
   ret init()
 
 fn available() -> int: ret g_available
@@ -427,9 +417,8 @@ fn poll() -> int:
   if g_available == 0: ret 0
   count:int = 0
   while count < 16:
-    st:int = sys.sys_inb(PS2_STATUS)
-    if (st & 1) == 0 || (st & 0x20) == 0: ret (count > 0)
-    data:int = sys.sys_inb(PS2_DATA)
+    data:int = ps2.mouse_byte()
+    if data < 0: ret (count > 0)
     if g_pkt_byte == 0:
       // PS/2 sync bit: bit 3 of first packet byte must be 1
       if (data & 8) == 0:
@@ -457,3 +446,9 @@ fn show_cursor() -> int:
 
 fn hide_cursor() -> int:
   ret _cursor_hide()
+
+fn set_console_cursor(enabled:int) -> int:
+  if enabled == 0: _cursor_hide()
+  g_console_cursor = enabled
+  if enabled != 0: _cursor_show()
+  ret 0

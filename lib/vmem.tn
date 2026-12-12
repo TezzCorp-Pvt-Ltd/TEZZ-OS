@@ -9,17 +9,27 @@
 
 import "pmem"
 
+extern fn nova_page_root() -> int
+extern fn nova_invalidate_page(addr:int) -> int
+
 static let g_hhdm_offset:int = 0
 static let g_pml4:int        = 0
 static let g_inited:int      = 0
+static let g_mmio_next:int   = 0xffffc10000000000
 
 let PAGE_SIZE:int    = 4096
 let PAGE_PRESENT:int = 1
 let PAGE_WRITE:int   = 2
 let PAGE_USER:int    = 4
+let PAGE_NO_CACHE:int = 24
+let ADDRESS_MASK:int = 0x000ffffffffff000
 
 fn init(hhdm_offset:int) -> int:
+  if hhdm_offset == 0: ret -1
   g_hhdm_offset = hhdm_offset
+  root:int = nova_page_root() & ADDRESS_MASK
+  if root == 0: ret -1
+  g_pml4 = phys_to_virt(root)
   g_inited = 1
   ret 0
 
@@ -27,11 +37,82 @@ fn init(hhdm_offset:int) -> int:
 fn phys_to_virt(phys:int) -> int:
   ret phys + g_hhdm_offset
 
-// Allocate a virtual page (phys + map)
+fn _table(address:int, slot:int, create:bool) -> int:
+  unsafe:
+    entries:*int = address as *int
+    entry:int = entries[slot]
+    if (entry & PAGE_PRESENT) != 0:
+      if (entry & 128) != 0: ret 0 // the entry maps a large page
+      if create && (entry & PAGE_WRITE) == 0: ret 0
+      ret phys_to_virt(entry & ADDRESS_MASK)
+    if !create: ret 0
+    page:int = pmem.alloc()
+    if page < 0: ret 0
+    next:*int = phys_to_virt(page) as *int
+    index:int = 0
+    while index < 512:
+      next[index] = 0
+      index += 1
+    entries[slot] = page | PAGE_PRESENT | PAGE_WRITE
+    ret next as int
+
+fn _leaf(virt:int, create:bool) -> *int:
+  level:int = g_pml4
+  if level == 0 || (virt >> 47) != -1 || (virt & 4095) != 0: ret 0 as *int
+  shift:int = 39
+  while shift > 12:
+    level = _table(level,(virt >> shift) & 511,create)
+    if level == 0: ret 0 as *int
+    shift -= 9
+  unsafe:
+    entries:*int = level as *int
+    ret &entries[(virt >> 12) & 511]
+
+fn map_page(virt:int, phys:int, flags:int) -> int:
+  if phys < 0 || (phys & ADDRESS_MASK) != phys || (flags & (PAGE_WRITE | PAGE_NO_CACHE)) != flags: ret -1
+  leaf:*int = _leaf(virt,true)
+  if leaf == 0: ret -1
+  unsafe:
+    if (leaf[0] & PAGE_PRESENT) != 0: ret -1
+    leaf[0] = phys | flags | PAGE_PRESENT
+  nova_invalidate_page(virt)
+  ret 0
+
+fn unmap_page(virt:int) -> int:
+  leaf:*int = _leaf(virt,false)
+  if leaf == 0: ret -1
+  unsafe:
+    if (leaf[0] & PAGE_PRESENT) == 0: ret -1
+    phys:int = leaf[0] & ADDRESS_MASK
+    leaf[0] = 0
+    nova_invalidate_page(virt)
+    ret phys
+
 fn alloc_page(virt:int, flags:int) -> int:
   phys:int = pmem.alloc()
-  if phys < 0: ret (0 - 1)
-  ret phys_to_virt(phys)
+  if phys < 0: ret -1
+  if map_page(virt,phys,flags) == 0: ret virt
+  pmem.free_frame(phys)
+  ret -1
+
+fn map_mmio(phys:int, bytes:int) -> int:
+  if phys <= 0 || (phys >> 52) != 0 || bytes <= 0 || bytes > 65536: ret 0
+  offset:int = phys & 4095
+  first:int = phys - offset
+  pages:int = (offset + bytes + 4095) / 4096
+  base:int = g_mmio_next
+  if base >= 0xffffc10010000000 - pages * 4096: ret 0
+  index:int = 0
+  while index < pages:
+    if map_page(base + index * 4096,first + index * 4096,PAGE_WRITE | PAGE_NO_CACHE) != 0:
+      undo:int = 0
+      while undo < index:
+        unmap_page(base + undo * 4096)
+        undo += 1
+      ret 0
+    index += 1
+  g_mmio_next += pages * 4096
+  ret base + offset
 
 fn hhdm_offset() -> int: ret g_hhdm_offset
 fn is_inited() -> int:   ret g_inited

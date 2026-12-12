@@ -2,11 +2,12 @@
 // TEZZ-OS — IDT & IRQ Routing (kernel/idt.tn)
 // ═══════════════════════════════════════════════════════════════
 
-import "keyboard"
-import "mouse"
-import "vga"
 import "pic"
 import "pit"
+import "ps2"
+import "serial"
+
+extern fn nova_load_idt() -> int
 
 let COLOR_BLACK:int         = 0
 let COLOR_BLUE:int          = 1
@@ -49,25 +50,24 @@ fn get_exc_name(vec:int) -> str:
   if vec == 19: ret "SIMD Floating-Point Exception"
   ret "Unknown Exception"
 
-fn _exception_handler(vec:int) -> int:
-  vga.set_color(COLOR_WHITE, COLOR_RED)
-  vga.print("\n\n *** CPU EXCEPTION #")
-  vga.print_int(vec)
-  vga.print(" ")
-  vga.print(get_exc_name(vec))
-  vga.print(" ***\n Halting.\n")
-  while 1: 1
+fn fatal(vec:int, error:int, pc:int) -> int:
+  serial.log("CPU exception", get_exc_name(vec))
+  serial.print("  vector=")
+  serial.print_hex(vec)
+  serial.print(" error=")
+  serial.print_hex(error)
+  serial.print(" rip=")
+  serial.print_hex(pc)
+  serial.print("\r\n")
   ret 0
 
 fn handle_irq(irq:int) -> int:
   if irq == 0:
     pit.tick()
-  else if irq == 1:
-    keyboard.irq_handler()
-  else if irq == 12:
-    mouse.irq_handler()
+  else if irq == 1 || irq == 12:
+    ps2.interrupt()
   pic.eoi(irq)
   ret 0
 
 fn init() -> int:
-  ret 0
+  ret nova_load_idt()

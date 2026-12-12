@@ -56,6 +56,14 @@ fn disable_irq(irq:int) -> int:
   ret 0
 
 fn eoi(irq:int) -> int:
+  if irq == 7:
+    sys.sys_outb(PIC1_CMD, 0x0b)
+    if (sys.sys_inb(PIC1_CMD) & 0x80) == 0: ret 0
+  if irq == 15:
+    sys.sys_outb(PIC2_CMD, 0x0b)
+    if (sys.sys_inb(PIC2_CMD) & 0x80) == 0:
+      sys.sys_outb(PIC1_CMD, PIC_EOI)
+      ret 0
   if irq >= 8:
     sys.sys_outb(PIC2_CMD, PIC_EOI)
   sys.sys_outb(PIC1_CMD, PIC_EOI)

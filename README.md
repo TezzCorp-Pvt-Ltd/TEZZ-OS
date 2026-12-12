@@ -1,282 +1,52 @@
-# TEZZ-OS — Master Build Plan & Roadmap
+# TEZZ-OS 0.1.0 Nova
 
-> **Pure TezzNative OS Kernel** — Custom higher-half 64-bit operating system with Linear Framebuffer graphics, VFS, package manager, superuser permissions, and comprehensive hardware discovery. Zero Linux dependencies.
+Nova is a freestanding x86-64 operating system written in TezzNative. Limine loads the higher-half ELF kernel through UEFI or BIOS. The boot assembly and low-level display and USB adapters provide access to the hardware.
 
----
+## Run Nova
 
-## Directory Layout
+[Download the x64 ISO](https://tezznative.org/download/tezzos/0.1.0/tezzos-nova-x64.iso) and [SHA-256 checksum](https://tezznative.org/download/tezzos/0.1.0/tezzos-nova-x64.iso.sha256).
 
-```
-c:\Acer\Code\TEZZ-OS\
-├── kernel/
-│   ├── main.tn       ← Kernel entry, boot sequence, boot banner, kmain()
-│   ├── gdt.tn        ← Global Descriptor Table wrapper
-│   ├── idt.tn        ← IDT + exception/IRQ wiring
-│   ├── pic.tn        ← 8259A PIC remap and control
-│   ├── pit.tn        ← PIT 8253 timer (1000 Hz)
-│   ├── pmem.tn       ← Physical memory bitmap allocator
-│   ├── vmem.tn       ← x86_64 4-level virtual memory / paging
-│   ├── heap.tn       ← Kernel heap (first-fit, coalescing, 16-byte aligned)
-│   ├── proc.tn       ← Process manager (Phase 1 stub)
-│   ├── syscall.tn    ← System call table (Phase 1 stub)
-│   └── panic.tn      ← Kernel panic / assert
-│
-├── drivers/
-│   ├── vga.tn        ← VGA text mode 80×25, 16 colors, cursor, scroll
-│   ├── keyboard.tn   ← PS/2 keyboard: full scancode set 1, modifiers, IRQ1
-│   ├── mouse.tn      ← PS/2 mouse: 3/4-byte packets, IntelliMouse, IRQ12
-│   └── serial.tn     ← COM1 serial debug output (115200 baud)
-│
-├── shell/
-│   └── shell.tn      ← Interactive CLI shell (full line editor + commands)
-│
-├── fs/               ← Reserved for Phase 2 filesystem drivers
-├── boot/
-│   └── limine.cfg    ← Limine bootloader configuration
-├── tools/
-│   └── linker.ld     ← x86_64 ELF higher-half linker script
-│
-├── build.ps1         ← Windows build script
-├── build.sh          ← Linux/macOS/WSL build script
-├── tezz.mod          ← TezzNative module definition
-└── docs/             ← Reserved for API documentation
+Open the x64 ISO in QEMU with a standard VGA display, then type `desktop` in TezzShell. Type a note and select **Save note** to store it at `/home/desktop-note.txt`. Select **Back to shell** or press **Esc** to return to the console. The file stays in memory for this boot session.
+
+```sh
+qemu-system-x86_64 -machine q35 -m 512M -cdrom build/tezzos.iso -boot d -serial stdio -vga std
 ```
 
----
+Use `gpuinfo` for the detected PCI display controller and the actual framebuffer geometry. `tezz list` shows built-in tools available in the shell.
 
-## How to Build
+## Build from source
 
-### Windows (PowerShell)
-```powershell
-cd c:\Acer\Code\TEZZ-OS
+Use the TezzNative v1.0.0 SDK with the freestanding GUI runtime sources, or the matching TezzNative source checkout. The kernel builds with TezzC, Clang, and LLD. ISO packaging also uses xorriso and the bundled Limine files. On Linux the build uses a native C compiler to build the bundled Limine host utility.
 
-# Compile kernel ELF only
-.\build.ps1
+| Platform | Kernel ELF | Hybrid x64 ISO |
+| --- | --- | --- |
+| Windows | `./build.ps1` | `./build.ps1 -Iso` |
+| Linux or WSL | `bash build.sh` | `bash build.sh --iso` |
 
-# Compile + create bootable ISO
-.\build.ps1 -Iso
+The scripts find the SDK automatically when Nova is under a TezzNative source checkout. On Windows use `-SdkRoot` and optionally `-TezzC` to select another SDK or compiler. On Linux set `TEZZ_OS_SDK` and optionally `TEZZC`. Both builders write the ISO and its SHA-256 sidecar to the build directory. Use `-OutputDir` on Windows or `TEZZ_OS_BUILD_DIR` on Linux to choose a separate output directory.
 
-# Compile + ISO + launch in QEMU
-.\build.ps1 -Iso -Run
+The top-level build compiles `kernel/main.tn` with the x64 assembly emitter and links the freestanding `desktop/main.tn` lowering into the same ELF. The module root is `lib/`; the kernel imports its operational shell and drivers from there.
 
-# Custom tezzc path
-.\build.ps1 -TezzC "C:\path\to\tezzc.exe" -Iso -Run
+## Verify the desktop
+
+The test exercises the actual Nova kernel. It checks the first frame, PIT interrupt delivery, editor input including Backspace, cursor movement, mouse activation, VFS save and reload, reopening the desktop, and return to the shell.
+
+```sh
+python scratch/test_uefi_vm.py build/tezzos.iso --out build/verify-bios
+python scratch/test_uefi_vm.py build/tezzos.iso --out build/verify-uefi \
+    --firmware /path/to/OVMF_CODE.fd --vars /path/to/OVMF_VARS.fd --usb --disk
 ```
 
-### Linux / WSL
-```bash
-cd /path/to/TEZZ-OS
-chmod +x build.sh
+The optional `--usb` flag runs with the i8042 controller disabled and adds a boot keyboard and mouse to QEMU's xHCI controller. `--disk` exposes the ISO as a disk through a temporary snapshot. The tool records guest serial logs, screenshots, and the tested ISO hash.
 
-./build.sh           # ELF only
-./build.sh --iso     # + bootable ISO
-./build.sh --iso --run  # + QEMU
-```
+## Hardware and kernel scope
 
-### Direct compile (manual)
-```bash
-tezzc buildexe --target=x86_64-bare kernel/main.tn build/tezzos.elf
-```
+| Area | Implemented in Nova | Further work |
+| --- | --- | --- |
+| Display | Validated Limine 32-bit RGB masks, a bitmap console, and retained TezzNative widgets. The desktop publishes damaged rectangles and uses its own backbuffer. | Physical display validation, display mode changes, and native GPU acceleration. |
+| Input and timing | Interrupt-driven i8042 input with a polled fallback, serial input, and polled xHCI USB 2 boot keyboards and relative boot mice attached to root ports at boot. The PIT wakes the kernel when timer interrupts are available. | Physical USB validation, hubs, device reattachment, richer HID reports, and additional pointing devices. |
+| Memory | Limine memory-map-based physical allocation, a kernel heap, and four-level kernel page mapping for MMIO. | Process address spaces, full memory protection, and multi-core support. |
+| OS services | TezzShell and a RAM-backed VFS with basic ATA inspection. | Persistent filesystems, userspace scheduling and executable loading, networking, and external package installation. |
+| Architecture | x86-64 kernel and x64 ISO. | Native ARM64 kernel port. |
 
----
-
-## Requirements
-
-| Tool | Purpose |
-|------|---------|
-| `tezzc` (TezzNative compiler) | Compiles `.tn` files to ELF |
-| `xorriso` | Creates bootable ISO |
-| `limine` | Bootloader (auto-downloaded) |
-| `qemu-system-x86_64` | Virtual machine for testing |
-
----
-
-## Phase 1 Shell Commands (All Implemented)
-
-| Command | Description |
-|---------|-------------|
-| `help` | List all commands and keyboard shortcuts |
-| `clear` | Clear the screen |
-| `echo [text]` | Print text to console |
-| `version` | Show OS version and build info |
-| `mem` | Memory usage with ASCII bar chart |
-| `uptime` | System uptime in h/m/s |
-| `cpuid` | CPU vendor and architecture info |
-| `proc` | List running processes |
-| `color [0-4]` | Change color scheme (default/matrix/amber/cyan/classic) |
-| `history` | Show command history (last 50 entries) |
-| `neofetch` | System info display with ASCII art logo |
-| `reboot` | Reboot via PS/2 controller reset |
-| `shutdown` | Power off via ACPI (QEMU/VirtualBox) |
-
-### Keyboard Shortcuts
-| Key | Action |
-|-----|--------|
-| `↑` / `↓` | Navigate command history |
-| `←` / `→` | Move cursor in input line |
-| `Home` / `End` | Jump to start/end of line |
-| `Del` | Delete character at cursor |
-| `Backspace` | Delete character before cursor |
-| `Tab` | Auto-complete command name |
-| `Esc` | Clear current input line |
-| `Ctrl+L` | Clear screen |
-| `Ctrl+C` | Cancel current input |
-| `Ctrl+D` | Shutdown |
-| `F1–F12` | Reserved for future commands |
-
-### Mouse / Touchpad Support
-| Action | Effect |
-|--------|--------|
-| Move | Moves cursor block visible on screen |
-| Left click | Positions shell cursor at clicked column |
-| Scroll wheel | Scrolls terminal output (Phase 2 full impl) |
-
----
-
-## Boot Sequence
-
-```
-UEFI/BIOS → Limine Bootloader
-    ↓
-_tezzos_entry()          [ELF entry point]
-    ↓
-bss_clear()              [zero BSS segment]
-    ↓
-serial.init(115200)      [debug output]
-    ↓
-vga.init() + clear()     [text console]
-    ↓
-boot_banner()            [TezzOS ASCII art]
-    ↓
-hardware_init():
-  gdt.init()             [load GDT]
-  idt.init()             [load IDT + wire IRQs]
-  pic.init() + remap()   [8259A remapping]
-  pit.init(1000)         [1000Hz timer]
-  pmem.init()            [physical memory map]
-  vmem.init()            [4-level paging]
-  heap.init(4MB)         [kernel heap]
-  syscall.init()         [syscall table]
-  proc.init()            [process table]
-  keyboard.init()        [PS/2 keyboard]
-  mouse.init()           [PS/2 mouse]
-  kernel.sti()           [enable interrupts]
-    ↓
-shell.run()              [interactive CLI loop]
-```
-
----
-
-## 5-Phase Roadmap
-
-### ✅ Phase 1 — CLI Kernel (CURRENT)
-**Goal:** A working, interactive OS kernel with keyboard + mouse support.
-
-- [x] GDT, IDT, PIC, PIT
-- [x] Physical memory manager
-- [x] Virtual memory (4-level paging)
-- [x] Kernel heap allocator
-- [x] VGA text mode driver (80×25, 16 colors, cursor, scroll)
-- [x] PS/2 keyboard (full scancode set 1, all modifiers, F1–F12, arrows)
-- [x] PS/2 mouse (3/4-byte packets, IntelliMouse scroll, cursor visual)
-- [x] Serial debug (COM1 @ 115200)
-- [x] Interactive CLI shell (line editor, history, tab-complete, 13 commands)
-- [x] Boot banner with ASCII art
-
----
-
-### 🔄 Phase 2 — Userspace & Filesystem (3–4 months)
-**Goal:** Run programs. Store files. Basic POSIX subset.
-
-- [ ] Context switch assembly stubs (x86_64 `cpu_context_switch`)
-- [ ] Preemptive process scheduler (using kernel.tn `proc_schedule`)
-- [ ] ELF userspace loader (ring-3 processes, separate page tables)
-- [ ] POSIX syscall handlers: `read`, `write`, `open`, `close`, `fork`, `exec`, `wait`
-- [ ] FAT32 filesystem driver (using `kernel.tn` VfsOps interface)
-- [ ] IDE/AHCI ATA block device driver
-- [ ] `ls`, `cat`, `cd`, `mkdir`, `rm` shell commands
-- [ ] RAM disk (initrd) support
-- [ ] Shell piping (`cmd1 | cmd2`)
-
----
-
-### 🔄 Phase 3 — Networking & SMP (6–12 months)
-**Goal:** Network capability. Multi-core support.
-
-- [ ] NE2000/RTL8139/e1000 Ethernet driver (via PCI)
-- [ ] TCP/IP stack (using `net.tn` as a foundation)
-- [ ] UDP socket interface
-- [ ] DHCP client
-- [ ] HTTP GET (minimal browser)
-- [ ] SMP bring-up (APIC IPI + per-CPU stacks)
-- [ ] Multi-core process scheduling
-
----
-
-### 🔄 Phase 4 — Security & Stability (12–18 months)
-**Goal:** A kernel you can actually trust.
-
-- [ ] ASLR (address space layout randomization)
-- [ ] Guard pages (null pointer + stack overflow protection)
-- [ ] Capability-based security model
-- [ ] seccomp-style syscall filtering
-- [ ] Kernel hardening (`-fstack-protector`, stack canaries in TezzNative)
-- [ ] ext2 filesystem driver
-- [ ] ACPI power management (proper shutdown, suspend)
-
----
-
-### 🔄 Phase 5 — AI-Native OS (18–36 months)
-**Goal:** The kernel Linux cannot be.
-
-- [ ] NPU/GPU first-class scheduling (`npu.tn`, `gpu.tn`)
-- [ ] Tensor memory management (zero-copy model loading)
-- [ ] AI priority queue in process scheduler
-- [ ] `nn.tn` / `llm_core.tn` integrated as kernel services
-- [ ] Real-time scheduling guarantees (< 100µs latency target)
-- [ ] ARM64 / RISC-V ports
-- [ ] TezzNative userspace programs as first-class apps
-
----
-
-## Testing in QEMU
-
-```powershell
-# Quick test (no ISO needed):
-qemu-system-x86_64 -machine q35 -cpu qemu64 -m 256M `
-    -serial stdio -vga std `
-    -kernel build\tezzos.elf
-
-# With full boot ISO:
-qemu-system-x86_64 -machine q35 -cpu qemu64 -m 256M `
-    -serial stdio -vga std `
-    -cdrom build\tezzos.iso -boot d
-```
-
-**QEMU Serial output** will show all `serial.log()` messages in your terminal.
-**VGA output** appears in the QEMU window showing the full TezzOS UI.
-
----
-
-## Kernel Parameters (cmdline)
-
-Pass via `limine.cfg`:
-```
-CMDLINE=console=vga0 debug=serial verbose=1
-```
-
-| Parameter | Effect |
-|-----------|--------|
-| `console=vga0` | VGA text console (default) |
-| `debug=serial` | Enable serial debug output |
-| `verbose=1` | Verbose boot messages |
-
----
-
-## Contributing / Next Steps
-
-1. **Implement context switch** — `kernel/proc.tn` Phase 2 scheduler
-2. **Write FAT32 driver** — `fs/fat32.tn` implementing `VfsOps`
-3. **Test on real hardware** — Burn ISO to USB with Rufus/dd, boot on x86_64 PC
-4. **Add more shell commands** — `ls`, `cat`, `date`, `env`
-5. **Port to ARM64** — Raspberry Pi target using `raspi.tn`
+Architectural details and the platform references are in [Desktop and hardware integration](docs/nova_desktop.md).

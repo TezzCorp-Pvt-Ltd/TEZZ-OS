@@ -7,6 +7,7 @@ build/
 *.bmp
 *.img
 *.log
+__pycache__/
 
 # Editor & OS metadata
 .DS_Store

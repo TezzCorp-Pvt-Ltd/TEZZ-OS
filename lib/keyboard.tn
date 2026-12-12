@@ -21,6 +21,9 @@
 import "sys"
 import "vga"
 import "serial"
+import "ps2"
+
+extern fn nova_usb_poll() -> int
 
 // ─── I/O ports ──────────────────────────────────────────────────
 
@@ -231,13 +234,14 @@ fn _kbd_wait_read() -> int:
   ret (0 - 1)
 
 fn _kbd_send_cmd(cmd:int) -> int:
-  _kbd_wait_write()
+  if sys.sys_inb(KBD_STATUS_PORT) == 0xff: ret -1
+  if _kbd_wait_write() != 0: ret -1
   sys.sys_outb(KBD_DATA_PORT, cmd)
   ret 0
 
 fn _update_leds() -> int:
-  _kbd_send_cmd(KBD_CMD_SET_LEDS)
-  _kbd_wait_write()
+  if _kbd_send_cmd(KBD_CMD_SET_LEDS) != 0: ret -1
+  if _kbd_wait_write() != 0: ret -1
   sys.sys_outb(KBD_DATA_PORT, g_leds & 7)
   ret 0
 
@@ -374,15 +378,6 @@ fn _decode_scancode(scan:int) -> int:
   unsafe: _buf_push(&ev)
   ret 0
 
-// ─── IRQ1 handler (called from IDT dispatcher) ──────────────────
-
-fn irq_handler() -> int:
-  scan:int = sys.sys_inb(KBD_DATA_PORT)
-  _decode_scancode(scan)
-  // Send EOI to PIC
-  sys.sys_outb(0x20, 0x20)
-  ret 0
-
 // ─── Public API ─────────────────────────────────────────────────
 
 fn init() -> int:
@@ -398,13 +393,12 @@ fn init() -> int:
   ret 0
 
 fn poll() -> int:
-  // 1. Check PS/2 keyboard controller
-  st:int = sys.sys_inb(KBD_STATUS_PORT)
-  if (st & 1) != 0:
-    if (st & 0x20) == 0:
-      scan:int = sys.sys_inb(KBD_DATA_PORT)
-      _decode_scancode(scan)
-      ret 1
+  nova_usb_poll()
+  // Device replies and bytes from the auxiliary port are kept out of the decoder.
+  scan:int = ps2.keyboard_byte()
+  if scan >= 0 && scan != 0xfa && scan != 0xfe && scan != 0xff:
+    _decode_scancode(scan)
+    ret 1
 
   // 2. Check serial COM1 port
   if serial.has_char() != 0:
@@ -435,6 +429,8 @@ fn poll() -> int:
       unsafe: _buf_push(&ev)
       ret 1
   ret 0
+
+fn inject_scan(scan:int) -> int: ret _decode_scancode(scan)
 
 fn has_event() -> int:
   poll()
