@@ -24,6 +24,8 @@ extern int64_t NOVA_ABI mouse__buttons(void);
 extern int64_t NOVA_ABI serial__log(const char *, const char *);
 extern int64_t NOVA_ABI vfs__vfs_write_file(const char *, const char *);
 extern const char *NOVA_ABI vfs__vfs_read_file(const char *);
+extern int64_t NOVA_ABI vfs__volume_status(void);
+extern int64_t NOVA_ABI vfs__sync(void);
 extern int nova_desktop_main(void);
 
 typedef struct { int64_t key, modifiers, pressed, raw; } Key;
@@ -222,7 +224,11 @@ void nova_desktop_wait(int64_t timeout){
 const char *nova_desktop_read(void){ return vfs__vfs_read_file("/home/desktop-note.txt"); }
 
 int64_t nova_desktop_save(const char *text){
-    return vfs__vfs_write_file("/home/desktop-note.txt", text);
+    int64_t bytes = vfs__vfs_write_file("/home/desktop-note.txt", text);
+    if(bytes < 0) return bytes;
+    int64_t storage = vfs__volume_status();
+    if(storage < 0 || (storage == 1 && vfs__sync() != 0)) return -1;
+    return bytes;
 }
 
 int64_t nova_desktop_run(void){

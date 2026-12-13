@@ -12,7 +12,7 @@ Drag the lower-right handle to resize a window. The compositor draws an outline 
 
 The title bar also provides minimize and maximize controls. Alt+F9 minimizes the active window, and Alt+F10 toggles maximize. A minimized view keeps its contents and can be raised from the taskbar. A maximized window fills the available desktop area and retains its normal bounds for restore. The page allocator supplies each view's framebuffer, while the GUI arena serves its widget tree. Allocation failure leaves the current view usable.
 
-The note editor stores its contents in TEZZOS's RAM filesystem. The GUI can reopen the saved note without rebooting. Display and wireless diagnostics distinguish device discovery from a functioning driver. Networking and remote package installation report unavailable until TEZZOS has those services.
+The note editor saves under `/home`. With a TEZZFS volume mounted, Save commits the note to disk and the GUI can reopen it after reboot. Otherwise, the note is kept in RAM for the current session. Display and wireless diagnostics distinguish device discovery from a functioning driver.
 
 The build produces an x64 hybrid ISO for BIOS and UEFI. `tools/make_usb.ps1 -Image` makes a disk image from a checksum-verified ISO. The `-Drive` path stages the x64 UEFI files on a selected non-system USB disk. `-Format` erases the selected USB volume and `-LegacyBios` writes the selected disk's legacy boot sector.
 

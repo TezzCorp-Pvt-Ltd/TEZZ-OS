@@ -1,0 +1,156 @@
+// TEZZFS v1. Two complete snapshots on a dedicated 512-byte-sector SATA disk.
+extern fn tezz_ahci_next() -> int
+extern fn tezz_ahci_read(lba:int, count:int, address:int) -> int
+extern fn tezz_ahci_write(lba:int, count:int, address:int) -> int
+extern fn tezz_ahci_flush() -> int
+extern fn sys_memset(dst:int, val:int, count:int) -> int
+
+let BANK_SECTORS:int = 2049
+let CAPACITY:int = (BANK_SECTORS - 1) * 512
+let VOLUME_MAGIC:int = 0x314c4f5653465a54
+let BANK_MAGIC:int = 0x31504e5353465a54
+let MAX_RECORDS:int = 127
+
+static let g_block:[u8;512]
+static let g_payload:[u8;1048576]
+static let g_crc:[int;256]
+static let g_generation:[int;2]
+static let g_slot:int = -1
+static let g_bytes:int
+static let g_entries:int
+
+fn buffer() -> int:
+    unsafe: ret (&g_payload[0]) as int
+
+fn read_le(address:int, width:int) -> int:
+    unsafe:
+        data:*u8 = address as *u8
+        value:int = 0
+        index:int = 0
+        while index < width:
+            value |= (data[index] as int) << (index * 8)
+            index += 1
+        ret value
+
+fn write_le(address:int, width:int, value:int) -> int:
+    unsafe:
+        data:*u8 = address as *u8
+        index:int = 0
+        while index < width:
+            data[index] = ((value >> (index * 8)) & 255) as u8
+            index += 1
+    ret 0
+
+fn init_crc() -> int:
+    index:int = 0
+    while index < 256:
+        value:int = index
+        bit:int = 0
+        while bit < 8:
+            if (value & 1) != 0:
+                value = (value >> 1) ^ 0xedb88320
+            else:
+                value >>= 1
+            bit += 1
+        g_crc[index] = value
+        index += 1
+    ret 0
+
+fn checksum(address:int, bytes:int) -> int:
+    value:int = 0xffffffff
+    unsafe:
+        data:*u8 = address as *u8
+        index:int = 0
+        while index < bytes:
+            value = (value >> 8) ^ g_crc[(value ^ (data[index] as int)) & 255]
+            index += 1
+    ret value ^ 0xffffffff
+
+fn header() -> int:
+    unsafe: ret (&g_block[0]) as int
+
+fn bank_lba(slot:int) -> int:
+    ret 1 + slot * BANK_SECTORS
+
+fn read_header(slot:int) -> int:
+    if tezz_ahci_read(bank_lba(slot), 1, header()) != 0: ret 0
+    addr:int = header()
+    if read_le(addr, 8) != BANK_MAGIC || read_le(addr + 28, 4) != checksum(addr, 28): ret 0
+    bytes:int = read_le(addr + 16, 4)
+    records:int = read_le(addr + 20, 4)
+    if bytes > CAPACITY || records > MAX_RECORDS || records * 48 > bytes: ret 0
+    if records == 0 && bytes != 0: ret 0
+    generation:int = read_le(addr + 8, 8)
+    if generation <= 0: ret 0
+    ret generation
+
+fn load(slot:int) -> int:
+    generation:int = read_header(slot)
+    if generation <= 0: ret -1
+    addr:int = header()
+    bytes:int = read_le(addr + 16, 4)
+    expected:int = read_le(addr + 24, 4)
+    sectors:int = (bytes + 511) / 512
+    if sectors > 0 && tezz_ahci_read(bank_lba(slot) + 1, sectors, buffer()) != 0: ret -1
+    if checksum(buffer(), bytes) != expected: ret -1
+    g_bytes = bytes
+    g_entries = read_le(addr + 20, 4)
+    g_slot = slot
+    ret 0
+
+fn alternate() -> int:
+    if g_slot < 0: ret -1
+    ret load(1 - g_slot)
+
+fn size() -> int: ret g_bytes
+fn capacity() -> int: ret CAPACITY
+fn entries() -> int: ret g_entries
+fn generation() -> int:
+    if g_slot < 0: ret 0
+    ret g_generation[g_slot]
+
+fn mount() -> int:
+    init_crc()
+    addr:int = header()
+    while 1:
+        sectors:int = tezz_ahci_next()
+        if sectors == 0: ret 0
+        if sectors < 1 + 2 * BANK_SECTORS: continue
+        if tezz_ahci_read(0, 1, addr) != 0: continue
+        if read_le(addr, 8) != VOLUME_MAGIC: continue
+        if read_le(addr + 8, 4) != 1 || read_le(addr + 12, 4) != BANK_SECTORS || read_le(addr + 16, 4) != 512:
+            ret -1
+        if read_le(addr + 20, 4) != checksum(addr, 20): ret -1
+        g_generation[0] = read_header(0)
+        g_generation[1] = read_header(1)
+        newest:int = 0
+        if g_generation[1] > g_generation[0]: newest = 1
+        if load(newest) != 0 && load(1 - newest) != 0: ret -1
+        ret 1
+    ret 0
+
+fn save(bytes:int, records:int) -> int:
+    if g_slot < 0 || bytes < 0 || bytes > CAPACITY || records < 0 || records > MAX_RECORDS: ret -1
+    current:int = generation()
+    if current <= 0 || current == 0x7fffffffffffffff: ret -1
+    target:int = 1 - g_slot
+    lba:int = bank_lba(target)
+    sectors:int = (bytes + 511) / 512
+    if sectors > 0:
+        sys_memset(buffer() + bytes, 0, sectors * 512 - bytes)
+        if tezz_ahci_write(lba + 1, sectors, buffer()) != 0: ret -1
+        if tezz_ahci_flush() != 0: ret -1
+    addr:int = header()
+    sys_memset(addr, 0, 512)
+    write_le(addr, 8, BANK_MAGIC)
+    write_le(addr + 8, 8, current + 1)
+    write_le(addr + 16, 4, bytes)
+    write_le(addr + 20, 4, records)
+    write_le(addr + 24, 4, checksum(buffer(), bytes))
+    write_le(addr + 28, 4, checksum(addr, 28))
+    if tezz_ahci_write(lba, 1, addr) != 0 || tezz_ahci_flush() != 0: ret -1
+    g_generation[target] = current + 1
+    g_slot = target
+    g_bytes = bytes
+    g_entries = records
+    ret 0

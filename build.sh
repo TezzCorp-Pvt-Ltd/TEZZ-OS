@@ -41,7 +41,7 @@ objects+=("$out/tezzos.o")
 common=("$triple" -std=c11 -O2 -flto -mcmodel=kernel -mno-red-zone -ffreestanding
     -fno-pie -fno-stack-protector -fno-unwind-tables -fno-asynchronous-unwind-tables
     -I "$runtime" -DTN_MINIC_HOSTED_C_ABI=1)
-for source in "$out/desktop.c" desktop/platform.c drivers/xhci.c "$runtime"/{gui_scanout.c,gui_surface_heap.c,gui_bitmap_abi.c,hardware/common/minic.c}; do
+for source in "$out/desktop.c" desktop/platform.c drivers/xhci.c drivers/ahci.c "$runtime"/{gui_scanout.c,gui_surface_heap.c,gui_bitmap_abi.c,hardware/common/minic.c}; do
     flags=(-fno-builtin)
     if [[ $source == "$out/desktop.c" ]]; then flags=(-fbuiltin -Dmain=nova_desktop_main); fi
     name=${source##*/}
@@ -57,19 +57,48 @@ if ((iso)); then
     "$compiler" buildir boot/uefi.tn "$out/uefi.c" --target hosted-c --freestanding
     efi_flags=("$efi_target" -std=c11 -O2 -flto -ffreestanding
         -mno-stack-arg-probe -fno-stack-protector -fno-unwind-tables -I "$runtime")
+    signing_key=${TEZZOS_SIGNING_KEY:-}
+    signing_cert=${TEZZOS_SIGNING_CERT:-}
+    if [[ -n $signing_key || -n $signing_cert ]]; then
+        if [[ ! -r $signing_key || ! -r $signing_cert ]]; then
+            echo "Set both TEZZOS_SIGNING_KEY and TEZZOS_SIGNING_CERT to PEM files." >&2
+            exit 1
+        fi
+        signing_key=$(realpath -- "$signing_key")
+        signing_cert=$(realpath -- "$signing_cert")
+    fi
     "$clang" "${efi_flags[@]}" -Dmain=tezz_uefi_main -c "$out/uefi.c" -o "$out/uefi-core.obj"
+    payload=()
+    image_flags=()
+    efi_input=$out/BOOTX64.EFI
+    if [[ -n $signing_key ]]; then
+        "${PYTHON:-python3}" tools/efi_payload.py "$out/tezz-kernal.elf" "$out/uefi-payload.s"
+        "$clang" "$efi_target" -c "$out/uefi-payload.s" -o "$out/uefi-payload.obj"
+        payload+=("$out/uefi-payload.obj")
+        efi_flags+=(-DTEZZ_EFI_EMBED_KERNEL)
+        image_flags+=(--embedded)
+        efi_input=$out/uefi-unsigned.efi
+    fi
     "$clang" "${efi_flags[@]}" -fno-builtin -c boot/uefi_platform.c -o "$out/uefi-platform.obj"
     "$clang" "$efi_target" -c boot/uefi_entry.s -o "$out/uefi-entry.obj"
     "$lld" -flavor link /nodefaultlib /subsystem:efi_application /entry:tezz_efi_entry /machine:x64 \
-        /opt:ref "/out:$out/BOOTX64.EFI" "$out/uefi-core.obj" "$out/uefi-platform.obj" "$out/uefi-entry.obj"
+        /opt:ref "/out:$efi_input" "$out/uefi-core.obj" "$out/uefi-platform.obj" "$out/uefi-entry.obj" "${payload[@]}"
+    if [[ -n $signing_key ]]; then
+        "${SBSIGN:-sbsign}" --key "$signing_key" --cert "$signing_cert" --output "$out/BOOTX64.EFI" "$efi_input"
+        "${SBVERIFY:-sbverify}" --cert "$signing_cert" "$out/BOOTX64.EFI"
+    fi
     stage=$out/iso-x64
     mkdir -p -- "$stage/boot/limine" "$stage/EFI/BOOT"
     rm -f -- "$stage/boot/tezzos.elf" "$stage/boot/limine/limine-uefi-cd.bin"
     cp -- "$out/tezz-kernal.elf" "$stage/boot/tezz-kernal.elf"
     cp -- boot/limine.cfg "$stage/boot/limine/limine.conf"
     cp -- "$out/BOOTX64.EFI" "$stage/EFI/BOOT/"
-    cp -- "$out/tezz-kernal.elf" "$stage/KERNAL.ELF"
-    "${PYTHON:-python3}" tools/efi_image.py "$out/BOOTX64.EFI" "$out/tezz-kernal.elf" "$stage/boot/uefi.img"
+    if [[ -z $signing_key ]]; then
+        cp -- "$out/tezz-kernal.elf" "$stage/KERNAL.ELF"
+    else
+        rm -f -- "$stage/KERNAL.ELF"
+    fi
+    "${PYTHON:-python3}" tools/efi_image.py "$out/BOOTX64.EFI" "$out/tezz-kernal.elf" "$stage/boot/uefi.img" "${image_flags[@]}"
     cp -- tools/limine/{limine-bios.sys,limine-bios-cd.bin} "$stage/boot/limine/"
     "${XORRISO:-xorriso}" -as mkisofs -b boot/limine/limine-bios-cd.bin -no-emul-boot \
         -boot-load-size 4 -boot-info-table --efi-boot boot/uefi.img \

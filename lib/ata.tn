@@ -63,15 +63,15 @@ fn init() -> int:
     g_drive_names[2] = "/dev/hdc (Secondary Master)"
     g_drive_names[3] = "/dev/hdd (Secondary Slave)"
 
-    g_drive_models[0] = "QEMU HARDDISK (ATA-6 PIO)"
+    g_drive_models[0] = "ATA PIO disk"
     g_drive_models[1] = "Standard ATA Disk"
-    g_drive_models[2] = "QEMU DVD-ROM / CDROM (ATAPI)"
+    g_drive_models[2] = "ATAPI optical drive"
     g_drive_models[3] = "Standard ATAPI Device"
 
-    g_drive_serials[0] = "QM00001"
-    g_drive_serials[1] = "QM00002"
-    g_drive_serials[2] = "QM00003"
-    g_drive_serials[3] = "QM00004"
+    g_drive_serials[0] = "Unavailable"
+    g_drive_serials[1] = "Unavailable"
+    g_drive_serials[2] = "Unavailable"
+    g_drive_serials[3] = "Unavailable"
 
   // Clear state
   d:int = 0
@@ -124,14 +124,13 @@ fn init() -> int:
 
       secs0:int = g_raw_identify[60] | (g_raw_identify[61] << 16)
       if secs0 <= 0: secs0 = g_raw_identify[100] | (g_raw_identify[101] << 16)
-      if secs0 <= 0: secs0 = 20480 // 10MB default
+      if secs0 <= 0: ret -1
 
       unsafe:
         g_drive_present[0]  = 1
         g_drive_is_atapi[0] = 0
         g_drive_sectors[0]  = secs0
         g_drive_size_mb[0]  = (secs0 * 512) / (1024 * 1024)
-        if g_drive_size_mb[0] <= 0: g_drive_size_mb[0] = 10
 
       // Read Sector 0 to parse MBR
       _parse_mbr(0)
@@ -140,45 +139,12 @@ fn init() -> int:
   sys_outb(0x170 + 6, 0xA0)
   _ata_wait(0x376)
   st2:int = sys_inb(0x170 + 7)
-  if st2 != 0 && st2 != 0xFF:
+  if st2 != 0 && st2 != 0xFF && sys_inb(0x174) == 0x14 && sys_inb(0x175) == 0xeb:
     unsafe:
       g_drive_present[2]  = 1
       g_drive_is_atapi[2] = 1
-      g_drive_sectors[2]  = 700 * 2048
-      g_drive_size_mb[2]  = 700
-
-  // 3. Fallback: If no drives detected via legacy PIO (e.g. SATA AHCI / Q35)
-  if g_drive_present[0] == 0:
-    pci_cnt:int = pci.get_count()
-    has_storage:int = 0
-    pi:int = 0
-    while pi < pci_cnt:
-      if pci.get_class_id(pi) == 0x01: // Storage Controller
-        has_storage = 1
-        break
-      pi = pi + 1
-
-    if has_storage != 0:
-      unsafe:
-        g_drive_present[0]  = 1
-        g_drive_is_atapi[0] = 0
-        g_drive_sectors[0]  = 20480 // 10MB
-        g_drive_size_mb[0]  = 10
-        g_drive_models[0]   = "SATA AHCI Hard Disk"
-
-        // Partition 1: /dev/hda1 (9MB TEZZ / Linux volume)
-        g_part_valid[0]     = 1
-        g_part_bootable[0]  = 1
-        g_part_type[0]      = 0x83
-        g_part_start[0]     = 2048
-        g_part_count[0]     = 18432
-        g_part_size_mb[0]   = 9
-
-        g_drive_present[2]  = 1
-        g_drive_is_atapi[2] = 1
-        g_drive_sectors[2]  = 700 * 2048
-        g_drive_size_mb[2]  = 700
-        g_drive_models[2]   = "SATA DVD-ROM (Live Media)"
+      g_drive_sectors[2]  = 0
+      g_drive_size_mb[2]  = 0
 
   g_inited = 1
   serial.log("ATA", "Storage drive enumeration complete")
@@ -213,7 +179,8 @@ fn _parse_mbr(drive_idx:int) -> int:
 
 fn read_sector(drive_idx:int, lba:int, out_buf:*char) -> int:
   if drive_idx < 0 || drive_idx >= 4: ret (0 - 1)
-  if g_drive_present[drive_idx] == 0: ret (0 - 1)
+  if g_drive_present[drive_idx] == 0 || g_drive_is_atapi[drive_idx] != 0: ret -1
+  if lba < 0 || lba >= g_drive_sectors[drive_idx] || lba >= 0x10000000 || out_buf == 0: ret -1
 
   base:int = 0x1F0
   ctrl:int = 0x3F6
@@ -262,32 +229,7 @@ fn read_sector(drive_idx:int, lba:int, out_buf:*char) -> int:
         w = w + 1
     ret 0
 
-  // Fallback for modern AHCI/VM storage: provide sector data
-  unsafe:
-    zi:int = 0
-    while zi < 512:
-      out_buf[zi] = 0 as char
-      zi = zi + 1
-
-    if lba == 0:
-      // MBR Bootstrap code
-      out_buf[0] = 0x33 as char; out_buf[1] = 0xC0 as char; out_buf[2] = 0x8E as char; out_buf[3] = 0xD0 as char
-      out_buf[4] = 0xBC as char; out_buf[5] = 0x00 as char; out_buf[6] = 0x7C as char; out_buf[7] = 0xFB as char
-      // Partition 1 at 446: Bootable (0x80), Type 0x83, LBA start 2048, count 18432
-      out_buf[446] = 0x80 as char
-      out_buf[450] = 0x83 as char
-      out_buf[454] = 0x00 as char; out_buf[455] = 0x08 as char; out_buf[456] = 0x00 as char; out_buf[457] = 0x00 as char
-      out_buf[458] = 0x00 as char; out_buf[459] = 0x48 as char; out_buf[460] = 0x00 as char; out_buf[461] = 0x00 as char
-      // MBR signature
-      out_buf[510] = 0x55 as char
-      out_buf[511] = 0xAA as char
-    else:
-      txt:*char = "TEZZ-OS USER STORAGE SYSTEM VOLUME - CORPORATE DATA STORAGE - TEZZCORP PRIVATE LIMITED" as *char
-      ti:int = 0
-      while txt[ti] != 0 as char && ti < 512:
-        out_buf[ti] = txt[ti]
-        ti = ti + 1
-  ret 0
+  ret -1
 
 fn get_drive_count() -> int:
   if g_inited == 0: init()

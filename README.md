@@ -1,19 +1,20 @@
 # TEZZOS 0.1.0
 
-TEZZOS is a freestanding x86-64 operating system written in TezzNative. The TEZZOS UEFI loader reads the higher-half TEZZ KERNAL ELF from the boot volume, prepares page tables, and hands the firmware memory map and framebuffer to the kernel. The hybrid ISO also supports legacy BIOS through Limine.
+TEZZOS is a freestanding x86-64 operating system written in TezzNative. The TEZZOS UEFI loader prepares page tables and hands the memory map and framebuffer to TEZZ KERNAL. The hybrid boot images also support legacy BIOS through Limine.
 
 ## Run TEZZOS
 
-[Download the x64 ISO](https://tezznative.org/download/tezzos/0.1.0/tezzos-x64.iso) and [SHA-256 checksum](https://tezznative.org/download/tezzos/0.1.0/tezzos-x64.iso.sha256).
+- Standard image. [x64 ISO](https://tezznative.org/download/tezzos/0.1.0/tezzos-x64.iso) · [SHA-256](https://tezznative.org/download/tezzos/0.1.0/tezzos-x64.iso.sha256)
+- Signed image for owner-managed UEFI Secure Boot. [x64 ISO](https://tezznative.org/download/tezzos/0.1.0/tezzos-x64-secure.iso) · [SHA-256](https://tezznative.org/download/tezzos/0.1.0/tezzos-x64-secure.iso.sha256) · [Public UEFI certificate](https://tezznative.org/download/tezzos/0.1.0/tezzos-uefi-db.cer)
 
-Open the x64 ISO in QEMU with a standard VGA display, then type `desktop` in TezzShell. Type a note and select **Save note** to store it at `/home/desktop-note.txt`. Select **Back to shell** or press **Esc** to return to the console. The file stays in memory for this boot session.
+Open the x64 ISO in QEMU with a standard VGA display, then type `desktop` in TezzShell. Type a note and select **Save note** to store it at `/home/desktop-note.txt`. Select **Back to shell** or press **Esc** to return to the console. Attach a TEZZFS volume to keep the note across boots.
 
 ```sh
 qemu-system-x86_64 -machine q35 -m 512M -cdrom build/tezzos.iso -boot d -serial stdio -vga std
 ```
 
 Use `gpuinfo` for the detected PCI display controller and the actual framebuffer geometry. `tezz list` shows built-in tools available in the shell.
-`version` and `cat /boot/kernel.info` report the active loader. To boot the UEFI path in QEMU, supply OVMF firmware as shown in the verifier command below. This release uses unsigned x64 UEFI boot media and is verified in QEMU.
+`version` and `cat /boot/kernel.info` report the active loader. To boot the UEFI path in QEMU, supply OVMF firmware as shown in the verifier command below.
 
 ## Build from source
 
@@ -28,7 +29,43 @@ The scripts find the SDK automatically when TEZZOS is under a TezzNative source 
 
 The top-level build compiles `kernel/main.tn` with the x64 assembly emitter and links the freestanding `desktop/main.tn` lowering into the same ELF, `tezz-kernal.elf`. The module root is `lib/`; the kernel imports its operational shell and drivers from there.
 
-`boot/uefi.tn` implements ELF validation, loading, page-table construction, and the kernel handoff. The firmware adapter opens `KERNAL.ELF` beside the `EFI` directory, obtains the GOP framebuffer, and provides the UEFI calls the loader needs. A short assembly entry switches page tables and transfers control to the kernel. The OS continues to use a RAM-backed filesystem after boot.
+`boot/uefi.tn` implements ELF validation, loading, page-table construction, and the kernel handoff. The standard UEFI image reads `KERNAL.ELF` from its boot volume. The signed UEFI image carries the same ELF in its signed PE payload. A short assembly entry switches page tables and transfers control to the kernel.
+
+## Secure Boot
+
+The signed UEFI image requires the TEZZOS public certificate in the firmware's allowed signature database (`db`). Keep the platform's existing trust keys when adding the certificate on a machine you administer. The release certificate is a TEZZOS signing certificate, so a stock firmware configuration may require enrollment before the signed image boots. Enrollment procedures depend on the firmware. [UEFI image authorization](https://uefi.org/specs/UEFI/2.10_A/32_Secure_Boot_and_Driver_Signing.html).
+
+The loader uses its embedded kernel when the firmware authenticates the image. A loader built for an external kernel refuses to hand off when Secure Boot is active. Legacy BIOS boot does not provide UEFI Secure Boot.
+
+To build with your own signing identity on Linux or WSL, install `sbsign` and `sbverify` and provide the corresponding PEM files.
+
+```sh
+TEZZ_OS_BUILD_DIR=build/signed \
+  TEZZOS_SIGNING_KEY=/secure/path/db.key \
+  TEZZOS_SIGNING_CERT=/secure/path/db.pem bash build.sh --iso
+```
+
+The verifier accepts `--secure-boot` with Secure Boot-capable OVMF firmware and a writable vars template already provisioned with a platform key and the signing certificate in `db`. It checks for Secure Boot in the guest and supports rejection cases.
+
+For a physical x64 boot, copy the ISO to a spare USB drive as a disk image, then select the corresponding UEFI USB entry from the machine's one-time boot menu. On the signed path, keep Secure Boot enabled and look for `TEZZOS: UEFI Secure Boot active` in the boot output. Check `version`, `gpuinfo`, and desktop input before recording a hardware pass. The current release has QEMU verification and is awaiting a physical machine boot.
+
+## Persistent home directory
+
+TEZZFS v1 mounts `/home` from a dedicated raw volume on a SATA/AHCI disk with 512-byte logical sectors. Without a recognized volume, `/home` runs in RAM. A new TEZZFS volume starts empty. Ordinary disks without the format marker are left untouched.
+
+```sh
+python tools/tezzfs_image.py build/home.img
+qemu-system-x86_64 -machine q35 -m 512M -cdrom build/tezzos.iso -boot d -serial stdio -vga std \
+  -drive if=none,format=raw,cache=writeback,id=home,file=build/home.img \
+  -device ide-hd,bus=ide.4,drive=home
+```
+
+Use `sync` to commit shell changes. **Save note**, `shutdown`, and `reboot` also commit a mounted home volume. The filesystem alternates two checksummed snapshots of up to 1 MiB each and flushes the payload before committing its header. It can recover the last valid snapshot if the newest one is damaged. Only the contents of `/home` are persistent.
+[TEZZFS format](docs/tezzfs.md).
+
+```sh
+python scratch/test_tezzfs_vm.py build/tezzos.iso build/home.img --out build/verify-tezzfs
+```
 
 ## Verify the desktop
 
@@ -46,11 +83,11 @@ The optional `--usb` flag runs with the i8042 controller disabled and adds a boo
 
 | Area | Implemented in TEZZOS | Further work |
 | --- | --- | --- |
-| Boot | x64 TEZZOS UEFI loader and Limine legacy BIOS fallback. | Secure Boot signing, physical firmware validation, and ARM64. |
+| Boot | x64 TEZZOS UEFI loader, owner-enrolled Secure Boot image, and Limine legacy BIOS fallback. | Physical firmware validation and ARM64. |
 | Display | Validated 32-bit RGB masks from GOP or Limine, a bitmap console, and retained TezzNative widgets. The desktop publishes damaged rectangles and uses its own backbuffer. | Physical display validation, display mode changes, and native GPU acceleration. |
 | Input and timing | Interrupt-driven i8042 input with a polled fallback, serial input, and polled xHCI USB 2 boot keyboards and relative boot mice attached to root ports at boot. The PIT wakes the kernel when timer interrupts are available. | Physical USB validation, hubs, device reattachment, richer HID reports, and additional pointing devices. |
 | Memory | Boot memory-map-based physical allocation, a kernel heap, and four-level kernel page mapping for MMIO. | Process address spaces, full memory protection, and multi-core support. |
-| OS services | TezzShell and a RAM-backed VFS with basic ATA inspection. | Persistent filesystems, userspace scheduling and executable loading, networking, and external package installation. |
+| OS services | TezzShell, a RAM-backed system VFS, and persistent TEZZFS home on SATA/AHCI. | NVMe and USB mass-storage drivers, userspace scheduling and executable loading, networking, and external package installation. |
 | Architecture | x86-64 kernel and x64 ISO. | Native ARM64 kernel port. |
 
 Architectural details and the platform references are in [Desktop and hardware integration](docs/nova_desktop.md).

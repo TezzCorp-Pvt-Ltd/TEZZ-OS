@@ -6,6 +6,7 @@ import "heap"
 import "rtc"
 import "serial"
 import "boot_status"
+import "tezzfs"
 
 extern fn sys_memcpy(dst:int, src:int, count:int) -> int
 extern fn sys_memset(dst:int, val:int, count:int) -> int
@@ -56,11 +57,16 @@ static let g_fds:[VfsFile;32]
 
 // Current working directory
 static let g_cwd_idx:int = 0
-static let g_cwd_path:[char;256]
+static let g_cwd_path:[char;4097]
 
 // Temporary buffer for path manipulation and string returns
 static let g_str_buf:[char;1024]
 static let g_part_buf:[char;64]
+static let g_home:int = -1
+static let g_volume:int
+static let g_create_uid:int
+static let g_snapshot_nodes:[int;128]
+static let g_snapshot_records:[int;128]
 
 // ─── String Helpers ──────────────────────────────────────────────
 
@@ -82,6 +88,9 @@ fn _vfs_streq(a:str, b:str) -> int:
       i = i + 1
     ret (pa[i] == pb[i])
   ret 0
+
+fn _reserved_name(name:str) -> bool:
+  ret _vfs_streq(name, ".") != 0 || _vfs_streq(name, "..") != 0
 
 fn _vfs_name_eq(node_idx:int, name:str) -> int:
   if node_idx < 0 || node_idx >= MAX_NODES: ret 0
@@ -109,7 +118,7 @@ fn _alloc_node() -> int:
         g_nodes[i].size = 0
         g_nodes[i].capacity = 0
         g_nodes[i].is_readonly = 0
-        g_nodes[i].owner_uid = 0
+        g_nodes[i].owner_uid = g_create_uid
         if i >= g_node_count:
           g_node_count = i + 1
         ret i
@@ -228,6 +237,7 @@ fn vfs_mkdir(path:str) -> int:
     name_start = 1
   else:
     if last_slash > 0:
+      if last_slash >= 1024: ret -1
       // Copy parent path into buffer
       unsafe:
         j:int = 0
@@ -240,6 +250,7 @@ fn vfs_mkdir(path:str) -> int:
       name_start = last_slash + 1
 
   // Extract dir name
+  if end_pos - name_start > 31 || node_type(parent_node) != VFS_TYPE_DIR: ret -1
   unsafe:
     k:int = 0
     while (name_start + k) < end_pos && k < 31:
@@ -248,7 +259,7 @@ fn vfs_mkdir(path:str) -> int:
     g_part_buf[k] = 0 as char
 
   dir_name:str = (&g_part_buf[0]) as str
-  if _vfs_strlen(dir_name) == 0: ret (0 - 1)
+  if _vfs_strlen(dir_name) == 0 || _reserved_name(dir_name): ret -1
 
   // Check if already exists
   if vfs_find_child(parent_node, dir_name) != (0 - 1):
@@ -300,6 +311,7 @@ fn vfs_touch(path:str) -> int:
     name_start = 1
   else:
     if last_slash > 0:
+      if last_slash >= 1024: ret -1
       unsafe:
         j:int = 0
         while j < last_slash:
@@ -310,6 +322,7 @@ fn vfs_touch(path:str) -> int:
       if parent_node == (0 - 1): ret (0 - 1)
       name_start = last_slash + 1
 
+  if len - name_start > 31 || node_type(parent_node) != VFS_TYPE_DIR: ret -1
   unsafe:
     k:int = 0
     while (name_start + k) < len && k < 31:
@@ -318,7 +331,7 @@ fn vfs_touch(path:str) -> int:
     g_part_buf[k] = 0 as char
 
   file_name:str = (&g_part_buf[0]) as str
-  if _vfs_strlen(file_name) == 0: ret (0 - 1)
+  if _vfs_strlen(file_name) == 0 || _reserved_name(file_name): ret -1
 
   // If already exists, return existing node
   exist:int = vfs_find_child(parent_node, file_name)
@@ -329,6 +342,9 @@ fn vfs_touch(path:str) -> int:
 
   // Allocate initial 256 byte buffer on heap
   init_buf:int = heap.alloc(256)
+  if init_buf == 0:
+    unsafe: g_nodes[new_idx].in_use = 0
+    ret -1
 
   unsafe:
     _set_node_name(new_idx, file_name)
@@ -359,6 +375,7 @@ fn vfs_write_file(path:str, content:str) -> int:
   pc:*char = content as *char
 
   unsafe:
+    if g_nodes[node].node_type != VFS_TYPE_FILE: ret -1
     if g_nodes[node].is_readonly != 0: ret (0 - 3)
 
     // If content exceeds buffer capacity, expand buffer
@@ -389,6 +406,7 @@ fn vfs_append_file(path:str, content:str) -> int:
   total_len:int = 0
 
   unsafe:
+    if g_nodes[node].node_type != VFS_TYPE_FILE: ret -1
     if g_nodes[node].is_readonly != 0: ret (0 - 3)
 
     old_size:int = g_nodes[node].size
@@ -425,6 +443,7 @@ fn vfs_read_file(path:str) -> str:
 fn vfs_remove(path:str) -> int:
   node:int = vfs_resolve_path(path)
   if node <= 0 || node >= MAX_NODES: ret (0 - 1) // cannot remove root
+  if node == g_home && g_volume == 1: ret -3
 
   unsafe:
     if g_nodes[node].is_readonly != 0: ret (0 - 3) // read-only kernel file protected!
@@ -478,6 +497,10 @@ fn vfs_set_owner(path:str, uid:int) -> int:
   unsafe: g_nodes[node].owner_uid = uid
   ret 0
 
+fn set_create_uid(uid:int) -> int:
+  g_create_uid = uid
+  ret 0
+
 fn vfs_get_owner(node_idx:int) -> int:
   if node_idx < 0 || node_idx >= MAX_NODES: ret 0
   unsafe: ret g_nodes[node_idx].owner_uid
@@ -495,6 +518,10 @@ fn vfs_copy(src_path:str, dst_path:str) -> int:
   ret (0 - 1)
 
 fn vfs_move(src_path:str, dst_path:str) -> int:
+  src:int = vfs_resolve_path(src_path)
+  if src < 1: ret -1
+  if vfs_is_readonly(src) != 0: ret -3
+  if src == vfs_resolve_path(dst_path): ret 0
   cp_res:int = vfs_copy(src_path, dst_path)
   if cp_res < 0: ret cp_res
   ret vfs_remove(src_path)
@@ -517,10 +544,10 @@ fn vfs_get_cwd_path() -> str:
     ret "/"
 
   // Walk up to root and build path
-  chain:[int;32]
+  chain:[int;128]
   depth:int = 0
   cur:int = g_cwd_idx
-  while cur > 0 && depth < 31:
+  while cur > 0 && depth < MAX_NODES:
     unsafe:
       chain[depth] = cur
       depth = depth + 1
@@ -535,7 +562,7 @@ fn vfs_get_cwd_path() -> str:
       n_idx:int = chain[d]
       p:*char = &g_nodes[n_idx].name_buf[0]
       i:int = 0
-      while p[i] != 0 as char && pos < 250:
+      while p[i] != 0 as char && i < 31:
         g_cwd_path[pos] = p[i]
         pos = pos + 1
         i = i + 1
@@ -582,9 +609,150 @@ fn node_perm(idx:int) -> int:
   if idx < 0 || idx >= MAX_NODES: ret 0
   unsafe: ret g_nodes[idx].perm
 
+// TEZZFS stores children of /home as parent-first file and directory records.
+// Other system directories are rebuilt by init() on each boot.
+fn _record_name_valid(record:int, length:int) -> bool:
+  if length < 1 || length > 31: ret false
+  name:int = record + 16
+  if tezzfs.read_le(name + length, 1) != 0 || _reserved_name(name as str): ret false
+  index:int = 0
+  while index < length:
+    c:int = tezzfs.read_le(name + index, 1)
+    if c == 0 || c == 47: ret false
+    index += 1
+  ret true
+
+fn _validate_snapshot() -> int:
+  addr:int = tezzfs.buffer()
+  end:int = addr + tezzfs.size()
+  count:int = tezzfs.entries()
+  index:int = 1
+  while index <= count:
+    if addr > end - 48: ret -1
+    parent:int = tezzfs.read_le(addr, 2)
+    kind:int = tezzfs.read_le(addr + 2, 1)
+    length:int = tezzfs.read_le(addr + 3, 1)
+    bytes:int = tezzfs.read_le(addr + 4, 4)
+    if parent >= index || bytes > end - addr - 48: ret -1
+    if kind != VFS_TYPE_FILE && kind != VFS_TYPE_DIR: ret -1
+    if kind == VFS_TYPE_DIR && bytes != 0: ret -1
+    if tezzfs.read_le(addr + 8, 2) > 511 || tezzfs.read_le(addr + 10, 2) > 1: ret -1
+    if tezzfs.read_le(addr + 12, 4) > 0x7fffffff || !_record_name_valid(addr, length): ret -1
+    if parent != 0 && tezzfs.read_le(g_snapshot_records[parent] + 2, 1) != VFS_TYPE_DIR: ret -1
+    prior:int = 1
+    while prior < index:
+      old:int = g_snapshot_records[prior]
+      if tezzfs.read_le(old, 2) == parent && _vfs_streq((addr + 16) as str, (old + 16) as str) != 0: ret -1
+      prior += 1
+    g_snapshot_records[index] = addr
+    addr += 48 + bytes
+    index += 1
+  if addr != end: ret -1
+  ret 0
+
+fn _discard_children(parent:int) -> int:
+  unsafe:
+    child:int = g_nodes[parent].first_child
+    while child >= 0:
+      next:int = g_nodes[child].next_sibling
+      _discard_children(child)
+      if g_nodes[child].data_ptr != 0: heap.kfree(g_nodes[child].data_ptr)
+      g_nodes[child].data_ptr = 0
+      g_nodes[child].in_use = 0
+      child = next
+    g_nodes[parent].first_child = -1
+  ret 0
+
+fn _restore_snapshot() -> int:
+  _discard_children(g_home)
+  g_snapshot_nodes[0] = g_home
+  index:int = 1
+  unsafe:
+    while index <= tezzfs.entries():
+      record:int = g_snapshot_records[index]
+      node:int = _alloc_node()
+      if node < 0: ret -1
+      parent:int = g_snapshot_nodes[tezzfs.read_le(record, 2)]
+      kind:int = tezzfs.read_le(record + 2, 1)
+      bytes:int = tezzfs.read_le(record + 4, 4)
+      g_snapshot_nodes[index] = node
+      _set_node_name(node, (record + 16) as str)
+      g_nodes[node].node_type = kind
+      g_nodes[node].parent = parent
+      g_nodes[node].perm = tezzfs.read_le(record + 8, 2)
+      g_nodes[node].is_readonly = tezzfs.read_le(record + 10, 2)
+      g_nodes[node].owner_uid = tezzfs.read_le(record + 12, 4)
+      g_nodes[node].next_sibling = g_nodes[parent].first_child
+      g_nodes[parent].first_child = node
+      if kind == VFS_TYPE_FILE && bytes > 0:
+        data:int = heap.alloc(bytes + 1)
+        if data == 0: ret -1
+        sys_memcpy(data, record + 48, bytes)
+        sys_memset(data + bytes, 0, 1)
+        g_nodes[node].data_ptr = data
+        g_nodes[node].size = bytes
+        g_nodes[node].capacity = bytes + 1
+      index += 1
+  ret 0
+
+fn mount_home() -> int:
+  g_home = vfs_resolve_path("/home")
+  if g_home <= 0: ret -1
+  g_volume = tezzfs.mount()
+  if g_volume == 1:
+    if _validate_snapshot() != 0 && (tezzfs.alternate() != 0 || _validate_snapshot() != 0):
+      g_volume = -1
+    else:
+      if _restore_snapshot() != 0:
+        _discard_children(g_home)
+        g_volume = -1
+  if g_volume == 1:
+    serial.log("TEZZFS", "Mounted persistent /home")
+  if g_volume < 0:
+    serial.log("TEZZFS", "Volume could not be mounted")
+  ret g_volume
+
+fn volume_status() -> int: ret g_volume
+
+fn sync() -> int:
+  if g_volume != 1: ret -1
+  start:int = tezzfs.buffer()
+  addr:int = start
+  end:int = start + tezzfs.capacity()
+  count:int = 0
+  parent:int = 0
+  g_snapshot_nodes[0] = g_home
+  unsafe:
+    while parent <= count:
+      node:int = g_nodes[g_snapshot_nodes[parent]].first_child
+      while node >= 0:
+        if node >= MAX_NODES || count >= MAX_NODES - 1: ret -1
+        kind:int = g_nodes[node].node_type
+        length:int = g_nodes[node].name_len
+        bytes:int = g_nodes[node].size
+        if kind != VFS_TYPE_FILE && kind != VFS_TYPE_DIR: ret -1
+        if length < 1 || length > 31 || bytes < 0 || bytes > end - addr - 48: ret -1
+        sys_memset(addr, 0, 48)
+        tezzfs.write_le(addr, 2, parent)
+        tezzfs.write_le(addr + 2, 1, kind)
+        tezzfs.write_le(addr + 3, 1, length)
+        tezzfs.write_le(addr + 4, 4, bytes)
+        tezzfs.write_le(addr + 8, 2, g_nodes[node].perm)
+        tezzfs.write_le(addr + 10, 2, g_nodes[node].is_readonly)
+        tezzfs.write_le(addr + 12, 4, g_nodes[node].owner_uid)
+        sys_memcpy(addr + 16, (&g_nodes[node].name_buf[0]) as int, length)
+        if bytes > 0: sys_memcpy(addr + 48, g_nodes[node].data_ptr, bytes)
+        count += 1
+        g_snapshot_nodes[count] = node
+        addr += 48 + bytes
+        node = g_nodes[node].next_sibling
+      parent += 1
+  ret tezzfs.save(addr - start, count)
+
 // ─── Filesystem Initialization & System Files ────────────────────
 
 fn init() -> int:
+  g_create_uid = 0
   serial.log("VFS", "Initializing Virtual File System...")
 
   // Zero nodes and file descriptors

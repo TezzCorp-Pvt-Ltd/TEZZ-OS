@@ -279,6 +279,9 @@ def main():
     args.add_argument("--qemu", default="qemu-system-x86_64")
     args.add_argument("--firmware", type=Path)
     args.add_argument("--vars", type=Path)
+    args.add_argument("--secure-boot", action="store_true", help="Run with OVMF SMM Secure Boot and enrolled UEFI variables")
+    args.add_argument("--expect-secure-rejection", choices=("firmware", "external-kernel"))
+    args.add_argument("--storage", type=Path, help="Attach a writable raw SATA TEZZFS image")
     args.add_argument("--disk", action="store_true")
     args.add_argument("--usb", action="store_true", help="Disable PS/2 and use an xHCI keyboard and mouse")
     args.add_argument("--empty-usb", action="store_true", help="Attach the xHCI devices after the shell starts")
@@ -287,6 +290,10 @@ def main():
     settings = args.parse_args()
     if bool(settings.firmware) != bool(settings.vars):
         args.error("--firmware and --vars are required together")
+    if settings.secure_boot and not settings.firmware:
+        args.error("--secure-boot requires UEFI firmware")
+    if settings.expect_secure_rejection and not settings.secure_boot:
+        args.error("--expect-secure-rejection requires --secure-boot")
     if settings.empty_usb and not settings.usb:
         args.error("--empty-usb requires --usb")
     if settings.expect_uefi_error and not settings.firmware:
@@ -296,8 +303,9 @@ def main():
     destination.mkdir(parents=True, exist_ok=True)
     serial = destination / "serial.log"
     serial.write_bytes(b"")
+    machine = "q35" + (",i8042=off" if settings.usb else "") + (",smm=on" if settings.secure_boot else "")
     command = [
-        settings.qemu, "-machine", "q35,i8042=off" if settings.usb else "q35", "-cpu", "qemu64", "-m", "512M",
+        settings.qemu, "-machine", machine, "-cpu", "qemu64", "-m", "512M",
         "-qmp", "stdio", "-monitor", "none", "-display", "none", "-no-reboot",
         "-serial", "file:" + serial.as_posix(), "-vga", "std",
     ]
@@ -311,6 +319,12 @@ def main():
         copyfile(settings.vars, nvram)
         command += ["-drive", f"if=pflash,format=raw,readonly=on,file={settings.firmware.resolve().as_posix()}",
                     "-drive", f"if=pflash,format=raw,file={nvram.as_posix()}"]
+    if settings.secure_boot:
+        command += ["-global", "driver=cfi.pflash01,property=secure,value=on", "-nic", "none"]
+    if settings.storage:
+        volume = settings.storage.resolve(strict=True).as_posix()
+        command += ["-drive", f"if=none,format=raw,cache=writeback,id=tezzfs,file={volume}",
+                    "-device", "ide-hd,bus=ide.4,drive=tezzfs"]
     if settings.disk:
         command += ["-drive", f"format=raw,snapshot=on,file={image.as_posix()}", "-boot", "c"]
     else:
@@ -320,7 +334,14 @@ def main():
         with Popen(command, stdin=PIPE, stdout=PIPE, stderr=log) as process:
             try:
                 guest = Guest(process, destination, settings.timeout)
-                if settings.expect_uefi_error:
+                if settings.expect_secure_rejection:
+                    rejection = {
+                        "firmware": ("Security Violation", "rejected probably by Secure Boot"),
+                        "external-kernel": ("Secure Boot requires a signed loader with an embedded kernel",),
+                    }[settings.expect_secure_rejection]
+                    guest.until(lambda: any(message in guest.log() for message in rejection), "/".join(rejection))
+                    assert "[TEZZ KERNAL]" not in guest.log(), guest.log()
+                elif settings.expect_uefi_error:
                     expected = {
                         "invalid-kernel": "TEZZOS: invalid x64 kernel ELF",
                         "missing-kernel": "TEZZOS: could not read KERNAL.ELF",
@@ -328,6 +349,10 @@ def main():
                     guest.until(lambda: expected in guest.log(), expected)
                     assert "[TEZZ KERNAL]" not in guest.log(), guest.log()
                 else:
+                    if settings.secure_boot:
+                        guest.until(lambda: "UEFI Secure Boot active" in guest.log(), "active Secure Boot")
+                    if settings.storage:
+                        guest.until(lambda: "[TEZZFS] Mounted persistent /home" in guest.log(), "TEZZFS mount")
                     verify(guest, settings.usb, settings.empty_usb, loader)
             finally:
                 if process.poll() is None:
@@ -337,12 +362,15 @@ def main():
                     process.stdin.close()
                 except OSError:
                     pass
-    if settings.expect_uefi_error:
-        print(json.dumps({"status": "pass", "rejected": settings.expect_uefi_error}))
+    if settings.expect_uefi_error or settings.expect_secure_rejection:
+        print(json.dumps({"status": "pass", "rejected": settings.expect_uefi_error or settings.expect_secure_rejection,
+                          "image_sha256": sha256(image.read_bytes()).hexdigest()}))
         return
     print(json.dumps({"status": "pass", "image_sha256": sha256(image.read_bytes()).hexdigest(),
                       "firmware": "uefi" if settings.firmware else "bios",
                       "loader": loader,
+                      "secure_boot": settings.secure_boot,
+                      "persistent_storage": bool(settings.storage),
                       "input": "xhci-hid" if settings.usb else "i8042",
                       "media": "disk" if settings.disk else "cdrom",
                       "checks": ["console", "framebuffer", "timer", "typing", "backspace", "mouse",

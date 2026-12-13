@@ -1,5 +1,8 @@
 #include "uefi/gui_firmware.h"
 
+#ifdef TEZZ_EFI_EMBED_KERNEL
+extern const uint8_t tezz_kernel_start[], tezz_kernel_end[];
+#else
 typedef struct EfiFile EfiFile;
 struct EfiFile {
     uint64_t revision;
@@ -24,8 +27,17 @@ typedef struct {
 
 static const EfiGuid loaded_id = {0x5b1b31a1, 0x9562, 0x11d2, {0x8e,0x3f,0,0xa0,0xc9,0x69,0x72,0x3b}};
 static const EfiGuid volume_id = {0x964e5b22, 0x6459, 0x11d2, {0x8e,0x39,0,0xa0,0xc9,0x69,0x72,0x3b}};
-static const EfiGuid gop_id = {0x9042a9de, 0x23dc, 0x4a38, {0x96,0xfb,0x7a,0xde,0xd0,0x80,0x51,0x6a}};
 static const uint16_t kernel_name[] = {'\\','K','E','R','N','A','L','.','E','L','F',0};
+#endif
+static const EfiGuid gop_id = {0x9042a9de, 0x23dc, 0x4a38, {0x96,0xfb,0x7a,0xde,0xd0,0x80,0x51,0x6a}};
+static const EfiGuid global_id = {0x8be4df61, 0x93ca, 0x11d2, {0xaa,0x0d,0,0xe0,0x98,0x03,0x2b,0x8c}};
+static const uint16_t secure_name[] = {'S','e','c','u','r','e','B','o','o','t',0};
+
+typedef struct {
+    EfiTableHeader header;
+    EfiReserved time_and_address_services[6];
+    EfiStatus (*get_variable)(const uint16_t *, const EfiGuid *, uint32_t *, size_t *, void *);
+} RuntimeServices;
 
 typedef EfiStatus (*AllocatePages)(uint32_t, uint32_t, size_t, uint64_t *);
 typedef EfiStatus (*FreePages)(uint64_t, size_t);
@@ -85,6 +97,12 @@ int64_t efi_release(int64_t address) {
 }
 
 int64_t efi_read_kernel(int64_t address, int64_t capacity) {
+#ifdef TEZZ_EFI_EMBED_KERNEL
+    size_t bytes = (uintptr_t)tezz_kernel_end - (uintptr_t)tezz_kernel_start;
+    if (bytes < 64 || bytes >= (size_t)capacity) return -1;
+    memcpy((void *)(uintptr_t)address, tezz_kernel_start, bytes);
+    return (int64_t)bytes;
+#else
     EfiLoadedImage *loaded;
     EfiVolume *volume;
     EfiFile *root, *file;
@@ -99,6 +117,7 @@ int64_t efi_read_kernel(int64_t address, int64_t capacity) {
     }
     root->close(root);
     return status || bytes >= (size_t)capacity ? -1 : (int64_t)bytes;
+#endif
 }
 
 int64_t efi_copy(int64_t destination, int64_t source, int64_t bytes) {
@@ -190,6 +209,17 @@ EfiStatus tezz_efi_entry(EfiHandle handle, EfiSystemTable *system) {
     exit_attempted = 0;
     boot->set_watchdog_timer(0, 0, 0, 0);
     efi_message("TEZZOS UEFI loader");
+    RuntimeServices *runtime = system->runtime_services;
+    uint8_t secure = 0;
+    size_t size = sizeof(secure);
+    EfiStatus secure_status = runtime->get_variable(secure_name, &global_id, 0, &size, &secure);
+    if (secure_status == 0 && size == sizeof(secure) && secure == 1) {
+        efi_message("TEZZOS: UEFI Secure Boot active");
+#ifndef TEZZ_EFI_EMBED_KERNEL
+        efi_message("TEZZOS: Secure Boot requires a signed loader with an embedded kernel");
+        return EFI_ERROR(26);
+#endif
+    }
     tezz_uefi_main();
     if (!exit_attempted) {
         while (allocation_count) {

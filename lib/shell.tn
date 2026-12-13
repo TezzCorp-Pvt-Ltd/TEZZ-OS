@@ -360,6 +360,7 @@ fn _tab_complete() -> int:
 fn _cmd_help() -> int:
   vga.set_color(COLOR_LIGHT_CYAN, COLOR_BLACK)
   vga.print("\nTEZZOS Built-in Commands\n")
+  vga.print("  sync        Commit /home to a mounted TEZZFS volume\n")
   vga.print("─────────────────────────────────────────────────\n")
   vga.set_color(COLOR_WHITE, COLOR_BLACK)
   vga.print("  help        ")
@@ -851,7 +852,18 @@ fn _cmd_neofetch() -> int:
   vga.print("\n\n")
   ret 0
 
+fn _cmd_sync() -> int:
+  if vfs.volume_status() == 0:
+    vga.print("No TEZZFS volume is mounted. Files are kept in RAM.\n")
+    ret -1
+  if vfs.sync() != 0:
+    vga.print("Could not commit /home to TEZZFS.\n")
+    ret -1
+  vga.print("TEZZFS /home committed.\n")
+  ret 0
+
 fn _cmd_reboot() -> int:
+  if vfs.volume_status() == 1 && _cmd_sync() != 0: ret -1
   vga.set_color(COLOR_YELLOW, COLOR_BLACK)
   vga.print("\nRebooting...\n")
   pit.sleep_ms(500)
@@ -861,6 +873,7 @@ fn _cmd_reboot() -> int:
   ret 0
 
 fn _cmd_shutdown() -> int:
+  if vfs.volume_status() == 1 && _cmd_sync() != 0: ret -1
   vga.set_color(COLOR_YELLOW, COLOR_BLACK)
   vga.print("\nShutting down... Goodbye!\n")
   pit.sleep_ms(500)
@@ -1374,6 +1387,7 @@ fn _cmd_super(arg:str) -> int:
   if g_current_uid == 0:
     if _str_eq(arg, "exit") != 0 || _str_eq(arg, "-u user") != 0:
       g_current_uid = 1000
+      vfs.set_create_uid(g_current_uid)
       g_current_user = "user"
       vga.set_color(COLOR_YELLOW, COLOR_BLACK)
       vga.print("[AUTH] Superuser privileges dropped. Active user: user (UID 1000).\n")
@@ -1385,6 +1399,7 @@ fn _cmd_super(arg:str) -> int:
   // Elevate from normal user to root (password: tezz)
   if _str_len(arg) == 0 || _str_eq(arg, "tezz") != 0:
     g_current_uid = 0
+    vfs.set_create_uid(g_current_uid)
     g_current_user = "root"
     vga.set_color(COLOR_LIGHT_GREEN, COLOR_BLACK)
     vga.print("[AUTH] Superuser privileges activated. Active user: root (UID 0).\n")
@@ -1834,6 +1849,9 @@ fn _dispatch(line:str) -> int:
   if _str_eq(cmd, "df") != 0:
     ret _cmd_df()
 
+  if _str_eq(cmd, "sync") != 0:
+    ret _cmd_sync()
+
   arg_str2:str = ""
   if has_arg2 != 0:
     unsafe: arg_str2 = (&g_word2[0]) as str
@@ -1941,6 +1959,7 @@ fn _handle_mouse() -> int:
   ret 0
 
 fn run() -> int:
+  vfs.set_create_uid(g_current_uid)
   vga.set_color(g_fg, g_bg)
 
   // Welcome message

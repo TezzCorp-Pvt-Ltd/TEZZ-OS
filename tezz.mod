@@ -32,6 +32,7 @@ dep.gui = 0.1.0
 dep.tzgui = 0.1.0
 dep.ps2 = 0.1.0
 dep.boot_status = 0.1.0
+dep.tezzfs = 0.1.0
 
 
 

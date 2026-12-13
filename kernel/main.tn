@@ -141,6 +141,7 @@ fn hardware_init() -> int:
   vfs.init()
   serial.log("HW", "12. MASTER HARDWARE (CPU, PCI, ATA, GPU, WIRELESS)")
   hw.init()
+  vfs.mount_home()
   nova_usb_init()
   pic.enable_irq(1)
   if mouse.available() != 0:
@@ -267,9 +268,10 @@ fn kmain() -> int:
   vga.set_color(COLOR_LIGHT_CYAN, COLOR_BLACK)
   vga.print("  Storage: ")
   vga.set_color(COLOR_WHITE, COLOR_BLACK)
-  vga.print("ATA/IDE ")
-  vga.print_int(ata.get_drive_count())
-  vga.print(" drive(s) online\n")
+  if vfs.volume_status() == 1:
+    vga.print("TEZZFS /home on SATA/AHCI\n")
+  else:
+    vga.print("RAM-backed /home\n")
 
   // Mouse status line
   vga.set_color(COLOR_LIGHT_CYAN, COLOR_BLACK)

@@ -25,7 +25,7 @@ def directory_entry(name: bytes, cluster: int, size: int = 0, directory: bool = 
     return bytes(entry)
 
 
-def build_image(loader: bytes, kernel: bytes) -> bytearray:
+def build_image(loader: bytes, kernel: bytes | None) -> bytearray:
     image = bytearray(SECTORS * SECTOR)
     fat = bytearray(FAT_SECTORS * SECTOR)
     image[:11] = b"\xeb\x3c\x90TEZZOS  "
@@ -51,7 +51,8 @@ def build_image(loader: bytes, kernel: bytes) -> bytearray:
 
     efi, boot, loader_cluster = 2, 3, 4
     kernel_cluster = write_chain(loader_cluster, loader)
-    write_chain(kernel_cluster, kernel)
+    if kernel is not None:
+        write_chain(kernel_cluster, kernel)
     write_chain(efi, b"".join((
         directory_entry(b".          ", efi, directory=True),
         directory_entry(b"..         ", 0, directory=True),
@@ -63,7 +64,8 @@ def build_image(loader: bytes, kernel: bytes) -> bytearray:
         directory_entry(b"BOOTX64 EFI", loader_cluster, len(loader)),
     )))
     root = directory_entry(b"EFI        ", efi, directory=True)
-    root += directory_entry(b"KERNAL  ELF", kernel_cluster, len(kernel))
+    if kernel is not None:
+        root += directory_entry(b"KERNAL  ELF", kernel_cluster, len(kernel))
     image[ROOT_START:ROOT_START + len(root)] = root
     for start in (SECTOR, SECTOR + len(fat)):
         image[start:start + len(fat)] = fat
@@ -75,8 +77,10 @@ def main() -> None:
     parser.add_argument("loader", type=Path)
     parser.add_argument("kernel", type=Path)
     parser.add_argument("output", type=Path)
+    parser.add_argument("--embedded", action="store_true", help="Package a loader with an embedded kernel")
     args = parser.parse_args()
-    args.output.write_bytes(build_image(args.loader.read_bytes(), args.kernel.read_bytes()))
+    kernel = None if args.embedded else args.kernel.read_bytes()
+    args.output.write_bytes(build_image(args.loader.read_bytes(), kernel))
 
 
 if __name__ == "__main__":
