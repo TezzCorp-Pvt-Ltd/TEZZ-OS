@@ -1,0 +1,234 @@
+// x86-64 UEFI kernel loader. Firmware calls use the small adapter in uefi_platform.c.
+
+extern fn efi_message(message:str) -> int
+extern fn efi_pages(pages:int) -> int
+extern fn efi_release(address:int) -> int
+extern fn efi_read_kernel(address:int, capacity:int) -> int
+extern fn efi_copy(destination:int, source:int, bytes:int) -> int
+extern fn efi_framebuffer(out:*int) -> int
+extern fn efi_memory_map(address:int, capacity:int, out:*int) -> int
+extern fn efi_leave(key:int) -> int
+extern fn efi_trampoline() -> int
+extern fn efi_enter(trampoline:int, root:int, entry:int, info:int) -> int
+
+let HHDM:int = 0xffff800000000000
+let KERNEL_BASE:int = 0xffffffff80000000
+let KERNEL_LIMIT:int = 64 * 1024 * 1024
+let PAGE:int = 4096
+let LARGE_PAGE:int = 2097152
+let DIRECT_LIMIT:int = 0x0100000000
+let PHYSICAL_LIMIT:int = 0x800000000000
+let ADDRESS_MASK:int = 0x000ffffffffff000
+let FILE_BYTES:int = 2 * 1024 * 1024
+let MAP_BYTES:int = 128 * 1024
+let MAX_DESCRIPTORS:int = 4096
+
+// The entry stub copies this contract into the kernel's BootInfo.
+struct BootInfo:
+    memmap_count:int
+    memmap_base:int
+    hhdm_offset:int
+    kernel_phys_base:int
+    kernel_virt_base:int
+    rsdp_addr:int
+    fb_addr:int
+    fb_width:int
+    fb_height:int
+    fb_pitch:int
+    fb_bpp:int
+    fb_format:int
+    cmdline:str
+    loader:int
+
+fn read_le(address:int, width:int) -> int:
+    unsafe:
+        bytes:*u8 = address as *u8
+        value:u64 = 0
+        index:int = 0
+        while index < width:
+            value = value | ((bytes[index] as u64) << (index * 8))
+            index += 1
+        ret value as int
+
+fn rounded(bytes:int) -> int:
+    ret (bytes + PAGE - 1) & (0 - PAGE)
+
+fn table(parent:int, index:int) -> int:
+    unsafe:
+        entries:*int = parent as *int
+        value:int = entries[index]
+        if (value & 1) != 0:
+            if (value & 128) != 0: ret 0
+            ret value & ADDRESS_MASK
+        child:int = efi_pages(1)
+        if child == 0: ret 0
+        entries[index] = child | 3
+        ret child
+
+fn map_page(root:int, virt:int, phys:int, shift:int, flags:int) -> int:
+    level:int = 39
+    parent:int = root
+    while level > shift:
+        parent = table(parent, (virt >> level) & 511)
+        if parent == 0: ret -1
+        level -= 9
+    unsafe:
+        entries:*int = parent as *int
+        index:int = (virt >> shift) & 511
+        value:int = phys | flags | 1
+        if entries[index] != 0 && entries[index] != value: ret -1
+        entries[index] = value
+    ret 0
+
+fn map_platform(root:int, trampoline:int, framebuffer:int, fb_size:int) -> int:
+    if trampoline <= 0 || trampoline >= PHYSICAL_LIMIT: ret -1
+    if framebuffer <= 0 || framebuffer > PHYSICAL_LIMIT - fb_size: ret -1
+    low:int = table(root, 0)
+    if low == 0: ret -1
+    unsafe:
+        entries:*int = root as *int
+        entries[256] = low | 3
+    fb_first:int = framebuffer & (0 - LARGE_PAGE)
+    fb_end:int = framebuffer + fb_size
+    addr:int = 0
+    while addr < DIRECT_LIMIT:
+        flags:int = 130
+        if addr >= fb_first && addr < fb_end: flags |= 24
+        if map_page(root, addr, addr, 21, flags) != 0: ret -1
+        addr += LARGE_PAGE
+    addr = fb_first
+    if addr < DIRECT_LIMIT: addr = DIRECT_LIMIT
+    while addr < fb_end:
+        if map_page(root, HHDM + addr, addr, 21, 154) != 0: ret -1
+        addr += LARGE_PAGE
+    if trampoline >= DIRECT_LIMIT:
+        addr = trampoline & (0 - LARGE_PAGE)
+        if map_page(root, addr, addr, 21, 130) != 0: ret -1
+    ret 0
+
+fn validate_kernel(file:int, bytes:int) -> int:
+    if bytes < 64 || read_le(file, 4) != 0x464c457f || read_le(file + 4, 2) != 0x0102: ret 0
+    if read_le(file + 6, 1) != 1 || read_le(file + 16, 4) != 0x003e0002: ret 0
+    if read_le(file + 20, 4) != 1 || read_le(file + 52, 4) != 0x00380040: ret 0
+    entry:int = read_le(file + 24, 8)
+    headers:int = read_le(file + 32, 8)
+    count:int = read_le(file + 56, 2)
+    if count < 1 || count > 32 || headers < 64 || headers > bytes - count * 56: ret 0
+    end:int = 0
+    entry_found:bool = false
+    index:int = 0
+    while index < count:
+        segment:int = file + headers + index * 56
+        index += 1
+        if read_le(segment, 4) != 1: continue
+        flags:int = read_le(segment + 4, 4)
+        offset:int = read_le(segment + 8, 8)
+        virt:int = read_le(segment + 16, 8)
+        file_size:int = read_le(segment + 32, 8)
+        mem_size:int = read_le(segment + 40, 8)
+        if virt < KERNEL_BASE || virt >= KERNEL_BASE + KERNEL_LIMIT || (virt & (PAGE - 1)) != 0: ret 0
+        base:int = virt - KERNEL_BASE
+        if read_le(segment + 24, 8) != base || base < end: ret 0
+        if offset < 0 || file_size < 0 || mem_size < file_size || offset > bytes - file_size: ret 0
+        if (offset & (PAGE - 1)) != 0 || mem_size > KERNEL_LIMIT - base: ret 0
+        if (flags & 1) != 0 && entry >= virt && entry < virt + file_size: entry_found = true
+        end = base + rounded(mem_size)
+    if !entry_found: ret 0
+    ret end
+
+fn load_kernel(file:int, root:int, kernel_base:int) -> int:
+    headers:int = read_le(file + 32, 8)
+    count:int = read_le(file + 56, 2)
+    index:int = 0
+    while index < count:
+        segment:int = file + headers + index * 56
+        index += 1
+        if read_le(segment, 4) != 1: continue
+        virt:int = read_le(segment + 16, 8)
+        phys:int = kernel_base + (virt - KERNEL_BASE)
+        file_size:int = read_le(segment + 32, 8)
+        if file_size > 0: efi_copy(phys, file + read_le(segment + 8, 8), file_size)
+        size:int = rounded(read_le(segment + 40, 8))
+        flags:int = read_le(segment + 4, 4) & 2
+        offset:int = 0
+        while offset < size:
+            if map_page(root, virt + offset, phys + offset, 12, flags) != 0: ret -1
+            offset += PAGE
+    ret 0
+
+fn prepare_memory_map(raw:int, pointers:int, records:int, count:int, stride:int) -> int:
+    if count < 1 || count > MAX_DESCRIPTORS: ret -1
+    index:int = 0
+    unsafe:
+        entries:*int = pointers as *int
+        fields:*int = records as *int
+        while index < count:
+            descriptor:int = raw + index * stride
+            base:int = read_le(descriptor + 8, 8)
+            pages:int = read_le(descriptor + 24, 8)
+            if base < 0 || pages < 0 || base > 0x10000000000000: ret -1
+            if pages > (0x10000000000000 - base) / PAGE: ret -1
+            kind:int = 1
+            if read_le(descriptor, 4) == 7 && base < DIRECT_LIMIT:
+                kind = 0
+                if pages > (DIRECT_LIMIT - base) / PAGE: pages = (DIRECT_LIMIT - base) / PAGE
+            entries[index] = records + index * 24
+            fields[index * 3] = base
+            fields[index * 3 + 1] = pages * PAGE
+            fields[index * 3 + 2] = kind
+            index += 1
+    ret 0
+
+fn main() -> int:
+    file:int = efi_pages(FILE_BYTES / PAGE)
+    if file == 0: ret efi_message("TEZZOS: kernel buffer allocation failed")
+    bytes:int = efi_read_kernel(file, FILE_BYTES)
+    if bytes < 0: ret efi_message("TEZZOS: could not read KERNAL.ELF")
+    extent:int = validate_kernel(file, bytes)
+    if extent == 0: ret efi_message("TEZZOS: invalid x64 kernel ELF")
+    entry:int = read_le(file + 24, 8)
+    kernel_base:int = efi_pages(extent / PAGE)
+    root:int = efi_pages(1)
+    raw:int = efi_pages(MAP_BYTES / PAGE)
+    pointers:int = efi_pages(MAX_DESCRIPTORS * 8 / PAGE)
+    records:int = efi_pages(MAX_DESCRIPTORS * 24 / PAGE)
+    info_address:int = efi_pages(1)
+    if kernel_base == 0 || root == 0 || raw == 0 || pointers == 0 || records == 0 || info_address == 0:
+        ret efi_message("TEZZOS: kernel handoff allocation failed")
+    framebuffer:[int;5]
+    unsafe:
+        if efi_framebuffer(&framebuffer[0]) != 0:
+            ret efi_message("TEZZOS: no compatible UEFI framebuffer")
+    trampoline:int = efi_trampoline()
+    if map_platform(root, trampoline, framebuffer[0], framebuffer[2] * framebuffer[3]) != 0:
+        ret efi_message("TEZZOS: platform page mapping failed")
+    if load_kernel(file, root, kernel_base) != 0:
+        ret efi_message("TEZZOS: kernel page mapping failed")
+    if efi_release(file) != 0:
+        ret efi_message("TEZZOS: could not release kernel file buffer")
+    unsafe:
+        info:*BootInfo = info_address as *BootInfo
+        info[0].memmap_base = pointers
+        info[0].hhdm_offset = HHDM
+        info[0].kernel_phys_base = kernel_base
+        info[0].kernel_virt_base = KERNEL_BASE
+        info[0].fb_addr = HHDM + framebuffer[0]
+        info[0].fb_width = framebuffer[1]
+        info[0].fb_height = framebuffer[2]
+        info[0].fb_pitch = framebuffer[3]
+        info[0].fb_bpp = 32
+        info[0].fb_format = framebuffer[4]
+        info[0].loader = 1
+        meta:[int;3]
+        attempt:int = 0
+        while attempt < 4:
+            if efi_memory_map(raw, MAP_BYTES, &meta[0]) != 0:
+                ret efi_message("TEZZOS: could not read UEFI memory map")
+            if prepare_memory_map(raw, pointers, records, meta[1], meta[2]) != 0:
+                ret efi_message("TEZZOS: incompatible UEFI memory map")
+            info[0].memmap_count = meta[1]
+            status:int = efi_leave(meta[0])
+            if status == 0: ret efi_enter(trampoline, root, entry, info_address)
+            if status != -2: ret -1
+            attempt += 1
+    ret -1

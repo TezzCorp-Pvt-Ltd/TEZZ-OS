@@ -127,7 +127,7 @@ fn mount_system(tree:*TzWidgetTree) -> int:
     unsafe:
         width:int = tree[0].width - 32
         if tzgui.tree.tree_set_clear_color(tree,0x1B2D3F) < 0: ret -1
-        system_labels[0] = label(tree,"Nova System",16,12,width,26,20,0xF2F7FC)
+        system_labels[0] = label(tree,"TEZZOS System",16,12,width,26,20,0xF2F7FC)
         system_labels[1] = label(tree,"Framebuffer desktop",16,45,width,20,14,0xBACBDC)
         system_labels[2] = label(tree,"Drag the title bar to move.",16,70,width,20,12,0xBACBDC)
         system_labels[3] = label(tree,"Resize from the lower-right corner.",16,92,width,20,12,0xBACBDC)

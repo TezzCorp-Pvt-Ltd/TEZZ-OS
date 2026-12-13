@@ -73,16 +73,34 @@ try {
     Write-Host "TEZZ KERNAL x64 $elf"
 
     if ($Iso -or $Run) {
+        $efiTarget = "--target=x86_64-pc-windows-msvc"
+        $efiSource = Join-Path $out "uefi.c"
+        $efi = Join-Path $out "BOOTX64.EFI"
+        Invoke-BuildTool $TezzC @("buildir", "boot/uefi.tn", $efiSource, "--target", "hosted-c", "--freestanding")
+        $efiFlags = @($efiTarget, "-std=c11", "-O2", "-flto", "-ffreestanding",
+            "-mno-stack-arg-probe", "-fno-stack-protector", "-fno-unwind-tables", "-I", $runtime)
+        $efiCore = Join-Path $out "uefi-core.obj"
+        $efiPlatform = Join-Path $out "uefi-platform.obj"
+        $efiEntry = Join-Path $out "uefi-entry.obj"
+        Invoke-BuildTool clang ($efiFlags + @("-Dmain=tezz_uefi_main", "-c", $efiSource, "-o", $efiCore))
+        Invoke-BuildTool clang ($efiFlags + @("-fno-builtin", "-c", "boot/uefi_platform.c", "-o", $efiPlatform))
+        Invoke-BuildTool clang @($efiTarget, "-c", "boot/uefi_entry.s", "-o", $efiEntry)
+        Invoke-BuildTool lld-link @("/nodefaultlib", "/subsystem:efi_application", "/entry:tezz_efi_entry",
+            "/machine:x64", "/opt:ref", "/out:$efi", $efiCore, $efiPlatform, $efiEntry)
         $stage = Join-Path $out "iso-x64"
         New-Item -ItemType Directory -Force -Path "$stage/boot/limine","$stage/EFI/BOOT" | Out-Null
         $legacyElf = Join-Path $stage "boot/tezzos.elf"
         if (Test-Path -LiteralPath $legacyElf -PathType Leaf) { Remove-Item -LiteralPath $legacyElf -Force }
         Copy-Item -LiteralPath $elf -Destination "$stage/boot/tezz-kernal.elf"
         Copy-Item -LiteralPath "boot/limine.cfg" -Destination "$stage/boot/limine/limine.conf"
-        Copy-Item -LiteralPath "tools/limine/BOOTX64.EFI" -Destination "$stage/EFI/BOOT/"
-        foreach ($file in @("limine-bios.sys", "limine-bios-cd.bin", "limine-uefi-cd.bin")) {
+        Copy-Item -LiteralPath $efi -Destination "$stage/EFI/BOOT/"
+        Copy-Item -LiteralPath $elf -Destination "$stage/KERNAL.ELF"
+        Invoke-BuildTool python @("tools/efi_image.py", $efi, $elf, "$stage/boot/uefi.img")
+        foreach ($file in @("limine-bios.sys", "limine-bios-cd.bin")) {
             Copy-Item -LiteralPath "tools/limine/$file" -Destination "$stage/boot/limine/"
         }
+        $oldEfi = Join-Path $stage "boot/limine/limine-uefi-cd.bin"
+        if (Test-Path -LiteralPath $oldEfi -PathType Leaf) { Remove-Item -LiteralPath $oldEfi -Force }
         $image = Join-Path $out "tezzos.iso"
         $resolved = Get-Command xorriso -ErrorAction SilentlyContinue
         $xorriso = if ($resolved) { $resolved.Source } else { "C:/msys64/usr/bin/xorriso.exe" }
@@ -96,7 +114,7 @@ try {
             if ($LASTEXITCODE -ne 0) { throw "Unable to convert ISO output path" }
         }
         $isoArgs = @("-as", "mkisofs", "-b", "boot/limine/limine-bios-cd.bin", "-no-emul-boot",
-            "-boot-load-size", "4", "-boot-info-table", "--efi-boot", "boot/limine/limine-uefi-cd.bin",
+            "-boot-load-size", "4", "-boot-info-table", "--efi-boot", "boot/uefi.img",
             "-efi-boot-part", "--efi-boot-image", "--protective-msdos-label", $stageArg, "-o", $imageArg)
         Invoke-BuildTool $xorriso $isoArgs
         Invoke-BuildTool ".\tools\limine\limine.exe" @("bios-install", $image)

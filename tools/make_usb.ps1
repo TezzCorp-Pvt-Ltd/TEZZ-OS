@@ -59,7 +59,8 @@ try {
     $volume = Get-Volume -DriveLetter $letter
     $destination = $letter + ":\"
     $stage = Join-Path $build "iso-x64"
-    $files = @("EFI/BOOT/BOOTX64.EFI", "boot/limine/limine.conf", "boot/limine/limine-bios.sys", "boot/tezz-kernal.elf")
+    $files = @("EFI/BOOT/BOOTX64.EFI", "KERNAL.ELF")
+    if ($LegacyBios) { $files += @("boot/limine/limine.conf", "boot/limine/limine-bios.sys", "boot/tezz-kernal.elf") }
     foreach ($name in $files) {
         if (!(Test-Path -LiteralPath (Join-Path $stage $name) -PathType Leaf)) {
             throw "Missing ISO source $name. Rebuild with build.ps1 -Iso."

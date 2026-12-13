@@ -1,6 +1,6 @@
 # TEZZ-OS — Virtual File System (VFS) & Bare-Metal Boot Sequence Milestone
 
-> This milestone records the original QEMU prototype. For current x64 build, USB packaging, and verification commands, see the [Nova README](../README.md).
+> This milestone records the original QEMU prototype. For current x64 build, USB packaging, and verification commands, see the [TEZZOS README](../README.md).
 
 **Date**: October 14, 2026  
 **Kernel Architecture**: x86_64 Higher-Half Long Mode  

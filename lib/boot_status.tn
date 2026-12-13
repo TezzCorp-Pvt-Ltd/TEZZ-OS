@@ -1,0 +1,5 @@
+extern fn tezz_boot_native() -> int
+
+fn name() -> str:
+  if tezz_boot_native() == 1: ret "TEZZOS UEFI loader"
+  ret "Limine BIOS loader"

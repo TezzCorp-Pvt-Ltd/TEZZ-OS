@@ -87,6 +87,27 @@ _tezzos_entry:
     xor %eax, %eax
     rep stosb
 
+    movabsq $0x545a554546493031, %rax
+    cmpq %rax, %r10
+    jne .Llimine
+    movq %r8, %rsi
+    leaq g_bootinfo(%rip), %rdi
+    movl $14, %ecx
+    rep movsq
+
+    /* Own the segment descriptors before installing the kernel IDT. */
+    lgdt .Lgdtr(%rip)
+    pushq $8
+    leaq .Lnative_cs(%rip), %rax
+    pushq %rax
+    lretq
+.Lnative_cs:
+    movl $16, %eax
+    movw %ax, %ds
+    movw %ax, %es
+    movw %ax, %ss
+    jmp 4f
+.Llimine:
     /* Populate g_bootinfo */
     /* HHDM */
     movq limine_hhdm_request+40(%rip), %rax
@@ -158,10 +179,24 @@ _tezzos_entry:
 .align 4
 .Lmxcsr:
     .long 0x1f80
+.align 8
+.Lgdt:
+    .quad 0
+    .quad 0x00af9b000000ffff
+    .quad 0x00cf93000000ffff
+.Lgdt_end:
+.Lgdtr:
+    .word .Lgdt_end - .Lgdt - 1
+    .quad .Lgdt
 
 /* ─── Port I/O Hardware Primitives (MS x64 ABI: RCX=port, RDX=val) ── */
 
 .section .text, "ax", @progbits
+
+.global tezz_boot_native
+tezz_boot_native:
+    movq g_bootinfo+104(%rip), %rax
+    ret
 
 .global sys__sys_inb
 .global sys_inb

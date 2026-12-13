@@ -1,9 +1,9 @@
 # TEZZ-OS Architecture & Milestone Report: Kernel Protection, Package Manager & Bare-Metal Hardware Support
 
-> This report describes early prototypes. Nova currently reports wireless, Bluetooth, and external package operations as unavailable. See the [supported release scope](../README.md#hardware-and-kernel-scope).
+> This report describes early prototypes. TEZZOS currently reports wireless, Bluetooth, and external package operations as unavailable. See the [supported release scope](../README.md#hardware-and-kernel-scope).
 
 **Corporate Information:** TEZZCORP PRIVATE LIMITED ([https://tezzcorp.com/](https://tezzcorp.com/)) • `info@tezzcorp.com`  
-**OS Version:** TEZZ-OS 0.1.0 "Nova" (x86_64 TEZZ KERNAL)
+**OS Version:** TEZZOS 0.1.0 (x86_64 TEZZ KERNAL)
 **Date:** October 2026
 
 ---

@@ -1,8 +1,8 @@
 // ═══════════════════════════════════════════════════════════════
-// TEZZ-OS — Interactive CLI Shell (shell/shell.tn)
+// TEZZOS — Interactive CLI Shell (shell/shell.tn)
 // ═══════════════════════════════════════════════════════════════
 //
-//  Full-featured CLI shell for TEZZ-OS:
+//  Full-featured CLI shell for TEZZOS:
 //   - Input line editor: left/right arrows, Home/End, Insert
 //   - Command history (50 entries, up/down arrows)
 //   - Tab completion for built-in commands
@@ -38,6 +38,7 @@ import "hw"
 import "cpu"
 import "pci"
 import "ata"
+import "boot_status"
 import "display"
 import "fb"
 
@@ -358,7 +359,7 @@ fn _tab_complete() -> int:
 
 fn _cmd_help() -> int:
   vga.set_color(COLOR_LIGHT_CYAN, COLOR_BLACK)
-  vga.print("\nTEZZ-OS Built-in Commands\n")
+  vga.print("\nTEZZOS Built-in Commands\n")
   vga.print("─────────────────────────────────────────────────\n")
   vga.set_color(COLOR_WHITE, COLOR_BLACK)
   vga.print("  help        ")
@@ -582,18 +583,19 @@ fn _cmd_help() -> int:
 fn _cmd_version() -> int:
   vga.print("\n")
   vga.set_color(COLOR_LIGHT_CYAN, COLOR_BLACK)
-  vga.print("  TEZZ-OS")
+  vga.print("  TEZZOS")
   vga.set_color(COLOR_WHITE, COLOR_BLACK)
   vga.print(" version ")
   vga.set_color(COLOR_LIGHT_GREEN, COLOR_BLACK)
   vga.print("0.1.0")
-  vga.set_color(COLOR_YELLOW, COLOR_BLACK)
-  vga.print(" \"Nova\"\n")
+  vga.print("\n")
   vga.set_color(g_fg, g_bg)
   vga.print("  Architecture : x86_64\n")
   vga.print("  Built with   : TezzNative v1.0.0\n")
   vga.print("  Kernel       : TEZZ KERNAL v0.1.0\n")
-  vga.print("  Boot         : Limine Bootloader\n")
+  vga.print("  Boot         : ")
+  vga.print(boot_status.name())
+  vga.print("\n")
   vga.print("\n")
   ret 0
 
@@ -744,7 +746,7 @@ fn _cmd_neofetch() -> int:
   vga.set_color(COLOR_WHITE, COLOR_BLACK)
   vga.print("   OS: ")
   vga.set_color(COLOR_LIGHT_GREEN, COLOR_BLACK)
-  vga.print("TEZZ-OS 0.1.0 \"Nova\"\n")
+  vga.print("TEZZOS 0.1.0\n")
 
   vga.set_color(COLOR_LIGHT_CYAN, COLOR_BLACK)
   vga.print("  ╚══██╔══╝██╔════╝╚══███╔╝╚══███╔╝")
@@ -884,7 +886,7 @@ fn _cmd_fonts() -> int:
   vga.print("\n")
   vga.set_color(COLOR_LIGHT_CYAN, COLOR_BLACK)
   vga.print("╔══════════════════════════════════════════════════════════════════╗\n")
-  vga.print("║             TEZZ-OS Typography & Font Display Engine             ║\n")
+  vga.print("║             TEZZOS Typography & Font Display Engine             ║\n")
   vga.print("╚══════════════════════════════════════════════════════════════════╝\n")
   vga.set_color(g_fg, g_bg)
 
@@ -1562,7 +1564,7 @@ fn _cmd_calc(line:str) -> int:
 fn _cmd_cowsay(line:str) -> int:
   p:*char = line as *char
   i:int = 6 // skip "cowsay"
-  msg:str = "Hello from TEZZ-OS!"
+  msg:str = "Hello from TEZZOS!"
   unsafe:
     while p[i] == 32 as char: i = i + 1
     if p[i] != 0 as char:
@@ -1582,13 +1584,13 @@ fn _cmd_cowsay(line:str) -> int:
 
 fn _cmd_matrix() -> int:
   vga.set_color(COLOR_LIGHT_GREEN, COLOR_BLACK)
-  vga.print("01011010  TEZZ-OS NOVA MATRIX STREAM  01100101\n")
+  vga.print("01011010  TEZZOS MATRIX STREAM  01100101\n")
   vga.print("10100101  Wake up, user... The TEZZ kernel has you.  11010010\n")
   vga.print("00110011  Follow the cyan rabbit. https://tezzcorp.com  01010101\n")
   vga.set_color(g_fg, g_bg)
   ret 0
 
-// ─── TEZZ-OS Package Manager (tezz) ──────────────────────────────
+// ─── TEZZOS Package Manager (tezz) ──────────────────────────────
 
 fn _cmd_tezz(subcmd:str, pkg:str) -> int:
   if _str_len(subcmd) == 0 || _str_eq(subcmd, "help") != 0 || _str_eq(subcmd, "list") != 0:
@@ -1725,7 +1727,7 @@ fn _dispatch(line:str) -> int:
 
   if _str_eq(cmd, "desktop") != 0:
     if vga.is_fb() == 0:
-      vga.print("Desktop requires a supported Limine framebuffer.\n")
+      vga.print("Desktop requires a supported boot framebuffer.\n")
       ret 1
     vga.cursor_hide()
     mouse.set_console_cursor(0)

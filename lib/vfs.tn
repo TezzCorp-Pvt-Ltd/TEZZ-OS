@@ -1,10 +1,11 @@
 // ═══════════════════════════════════════════════════════════════
-// TEZZ-OS — Virtual File System (VFS) & In-Memory Hierarchical FS (lib/vfs.tn)
+// TEZZOS — Virtual File System (VFS) & In-Memory Hierarchical FS (lib/vfs.tn)
 // ═══════════════════════════════════════════════════════════════
 
 import "heap"
 import "rtc"
 import "serial"
+import "boot_status"
 
 extern fn sys_memcpy(dst:int, src:int, count:int) -> int
 extern fn sys_memset(dst:int, val:int, count:int) -> int
@@ -625,9 +626,11 @@ fn init() -> int:
   vfs_mkdir("/doc")
 
   // 2. Populate /etc configuration files
-  vfs_write_file("/etc/os-release", "NAME=\"TEZZ-OS\"\nVERSION=\"0.1.0\"\nID=\"tezzos\"\nCODENAME=\"Nova\"\nPRETTY_NAME=\"TEZZ-OS 0.1.0 Nova (x86_64)\"\nBUILD_ENGINE=\"TezzNative v1.0.0\"\nBOOTLOADER=\"Limine 12.9.3\"\nARCH=\"x86_64\"\n")
+  vfs_write_file("/etc/os-release", "NAME=\"TEZZOS\"\nVERSION=\"0.1.0\"\nID=\"tezzos\"\nPRETTY_NAME=\"TEZZOS 0.1.0 (x86_64)\"\nBUILD_ENGINE=\"TezzNative v1.0.0\"\nARCH=\"x86_64\"\nBOOTLOADER=\"")
+  vfs_append_file("/etc/os-release", boot_status.name())
+  vfs_append_file("/etc/os-release", "\"\n")
 
-  vfs_write_file("/etc/motd", "=================================================================\n  TEZZ-OS Nova (x86_64 Higher-Half Long Mode Kernel)\n=================================================================\nWelcome! Pure TezzNative operating system booted successfully.\nType 'help' for command manual, 'ls' to browse filesystem.\n")
+  vfs_write_file("/etc/motd", "=================================================================\n  TEZZOS (x86_64 Higher-Half Long Mode Kernel)\n=================================================================\nWelcome! Pure TezzNative operating system booted successfully.\nType 'help' for command manual, 'ls' to browse filesystem.\n")
 
   vfs_write_file("/etc/hostname", "tezzbox\n")
   vfs_write_file("/etc/version", "0.1.0\n")
@@ -637,8 +640,10 @@ fn init() -> int:
   // 3. Mirror read-only boot metadata in the RAM filesystem.
   vfs_touch("/boot/tezz-kernal.elf")
   vfs_write_file("/boot/tezz-kernal.elf", "TEZZ KERNAL image on boot media\n")
-  vfs_write_file("/boot/limine.conf", "timeout: 3\n\n/TEZZ-OS Nova (TEZZ KERNAL)\n    protocol: limine\n    path: boot():/boot/tezz-kernal.elf\n    cmdline: console=vga0 debug=serial\n")
-  vfs_write_file("/boot/kernel.info", "Kernel       : TEZZ KERNAL v0.1.0\nImage        : /boot/tezz-kernal.elf\nArchitecture : x86_64 Higher-Half Long Mode\nVirtual Base : 0xFFFFFFFF80000000\nBoot Protocol: Limine 12.9.3 Protocol Revision 3\nCompiler     : TezzNative v1.0.0 (tezzc --freestanding)\nDisplay      : Run gpuinfo for the active framebuffer mode\nHeap Memory  : 4096 KB dynamic kernel heap\nCorporate    : TEZZCORP PRIVATE LIMITED (https://tezzcorp.com)\n")
+  vfs_write_file("/boot/limine.conf", "timeout: 3\n\n/TEZZOS (TEZZ KERNAL)\n    protocol: limine\n    path: boot():/boot/tezz-kernal.elf\n    cmdline: console=vga0 debug=serial\n")
+  vfs_write_file("/boot/kernel.info", "Kernel       : TEZZ KERNAL v0.1.0\nImage        : /boot/tezz-kernal.elf\nArchitecture : x86_64 Higher-Half Long Mode\nVirtual Base : 0xFFFFFFFF80000000\nCompiler     : TezzNative v1.0.0 (tezzc --freestanding)\nDisplay      : Run gpuinfo for the active framebuffer mode\nHeap Memory  : 4096 KB dynamic kernel heap\nCorporate    : TEZZCORP PRIVATE LIMITED (https://tezzcorp.com)\nBootloader   : ")
+  vfs_append_file("/boot/kernel.info", boot_status.name())
+  vfs_append_file("/boot/kernel.info", "\n")
 
   // Protect kernel files from rm/write/modification
   vfs_set_readonly("/boot", 1)
@@ -648,9 +653,9 @@ fn init() -> int:
   vfs_set_readonly("/etc/os-release", 1)
 
   // 4. Populate /doc documentation files
-  vfs_write_file("/doc/readme.txt", "TEZZ-OS NOVA OVERVIEW\n\nTEZZ-OS is a modern, high-performance operating system written from scratch\nin Pure TezzNative language by TEZZCORP PRIVATE LIMITED (https://tezzcorp.com).\nIt boots via Limine directly into 64-bit Long Mode with higher-half virtual mapping.\n\nCorporate Contact: info@tezzcorp.com\n")
+  vfs_write_file("/doc/readme.txt", "TEZZOS OVERVIEW\n\nTEZZOS is an operating system written in TezzNative by\nTEZZCORP PRIVATE LIMITED (https://tezzcorp.com).\nTEZZ KERNAL runs in x86-64 long mode with higher-half virtual mapping.\n\nCorporate Contact: info@tezzcorp.com\n")
 
-  vfs_write_file("/doc/commands.txt", "TEZZ-OS COMMAND MANUAL\n\nUser Space & Filesystem:\n  ls [path]         List directory contents with permissions and sizes\n  cd <path>         Change current working directory\n  pwd               Print current working directory path\n  cat <file>        Display content of a text file\n  edit <file>       Create or view text files\n  cp <src> <dst>    Copy file to destination\n  mv <src> <dst>    Move or rename file\n  find <name>       Search for files in directory tree\n  touch <file>      Create an empty file\n  mkdir <dir>       Create a new directory\n  write <f> <t>     Write text into a file\n  append <f><t>     Append text into a file\n  rm <file>         Remove file or empty directory (kernel files protected)\n  stat <path>       Display inode metadata\n  df                Display storage usage\n\nDesktop & Utilities:\n  desktop           Open the session note editor\n  tezz list         List built-in tools\n\nPermissions & System:\n  super [pwd]       Activate superuser (root) privileges\n  whoami            Display active user identity\n  id                Display UID and GID\n  mouse [reset]     Display or re-probe PS/2 mouse hardware\n  calc <expr>       Evaluate math expression\n  help              Display help overview\n  neofetch          Display TEZZ banner and hardware specs\n  uptime            Display elapsed system uptime\n  date              Display hardware RTC clock\n  clear             Clear terminal screen\n  reboot            Reboot computer\n  shutdown          Power off computer\n")
+  vfs_write_file("/doc/commands.txt", "TEZZOS COMMAND MANUAL\n\nUser Space & Filesystem:\n  ls [path]         List directory contents with permissions and sizes\n  cd <path>         Change current working directory\n  pwd               Print current working directory path\n  cat <file>        Display content of a text file\n  edit <file>       Create or view text files\n  cp <src> <dst>    Copy file to destination\n  mv <src> <dst>    Move or rename file\n  find <name>       Search for files in directory tree\n  touch <file>      Create an empty file\n  mkdir <dir>       Create a new directory\n  write <f> <t>     Write text into a file\n  append <f><t>     Append text into a file\n  rm <file>         Remove file or empty directory (kernel files protected)\n  stat <path>       Display inode metadata\n  df                Display storage usage\n\nDesktop & Utilities:\n  desktop           Open the session note editor\n  tezz list         List built-in tools\n\nPermissions & System:\n  super [pwd]       Activate superuser (root) privileges\n  whoami            Display active user identity\n  id                Display UID and GID\n  mouse [reset]     Display or re-probe PS/2 mouse hardware\n  calc <expr>       Evaluate math expression\n  help              Display help overview\n  neofetch          Display TEZZ banner and hardware specs\n  uptime            Display elapsed system uptime\n  date              Display hardware RTC clock\n  clear             Clear terminal screen\n  reboot            Reboot computer\n  shutdown          Power off computer\n")
 
   // 5. Build User Space (/home/user and /home/root)
   vfs_mkdir("/home/user")
@@ -658,7 +663,7 @@ fn init() -> int:
 
   vfs_mkdir("/home/user/documents")
   vfs_set_owner("/home/user/documents", 1000)
-  vfs_write_file("/home/user/documents/welcome.txt", "Welcome to TEZZ-OS User Space!\n\nThis is your private user storage directory. You can create,\nedit, and store personal files here safely.\n\nCommands you can use:\n  edit <file>       Create or edit text files\n  cat <file>        Display file contents\n  cp <src> <dst>    Copy file\n  mv <src> <dst>    Rename / move file\n  desktop           Open the session note editor\n  tezz list         List built-in tools\n  super             Activate superuser (root) privileges\n\nCorporate Information:\nTEZZCORP PRIVATE LIMITED (https://tezzcorp.com/) info@tezzcorp.com\n")
+  vfs_write_file("/home/user/documents/welcome.txt", "Welcome to TEZZOS User Space!\n\nThis is your private user storage directory. You can create,\nedit, and store personal files here safely.\n\nCommands you can use:\n  edit <file>       Create or edit text files\n  cat <file>        Display file contents\n  cp <src> <dst>    Copy file\n  mv <src> <dst>    Rename / move file\n  desktop           Open the session note editor\n  tezz list         List built-in tools\n  super             Activate superuser (root) privileges\n\nCorporate Information:\nTEZZCORP PRIVATE LIMITED (https://tezzcorp.com/) info@tezzcorp.com\n")
   vfs_set_owner("/home/user/documents/welcome.txt", 1000)
 
   vfs_mkdir("/home/user/downloads")
@@ -666,12 +671,12 @@ fn init() -> int:
 
   vfs_mkdir("/home/user/code")
   vfs_set_owner("/home/user/code", 1000)
-  vfs_write_file("/home/user/code/hello.tn", "// TEZZ-OS User Application in Pure TezzNative\nfn main() -> int:\n  vga.print(\"Hello from TEZZ-OS User Space!\\n\")\n  vga.print(\"Powered by TEZZCORP (https://tezzcorp.com)\\n\")\n  ret 0\n")
+  vfs_write_file("/home/user/code/hello.tn", "// TEZZOS User Application in Pure TezzNative\nfn main() -> int:\n  vga.print(\"Hello from TEZZOS User Space!\\n\")\n  vga.print(\"Powered by TEZZCORP (https://tezzcorp.com)\\n\")\n  ret 0\n")
   vfs_set_owner("/home/user/code/hello.tn", 1000)
 
   vfs_mkdir("/home/root")
   vfs_set_owner("/home/root", 0)
-  vfs_write_file("/home/root/readme.txt", "TEZZ-OS Superuser Workspace\nAccessible only by root (UID 0).\n")
+  vfs_write_file("/home/root/readme.txt", "TEZZOS Superuser Workspace\nAccessible only by root (UID 0).\n")
   vfs_set_owner("/home/root/readme.txt", 0)
 
   // 6. Populate /dev device nodes

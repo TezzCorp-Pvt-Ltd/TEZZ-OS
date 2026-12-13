@@ -53,15 +53,26 @@ done
 echo "TEZZ KERNAL x64 $out/tezz-kernal.elf"
 
 if ((iso)); then
+    efi_target=--target=x86_64-pc-windows-msvc
+    "$compiler" buildir boot/uefi.tn "$out/uefi.c" --target hosted-c --freestanding
+    efi_flags=("$efi_target" -std=c11 -O2 -flto -ffreestanding
+        -mno-stack-arg-probe -fno-stack-protector -fno-unwind-tables -I "$runtime")
+    "$clang" "${efi_flags[@]}" -Dmain=tezz_uefi_main -c "$out/uefi.c" -o "$out/uefi-core.obj"
+    "$clang" "${efi_flags[@]}" -fno-builtin -c boot/uefi_platform.c -o "$out/uefi-platform.obj"
+    "$clang" "$efi_target" -c boot/uefi_entry.s -o "$out/uefi-entry.obj"
+    "$lld" -flavor link /nodefaultlib /subsystem:efi_application /entry:tezz_efi_entry /machine:x64 \
+        /opt:ref "/out:$out/BOOTX64.EFI" "$out/uefi-core.obj" "$out/uefi-platform.obj" "$out/uefi-entry.obj"
     stage=$out/iso-x64
     mkdir -p -- "$stage/boot/limine" "$stage/EFI/BOOT"
-    rm -f -- "$stage/boot/tezzos.elf"
+    rm -f -- "$stage/boot/tezzos.elf" "$stage/boot/limine/limine-uefi-cd.bin"
     cp -- "$out/tezz-kernal.elf" "$stage/boot/tezz-kernal.elf"
     cp -- boot/limine.cfg "$stage/boot/limine/limine.conf"
-    cp -- tools/limine/BOOTX64.EFI "$stage/EFI/BOOT/"
-    cp -- tools/limine/{limine-bios.sys,limine-bios-cd.bin,limine-uefi-cd.bin} "$stage/boot/limine/"
+    cp -- "$out/BOOTX64.EFI" "$stage/EFI/BOOT/"
+    cp -- "$out/tezz-kernal.elf" "$stage/KERNAL.ELF"
+    "${PYTHON:-python3}" tools/efi_image.py "$out/BOOTX64.EFI" "$out/tezz-kernal.elf" "$stage/boot/uefi.img"
+    cp -- tools/limine/{limine-bios.sys,limine-bios-cd.bin} "$stage/boot/limine/"
     "${XORRISO:-xorriso}" -as mkisofs -b boot/limine/limine-bios-cd.bin -no-emul-boot \
-        -boot-load-size 4 -boot-info-table --efi-boot boot/limine/limine-uefi-cd.bin \
+        -boot-load-size 4 -boot-info-table --efi-boot boot/uefi.img \
         -efi-boot-part --efi-boot-image --protective-msdos-label "$stage" -o "$out/tezzos.iso"
     limine=${LIMINE:-$out/limine}
     if [[ -z ${LIMINE:-} ]]; then

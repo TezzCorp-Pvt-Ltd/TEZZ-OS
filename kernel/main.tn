@@ -1,11 +1,11 @@
 // ═══════════════════════════════════════════════════════════════════
-// TEZZ-OS — Kernel Entry Point (kernel/main.tn)
+// TEZZOS — Kernel Entry Point (kernel/main.tn)
 // ═══════════════════════════════════════════════════════════════════
 //
 //  Boot sequence:
-//    Limine bootloader → _tezzos_entry() → hardware_init() → kmain()
+//    TEZZOS UEFI or Limine BIOS → _tezzos_entry() → kmain()
 //
-//  _tezzos_entry() is the raw ELF entry point loaded by Limine.
+//  _tezzos_entry() is the raw ELF entry point.
 //  It sets up a temporary stack, clears BSS, then calls kmain().
 //
 //  Architecture: x86_64 bare-metal
@@ -31,6 +31,7 @@ import "vfs"
 import "hw"
 import "cpu"
 import "ata"
+import "boot_status"
 
 let COLOR_BLACK:int         = 0
 let COLOR_BLUE:int          = 1
@@ -51,18 +52,17 @@ let COLOR_WHITE:int         = 15
 
 
 // ─────────────────────────────────────────────────────────────────
-// TEZZ-OS Version
+// TEZZOS Version
 // ─────────────────────────────────────────────────────────────────
 
 let TEZZOS_VERSION_MAJOR:int = 0
 let TEZZOS_VERSION_MINOR:int = 1
 let TEZZOS_VERSION_PATCH:int = 0
 let TEZZOS_VERSION_STR:str   = "0.1.0"
-let TEZZOS_CODENAME:str      = "Nova"
 let TEZZOS_BUILD_ARCH:str    = "x86_64"
 
 // ─────────────────────────────────────────────────────────────────
-// Boot information (from Limine)
+// Boot information from the active loader
 // ─────────────────────────────────────────────────────────────────
 
 struct BootInfo:
@@ -79,6 +79,7 @@ struct BootInfo:
   fb_bpp:int                // bits per pixel
   fb_format:int             // Limine memory model and RGB mask sizes and shifts
   cmdline:str               // kernel command-line string
+  loader:int                // 1 for TEZZOS UEFI, 0 for Limine
 
 // Populated by the boot stub before kmain() is called
 let g_bootinfo:BootInfo
@@ -163,6 +164,7 @@ fn kmain() -> int:
   // Bring up serial debug first (always available)
   serial.init(115200)
   serial.log("TEZZ KERNAL", "Boot sequence started")
+  serial.log("Boot", boot_status.name())
   serial.print("  HHDM offset: ")
   serial.print_hex(g_bootinfo.hhdm_offset)
   serial.print("\r\n")
@@ -217,7 +219,7 @@ fn kmain() -> int:
     vga.init_serial()
   vga.clear()
 
-  // Display TEZZ-OS Boot Banner
+  // Display TEZZOS Boot Banner
   boot_banner()
 
   // Initialise hardware
@@ -358,11 +360,11 @@ fn boot_banner() -> int:
   vga.set_color(COLOR_LIGHT_GREEN, COLOR_BLACK)
   vga.print("0.1.0")
   vga.set_color(COLOR_WHITE, COLOR_BLACK)
-  vga.print(" \"")
+  vga.print("  ")
   vga.set_color(COLOR_YELLOW, COLOR_BLACK)
-  vga.print("Nova")
+  vga.print("TEZZOS")
   vga.set_color(COLOR_WHITE, COLOR_BLACK)
-  vga.print("\"   Arch: ")
+  vga.print("   Arch: ")
   vga.set_color(COLOR_LIGHT_GREEN, COLOR_BLACK)
   vga.print("x86_64")
   vga.set_color(COLOR_WHITE, COLOR_BLACK)

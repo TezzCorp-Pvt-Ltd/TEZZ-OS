@@ -1,4 +1,4 @@
-"""Boot the Nova ISO and exercise its retained desktop with real guest input."""
+"""Boot the TEZZOS ISO and exercise its desktop with guest input."""
 import argparse
 from hashlib import sha256
 import json
@@ -124,10 +124,11 @@ def region(frame, x, y, width, height):
                     for row in range(y, y + height))
 
 
-def verify(guest, usb, empty_usb):
-    guest.until(lambda: "Type 'help'" in guest.log(), "Nova shell startup")
+def verify(guest, usb, empty_usb, loader):
+    guest.until(lambda: "Type 'help'" in guest.log(), "TEZZOS shell startup")
     assert "[TEZZ KERNAL] Boot sequence started" in guest.log()
-    assert "PIT timer delivery verified" in guest.log(), "Nova did not receive a hardware timer IRQ"
+    assert f"[Boot] {loader}" in guest.log(), guest.log()
+    assert "PIT timer delivery verified" in guest.log(), "TEZZOS did not receive a hardware timer IRQ"
     if usb:
         if empty_usb:
             assert "xHCI boot keyboard attached" not in guest.log(), guest.log()
@@ -262,6 +263,9 @@ def verify(guest, usb, empty_usb):
     guest.until(lambda: "Kernel       : TEZZ KERNAL v0.1.0" in guest.log(), "kernel name")
     guest.type("cat /boot/kernel.info\n")
     guest.until(lambda: "Image        : /boot/tezz-kernal.elf" in guest.log(), "kernel image path")
+    guest.until(lambda: f"Bootloader   : {loader}" in guest.log(), "boot metadata")
+    guest.type("cat /etc/os-release\n")
+    guest.until(lambda: 'NAME="TEZZOS"' in guest.log(), "TEZZOS name")
     guest.type("gpuinfo\n")
     guest.until(lambda: f"{width}x{height} at 32 bpp" in guest.log(), "reported framebuffer geometry")
     guest.type("tezz install example\n")
@@ -278,12 +282,15 @@ def main():
     args.add_argument("--disk", action="store_true")
     args.add_argument("--usb", action="store_true", help="Disable PS/2 and use an xHCI keyboard and mouse")
     args.add_argument("--empty-usb", action="store_true", help="Attach the xHCI devices after the shell starts")
+    args.add_argument("--expect-uefi-error", choices=("invalid-kernel", "missing-kernel"))
     args.add_argument("--timeout", type=float, default=85)
     settings = args.parse_args()
     if bool(settings.firmware) != bool(settings.vars):
         args.error("--firmware and --vars are required together")
     if settings.empty_usb and not settings.usb:
         args.error("--empty-usb requires --usb")
+    if settings.expect_uefi_error and not settings.firmware:
+        args.error("--expect-uefi-error requires UEFI firmware")
     image = settings.image.resolve(strict=True)
     destination = settings.out.resolve()
     destination.mkdir(parents=True, exist_ok=True)
@@ -308,11 +315,20 @@ def main():
         command += ["-drive", f"format=raw,snapshot=on,file={image.as_posix()}", "-boot", "c"]
     else:
         command += ["-cdrom", image.as_posix(), "-boot", "d"]
+    loader = "TEZZOS UEFI loader" if settings.firmware else "Limine BIOS loader"
     with (destination / "qemu.log").open("wb") as log:
         with Popen(command, stdin=PIPE, stdout=PIPE, stderr=log) as process:
             try:
                 guest = Guest(process, destination, settings.timeout)
-                verify(guest, settings.usb, settings.empty_usb)
+                if settings.expect_uefi_error:
+                    expected = {
+                        "invalid-kernel": "TEZZOS: invalid x64 kernel ELF",
+                        "missing-kernel": "TEZZOS: could not read KERNAL.ELF",
+                    }[settings.expect_uefi_error]
+                    guest.until(lambda: expected in guest.log(), expected)
+                    assert "[TEZZ KERNAL]" not in guest.log(), guest.log()
+                else:
+                    verify(guest, settings.usb, settings.empty_usb, loader)
             finally:
                 if process.poll() is None:
                     process.terminate()
@@ -321,8 +337,12 @@ def main():
                     process.stdin.close()
                 except OSError:
                     pass
+    if settings.expect_uefi_error:
+        print(json.dumps({"status": "pass", "rejected": settings.expect_uefi_error}))
+        return
     print(json.dumps({"status": "pass", "image_sha256": sha256(image.read_bytes()).hexdigest(),
                       "firmware": "uefi" if settings.firmware else "bios",
+                      "loader": loader,
                       "input": "xhci-hid" if settings.usb else "i8042",
                       "media": "disk" if settings.disk else "cdrom",
                       "checks": ["console", "framebuffer", "timer", "typing", "backspace", "mouse",
