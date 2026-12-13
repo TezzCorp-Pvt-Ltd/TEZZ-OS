@@ -68,7 +68,7 @@ old_neofetch = """  // ASCII art TezzOS logo (left column) + system info (right 
   vga.set_color(COLOR_WHITE, COLOR_BLACK)
   vga.print("   Kernel: ")
   vga.set_color(COLOR_LIGHT_GREEN, COLOR_BLACK)
-  vga.print("TezzOS Kernel v0.1.0\\n")
+  vga.print("TEZZ KERNAL v0.1.0\\n")
 
   vga.set_color(COLOR_LIGHT_CYAN, COLOR_BLACK)
   vga.print("       ██║   █████╗    ███╔╝      ██╔╝")
@@ -113,7 +113,7 @@ new_neofetch = """  // ASCII art TezzOS logo (left column) + system info (right 
   vga.set_color(COLOR_WHITE, COLOR_BLACK)
   vga.print("   Kernel: ")
   vga.set_color(COLOR_LIGHT_GREEN, COLOR_BLACK)
-  vga.print("TezzOS Pure Kernel v0.1.0\\n")
+  vga.print("TEZZ KERNAL v0.1.0\\n")
 
   vga.set_color(COLOR_LIGHT_CYAN, COLOR_BLACK)
   vga.print("     ██║   █████╗    ███╔╝   ███╔╝ ")

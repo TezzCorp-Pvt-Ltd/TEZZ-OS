@@ -49,13 +49,14 @@ for source in "$out/desktop.c" desktop/platform.c drivers/xhci.c "$runtime"/{gui
     "$clang" "${common[@]}" "${flags[@]}" -c "$source" -o "$object"
     objects+=("$object")
 done
-"$lld" -m elf_x86_64 -T tools/linker.ld "${objects[@]}" -o "$out/tezzos.elf"
-echo "x64 kernel $out/tezzos.elf"
+"$lld" -m elf_x86_64 -T tools/linker.ld "${objects[@]}" -o "$out/tezz-kernal.elf"
+echo "TEZZ KERNAL x64 $out/tezz-kernal.elf"
 
 if ((iso)); then
     stage=$out/iso-x64
     mkdir -p -- "$stage/boot/limine" "$stage/EFI/BOOT"
-    cp -- "$out/tezzos.elf" "$stage/boot/tezzos.elf"
+    rm -f -- "$stage/boot/tezzos.elf"
+    cp -- "$out/tezz-kernal.elf" "$stage/boot/tezz-kernal.elf"
     cp -- boot/limine.cfg "$stage/boot/limine/limine.conf"
     cp -- tools/limine/BOOTX64.EFI "$stage/EFI/BOOT/"
     cp -- tools/limine/{limine-bios.sys,limine-bios-cd.bin,limine-uefi-cd.bin} "$stage/boot/limine/"

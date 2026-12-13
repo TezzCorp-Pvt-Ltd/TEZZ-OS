@@ -3,7 +3,7 @@
 > This report describes early prototypes. Nova currently reports wireless, Bluetooth, and external package operations as unavailable. See the [supported release scope](../README.md#hardware-and-kernel-scope).
 
 **Corporate Information:** TEZZCORP PRIVATE LIMITED ([https://tezzcorp.com/](https://tezzcorp.com/)) • `info@tezzcorp.com`  
-**OS Version:** TEZZ-OS 0.1.0 "Nova" (x86_64 Pure TezzNative Kernel)  
+**OS Version:** TEZZ-OS 0.1.0 "Nova" (x86_64 TEZZ KERNAL)
 **Date:** October 2026
 
 ---
@@ -14,7 +14,7 @@ This milestone resolves all core user-facing and hardware requirements for **TEZ
 1. **Terminal Scrolling Auto-Stick Fixed**: The viewport now stays firmly anchored when scrolling up to read command history, logs, and documentation. Non-terminating keypresses, mouse movement, and clicks within the terminal no longer snap to the bottom. Only pressing `Enter` or `End` returns the viewport to the live prompt.
 2. **Bare-Metal Mouse & Touchpad Compatibility**: Fixed hardware detection on physical laptops and PCs by implementing dual-port PS/2 controller enablement, IBM/Synaptics timing delays (`sys_inb(0x80)`), increased wait loops (1,000,000 cycles for 300–500ms BAT settling), a graceful fallback to `0xF6` defaults for modern UEFI touchpads (Synaptics, ELAN, ALPS), and removing legacy southbridge status bit-5 masking.
 3. **"Vendor" in Kernel Analysis**: Complete architectural breakdown explaining what "vendor" code means in OS engineering, why traditional OSes use it, and why TEZZ-OS deliberately avoids proprietary vendor blobs in favor of sovereign, open-standard drivers.
-4. **Kernel File Read-Only Protection**: Critical boot and kernel files (`/boot`, `/boot/tezzos.elf`, `/boot/limine.conf`, `/boot/kernel.info`, `/etc/os-release`) are strictly locked into read-only mode in the VFS. Any attempt to delete (`rm`) or overwrite them is blocked by the kernel.
+4. **Kernel File Read-Only Protection**: Critical boot and kernel files (`/boot`, `/boot/tezz-kernal.elf`, `/boot/limine.conf`, `/boot/kernel.info`, `/etc/os-release`) are strictly locked into read-only mode in the VFS. Any attempt to delete (`rm`) or overwrite them is blocked by the kernel.
 5. **User Space & Intuitive Commands**: Created dedicated user space (`/home/user/documents`, `/home/user/downloads`, `/home/user/code`, `/home/root`) and added essential productivity tools: `edit`, `cp`, `mv`, `calc`, `cowsay`, and `matrix`.
 6. **Full ASCII Banner & Corporate Branding**: Corrected the ASCII logo in both the boot banner and `neofetch`. The 4th character now renders as an authentic, symmetrical **Z** (replacing the previous `7` shape). Corporate branding for **TEZZCORP PRIVATE LIMITED** is prominently displayed.
 7. **Native Package Manager (`tezz`)**: Full implementation of `tezz install <pkg>`, `tezz update`, `tezz upgrade`, `tezz list`, `tezz remove`, and `tezz info`, featuring package signature verification.
@@ -60,7 +60,7 @@ Linux includes gigabytes of proprietary vendor firmware (`/lib/firmware`) becaus
 >    - **Input**: Standard Dual-Channel 8042 PS/2 controller and standard USB HID emulation.
 >    - **Storage**: ATA/IDE PIO mode and AHCI standard SATA controllers.
 >    - **System & Clocks**: Standard PIC (8259A), APIC, PIT (8254), RTC (MC146818), and PCI configuration space (I/O ports `0xCF8`/`0xCFC`).
-> 3. **The Only Permissible Vendored Component**: The open-source **Limine bootloader** (`limine/` directory) is used purely as an initial EFI/BIOS handoff loader to switch the CPU to x86_64 long mode, parse GOP framebuffers, and transfer control to our pure `tezzos.elf` entry point.
+> 3. **The Only Permissible Vendored Component**: The open-source **Limine bootloader** (`limine/` directory) is used purely as an initial EFI/BIOS handoff loader to switch the CPU to x86_64 long mode, parse GOP framebuffers, and transfer control to our pure `tezz-kernal.elf` entry point.
 
 ---
 
@@ -102,7 +102,7 @@ To prevent accidental or malicious deletion of kernel files, TEZZ-OS implements 
 | Path | Type | Owner | Read-Only | Permission Enforcement |
 | :--- | :--- | :--- | :--- | :--- |
 | `/boot` | Directory | `root` (0) | **Yes** | Blocked for all users (including root) |
-| `/boot/tezzos.elf` | File | `root` (0) | **Yes** | Blocked for all users (including root) |
+| `/boot/tezz-kernal.elf` | File | `root` (0) | **Yes** | Blocked for all users (including root) |
 | `/boot/limine.conf`| File | `root` (0) | **Yes** | Blocked for all users (including root) |
 | `/boot/kernel.info`| File | `root` (0) | **Yes** | Blocked for all users (including root) |
 | `/etc/os-release`  | File | `root` (0) | **Yes** | Blocked for all users (including root) |
@@ -112,16 +112,16 @@ To prevent accidental or malicious deletion of kernel files, TEZZ-OS implements 
 ### Kernel Protection in Action
 When attempting to delete the kernel binary:
 ```bash
-tezz:/$ rm /boot/tezzos.elf
-rm: cannot remove '/boot/tezzos.elf': Kernel file is read-only protected
+tezz:/$ rm /boot/tezz-kernal.elf
+rm: cannot remove '/boot/tezz-kernal.elf': Kernel file is read-only protected
 ```
 Even after elevating to superuser (`root` UID 0):
 ```bash
 tezz:/$ super tezz
 [AUTH] Superuser privileges activated. Active user: root (UID 0).
 Notice: System and kernel files are now accessible with root authority.
-tezz:/# rm /boot/tezzos.elf
-rm: cannot remove '/boot/tezzos.elf': Kernel file is read-only protected
+tezz:/# rm /boot/tezz-kernal.elf
+rm: cannot remove '/boot/tezz-kernal.elf': Kernel file is read-only protected
 ```
 
 ---

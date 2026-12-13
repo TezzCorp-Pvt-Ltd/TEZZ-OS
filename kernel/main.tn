@@ -9,7 +9,7 @@
 //  It sets up a temporary stack, clears BSS, then calls kmain().
 //
 //  Architecture: x86_64 bare-metal
-//  Compile: tezzc buildexe --target=x86_64-bare kernel/main.tn tezzos.elf
+//  Build with build.ps1 or build.sh to produce tezz-kernal.elf.
 // ═══════════════════════════════════════════════════════════════════
 
 import "serial"
@@ -162,7 +162,7 @@ fn kmain() -> int:
 
   // Bring up serial debug first (always available)
   serial.init(115200)
-  serial.log("TezzOS", "Boot sequence started")
+  serial.log("TEZZ KERNAL", "Boot sequence started")
   serial.print("  HHDM offset: ")
   serial.print_hex(g_bootinfo.hhdm_offset)
   serial.print("\r\n")
@@ -389,7 +389,7 @@ fn boot_banner() -> int:
 
 fn kernel_panic(msg:str) -> int:
   vga.set_color(COLOR_WHITE, COLOR_RED)
-  vga.print("\n\n *** TEZZ-OS KERNEL PANIC *** \n ")
+  vga.print("\n\n *** TEZZ KERNAL PANIC *** \n ")
   vga.print(msg)
   vga.print("\n System halted. Please reboot.\n")
   serial.log("PANIC", msg)

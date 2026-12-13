@@ -68,14 +68,16 @@ try {
         Invoke-BuildTool clang ($common + $flags + @("-c", $source, "-o", $object))
         $objects += $object
     }
-    $elf = Join-Path $out "tezzos.elf"
+    $elf = Join-Path $out "tezz-kernal.elf"
     Invoke-BuildTool ld.lld (@("-m", "elf_x86_64", "-T", "tools/linker.ld") + $objects + @("-o", $elf))
-    Write-Host "x64 kernel $elf"
+    Write-Host "TEZZ KERNAL x64 $elf"
 
     if ($Iso -or $Run) {
         $stage = Join-Path $out "iso-x64"
         New-Item -ItemType Directory -Force -Path "$stage/boot/limine","$stage/EFI/BOOT" | Out-Null
-        Copy-Item -LiteralPath $elf -Destination "$stage/boot/tezzos.elf"
+        $legacyElf = Join-Path $stage "boot/tezzos.elf"
+        if (Test-Path -LiteralPath $legacyElf -PathType Leaf) { Remove-Item -LiteralPath $legacyElf -Force }
+        Copy-Item -LiteralPath $elf -Destination "$stage/boot/tezz-kernal.elf"
         Copy-Item -LiteralPath "boot/limine.cfg" -Destination "$stage/boot/limine/limine.conf"
         Copy-Item -LiteralPath "tools/limine/BOOTX64.EFI" -Destination "$stage/EFI/BOOT/"
         foreach ($file in @("limine-bios.sys", "limine-bios-cd.bin", "limine-uefi-cd.bin")) {

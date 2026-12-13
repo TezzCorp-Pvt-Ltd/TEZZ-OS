@@ -126,6 +126,7 @@ def region(frame, x, y, width, height):
 
 def verify(guest, usb, empty_usb):
     guest.until(lambda: "Type 'help'" in guest.log(), "Nova shell startup")
+    assert "[TEZZ KERNAL] Boot sequence started" in guest.log()
     assert "PIT timer delivery verified" in guest.log(), "Nova did not receive a hardware timer IRQ"
     if usb:
         if empty_usb:
@@ -258,6 +259,9 @@ def verify(guest, usb, empty_usb):
     guest.capture("shell-restored")
     guest.type("version\n")
     guest.until(lambda: "TezzNative v1.0.0" in guest.log(), "current compiler version")
+    guest.until(lambda: "Kernel       : TEZZ KERNAL v0.1.0" in guest.log(), "kernel name")
+    guest.type("cat /boot/kernel.info\n")
+    guest.until(lambda: "Image        : /boot/tezz-kernal.elf" in guest.log(), "kernel image path")
     guest.type("gpuinfo\n")
     guest.until(lambda: f"{width}x{height} at 32 bpp" in guest.log(), "reported framebuffer geometry")
     guest.type("tezz install example\n")
@@ -326,7 +330,7 @@ def main():
                                  "resize outline, cancellation, and preserved text",
                                  "minimize, maximize, taskbar restore, and preserved editor contents",
                                  "VFS save and reload", "reopen", "keyboard exit", "shell restore",
-                                 "SDK and framebuffer reporting", "package failure status"] +
+                                 "SDK and framebuffer reporting", "TEZZ KERNAL name and image path", "package failure status"] +
                                 (["xHCI keyboard and mouse hotplug with held input"] if settings.usb else []) +
                                 (["initially empty xHCI controller"] if settings.empty_usb else [])}, indent=2))
 

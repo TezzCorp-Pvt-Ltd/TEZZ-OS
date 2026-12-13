@@ -1,6 +1,6 @@
 # TEZZ-OS 0.1.0 Nova
 
-Nova is a freestanding x86-64 operating system written in TezzNative. Limine loads the higher-half ELF kernel through UEFI or BIOS. The boot assembly and low-level display and USB adapters provide access to the hardware.
+Nova is a freestanding x86-64 operating system written in TezzNative. Limine loads the higher-half TEZZ KERNAL ELF through UEFI or BIOS. The boot assembly and low-level display and USB adapters provide access to the hardware.
 
 ## Run Nova
 
@@ -25,11 +25,11 @@ Use the TezzNative v1.0.0 SDK with the freestanding GUI runtime sources, or the 
 
 The scripts find the SDK automatically when Nova is under a TezzNative source checkout. On Windows use `-SdkRoot` and optionally `-TezzC` to select another SDK or compiler. On Linux set `TEZZ_OS_SDK` and optionally `TEZZC`. Both builders write the ISO and its SHA-256 sidecar to the build directory. Use `-OutputDir` on Windows or `TEZZ_OS_BUILD_DIR` on Linux to choose a separate output directory.
 
-The top-level build compiles `kernel/main.tn` with the x64 assembly emitter and links the freestanding `desktop/main.tn` lowering into the same ELF. The module root is `lib/`; the kernel imports its operational shell and drivers from there.
+The top-level build compiles `kernel/main.tn` with the x64 assembly emitter and links the freestanding `desktop/main.tn` lowering into the same ELF, `tezz-kernal.elf`. The module root is `lib/`; the kernel imports its operational shell and drivers from there.
 
 ## Verify the desktop
 
-The test exercises the actual Nova kernel. It checks the first frame, PIT interrupt delivery, editor input including Backspace, cursor movement, mouse activation, VFS save and reload, reopening the desktop, and return to the shell.
+The test exercises TEZZ KERNAL. It checks the first frame, PIT interrupt delivery, editor input including Backspace, cursor movement, mouse activation, VFS save and reload, reopening the desktop, and return to the shell.
 
 ```sh
 python scratch/test_uefi_vm.py build/tezzos.iso --out build/verify-bios

@@ -634,15 +634,15 @@ fn init() -> int:
 
   vfs_write_file("/etc/fstab", "# <file system> <mount point>   <type>  <options>       <dump>  <pass>\nrootfs          /               vfs     rw,relatime     0       1\ndevfs           /dev            devfs   rw,nosuid       0       0\n")
 
-  // 3. Populate /boot information and kernel binary (Read-Only Protected)
-  vfs_touch("/boot/tezzos.elf")
-  vfs_write_file("/boot/tezzos.elf", "ELF64_TEZZOS_KERNEL_CORE_IMAGE_PROTECTED")
-  vfs_write_file("/boot/limine.conf", "timeout: 3\n\n/TEZZ-OS (Pure TezzNative Kernel)\n    protocol: limine\n    path: boot():/boot/tezzos.elf\n    cmdline: console=vga0 debug=serial\n")
-  vfs_write_file("/boot/kernel.info", "Architecture : x86_64 Higher-Half Long Mode\nVirtual Base : 0xFFFFFFFF80000000\nBoot Protocol: Limine 12.9.3 Protocol Revision 3\nCompiler     : TezzNative v1.0.0 (tezzc --freestanding)\nDisplay      : Run gpuinfo for the active framebuffer mode\nHeap Memory  : 4096 KB dynamic kernel heap\nCorporate    : TEZZCORP PRIVATE LIMITED (https://tezzcorp.com)\n")
+  // 3. Mirror read-only boot metadata in the RAM filesystem.
+  vfs_touch("/boot/tezz-kernal.elf")
+  vfs_write_file("/boot/tezz-kernal.elf", "TEZZ KERNAL image on boot media\n")
+  vfs_write_file("/boot/limine.conf", "timeout: 3\n\n/TEZZ-OS Nova (TEZZ KERNAL)\n    protocol: limine\n    path: boot():/boot/tezz-kernal.elf\n    cmdline: console=vga0 debug=serial\n")
+  vfs_write_file("/boot/kernel.info", "Kernel       : TEZZ KERNAL v0.1.0\nImage        : /boot/tezz-kernal.elf\nArchitecture : x86_64 Higher-Half Long Mode\nVirtual Base : 0xFFFFFFFF80000000\nBoot Protocol: Limine 12.9.3 Protocol Revision 3\nCompiler     : TezzNative v1.0.0 (tezzc --freestanding)\nDisplay      : Run gpuinfo for the active framebuffer mode\nHeap Memory  : 4096 KB dynamic kernel heap\nCorporate    : TEZZCORP PRIVATE LIMITED (https://tezzcorp.com)\n")
 
   // Protect kernel files from rm/write/modification
   vfs_set_readonly("/boot", 1)
-  vfs_set_readonly("/boot/tezzos.elf", 1)
+  vfs_set_readonly("/boot/tezz-kernal.elf", 1)
   vfs_set_readonly("/boot/limine.conf", 1)
   vfs_set_readonly("/boot/kernel.info", 1)
   vfs_set_readonly("/etc/os-release", 1)

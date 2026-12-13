@@ -73,8 +73,8 @@ time.sleep(0.4)
 type_string(s, "id")
 time.sleep(0.4)
 
-print("2. Testing kernel read-only protection against rm /boot/tezzos.elf...")
-type_string(s, "rm /boot/tezzos.elf")
+print("2. Testing kernel read-only protection against rm /boot/tezz-kernal.elf...")
+type_string(s, "rm /boot/tezz-kernal.elf")
 time.sleep(0.5)
 
 print("3. Elevating to superuser using 'super tezz'...")
@@ -82,7 +82,7 @@ type_string(s, "super tezz")
 time.sleep(0.5)
 
 print("4. Testing kernel read-only protection as root...")
-type_string(s, "rm /boot/tezzos.elf")
+type_string(s, "rm /boot/tezz-kernal.elf")
 time.sleep(0.5)
 
 print("5. Testing package manager: 'tezz list'...")

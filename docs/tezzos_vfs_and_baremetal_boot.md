@@ -105,7 +105,7 @@ flowchart TD
     A["Power On / UEFI Firmware"] --> B["Detect USB Drive (FAT32)"]
     B --> C["Load /EFI/BOOT/BOOTX64.EFI"]
     C --> D["Limine reads /EFI/BOOT/limine.conf or /boot/limine/limine.conf"]
-    D --> E["Load Kernel: /boot/tezzos.elf"]
+    D --> E["Load Kernel: /boot/tezz-kernal.elf"]
     E --> F["Set 1280x800 Linear Framebuffer & Map HHDM"]
     F --> G["Jump to Kernel _start (64-bit Long Mode)"]
     G --> H["Hardware Init (GDT, IDT, PIC, PIT, PMEM, VMEM, HEAP)"]

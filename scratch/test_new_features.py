@@ -64,16 +64,16 @@ print("1. Testing 'whoami' as normal user...")
 type_string(s, "whoami")
 time.sleep(0.8)
 
-print("2. Testing 'rm /boot/tezzos.elf' (Kernel Read-Only Protection)...")
-type_string(s, "rm /boot/tezzos.elf")
+print("2. Testing 'rm /boot/tezz-kernal.elf' (Kernel Read-Only Protection)...")
+type_string(s, "rm /boot/tezz-kernal.elf")
 time.sleep(0.8)
 
 print("3. Elevating to superuser using 'super tezz'...")
 type_string(s, "super tezz")
 time.sleep(0.8)
 
-print("4. Testing 'rm /boot/tezzos.elf' as root...")
-type_string(s, "rm /boot/tezzos.elf")
+print("4. Testing 'rm /boot/tezz-kernal.elf' as root...")
+type_string(s, "rm /boot/tezz-kernal.elf")
 time.sleep(0.8)
 
 print("5. Testing package manager 'tezz list'...")

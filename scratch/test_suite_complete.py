@@ -86,8 +86,8 @@ print("=== 1. Testing 'whoami' as normal user ===")
 send_ser("whoami\n")
 time.sleep(0.5)
 
-print("=== 2. Testing kernel file protection: 'rm /boot/tezzos.elf' ===")
-send_ser("rm /boot/tezzos.elf\n")
+print("=== 2. Testing kernel file protection: 'rm /boot/tezz-kernal.elf' ===")
+send_ser("rm /boot/tezz-kernal.elf\n")
 time.sleep(0.5)
 
 print("=== 3. Testing superuser elevation: 'super tezz' ===")

@@ -1,6 +1,6 @@
 # Nova desktop and hardware integration
 
-The x86-64 Nova kernel starts from its Limine ELF entry. It initializes x86 SSE state, installs a 64-bit IDT, and sets up the PIC and PIT. Interrupt entry saves general registers and floating-point state before dispatching to TezzNative. The kernel verifies PIT delivery before using `hlt` for idle waits. Serial and polling provide an input path when legacy interrupt delivery is unavailable.
+The x86-64 TEZZ KERNAL starts from its Limine ELF entry. It initializes x86 SSE state, installs a 64-bit IDT, and sets up the PIC and PIT. Interrupt entry saves general registers and floating-point state before dispatching to TezzNative. The kernel verifies PIT delivery before using `hlt` for idle waits. Serial and polling provide an input path when legacy interrupt delivery is unavailable.
 
 The shared i8042 input queue separates keyboard and auxiliary bytes before decoding. Both decoded queues are available to TezzShell and the desktop. The USB driver maps the PCI xHCI controller into the active page tables, hands off from firmware ownership, and submits control and interrupt transfers through DMA rings. It accepts USB 2 boot keyboards and relative boot mice on root ports, including devices attached after boot. Disconnect releases held keys and buttons. The driver reclaims a device's DMA storage after the controller confirms that its slot is disabled. Input uses the same key and pointer events as i8042. Unsupported interfaces and unavailable controllers leave the other input transports usable.
 

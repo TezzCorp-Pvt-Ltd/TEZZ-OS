@@ -592,7 +592,7 @@ fn _cmd_version() -> int:
   vga.set_color(g_fg, g_bg)
   vga.print("  Architecture : x86_64\n")
   vga.print("  Built with   : TezzNative v1.0.0\n")
-  vga.print("  Kernel       : TezzOS Kernel v0.1.0\n")
+  vga.print("  Kernel       : TEZZ KERNAL v0.1.0\n")
   vga.print("  Boot         : Limine Bootloader\n")
   vga.print("\n")
   ret 0
@@ -751,7 +751,7 @@ fn _cmd_neofetch() -> int:
   vga.set_color(COLOR_WHITE, COLOR_BLACK)
   vga.print("   Kernel: ")
   vga.set_color(COLOR_LIGHT_GREEN, COLOR_BLACK)
-  vga.print("TezzOS Pure Kernel v0.1.0\n")
+  vga.print("TEZZ KERNAL v0.1.0\n")
 
   vga.set_color(COLOR_LIGHT_CYAN, COLOR_BLACK)
   vga.print("     ██║   █████╗    ███╔╝   ███╔╝ ")
