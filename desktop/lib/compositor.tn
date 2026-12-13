@@ -3,12 +3,19 @@ import "frame"
 import "gui"
 import "tzgui.app"
 
+extern fn nova_desktop_allocate(width:int, height:int, result:int) -> int
+extern fn nova_desktop_free(physical:int, width:int, height:int) -> void
+
 struct DesktopView:
     window:*TzAppWindow
     surface:GuiSurface
+    physical:int
     bounds:TzRect
+    normal:TzRect
     title:str
     visible:bool
+    minimized:bool
+    maximized:bool
     focus:int
 
 struct Desktop:
@@ -49,52 +56,81 @@ fn _mark(desktop:*Desktop, box:TzRect) -> int:
     unsafe:
         ret frame.tz_damage_add(&desktop[0].damage, box.x, box.y, box.w, box.h)
 
-fn _surface(bounds:TzRect) -> GuiSurface:
-    pixels:*char = malloc(bounds.w * bounds.h * 4)
-    ret GuiSurface{addr:pixels,width:bounds.w,height:bounds.h,pitch:bounds.w * 4,bpp:32}
+fn _surface(bounds:TzRect, out:*GuiSurface, physical:*int) -> int:
+    unsafe:
+        allocation:[int;2]
+        if nova_desktop_allocate(bounds.w,bounds.h,(&allocation[0]) as int) != 0: ret -1
+        physical[0] = allocation[1]
+        out[0] = GuiSurface{addr:allocation[0] as *char,width:bounds.w,height:bounds.h,pitch:bounds.w * 4,bpp:32}
+        ret 0
 
 fn desktop_attach(desktop:*Desktop, app:*TzApp, window:*TzAppWindow, index:int, bounds:TzRect, title:str, visible:bool) -> int:
     unsafe:
         bytes:int = bounds.w * bounds.h * 4
-        surface:GuiSurface = _surface(bounds)
-        if surface.addr == 0: ret -1
+        surface:GuiSurface
+        physical:int
+        if _surface(bounds,&surface,&physical) != 0: ret -1
         if tzgui.app.app_open_surface(app, window, &surface, bytes, 96) != 0:
-            free(surface.addr)
+            nova_desktop_free(physical,bounds.w,bounds.h)
             ret -1
-        desktop[0].views[index] = DesktopView{window:window,surface:surface,bounds:bounds,title:title,visible:visible}
+        desktop[0].views[index] = DesktopView{window:window,surface:surface,physical:physical,bounds:bounds,title:title,visible:visible}
         ret 0
 
 fn desktop_release(desktop:*Desktop) -> int:
     unsafe:
-        free(desktop[0].views[0].surface.addr)
-        free(desktop[0].views[1].surface.addr)
+        i:int = 0
+        while i < len(desktop[0].views):
+            view:*DesktopView = &desktop[0].views[i]
+            if view[0].surface.addr != 0: nova_desktop_free(view[0].physical,view[0].bounds.w,view[0].bounds.h)
+            i += 1
         ret frame.tz_damage_deinit(&desktop[0].damage)
 
 fn desktop_invalidate(desktop:*Desktop) -> int:
     unsafe:
         ret frame.tz_damage_add(&desktop[0].damage, 0, 0, desktop[0].screen.width, desktop[0].screen.height)
 
+fn _task_damage(desktop:*Desktop) -> int:
+    unsafe:
+        y:int = desktop[0].screen.height - _task_height()
+        if frame.tz_damage_add(&desktop[0].damage, 0, y, desktop[0].screen.width, _task_height()) < 0: ret -1
+    ret 0
+
 fn _focus(desktop:*Desktop, index:int) -> int:
     unsafe:
         previous:int = desktop[0].active
         view:*DesktopView = &desktop[0].views[index]
         if previous == index && view[0].visible: ret 0
-        old:*DesktopView = &desktop[0].views[previous]
-        old[0].focus = old[0].window[0].tree.focus_id
-        if tzgui.app.app_focus(old[0].window, 0) != 0: ret -1
+        if previous >= 0:
+            old:*DesktopView = &desktop[0].views[previous]
+            old[0].focus = old[0].window[0].tree.focus_id
+            if tzgui.app.app_focus(old[0].window, 0) != 0 || _damage_view(desktop, previous) < 0: ret -1
         desktop[0].active = index
         view[0].visible = true
+        view[0].minimized = false
         if tzgui.app.app_focus(view[0].window, view[0].focus) != 0: ret -1
-        if _damage_view(desktop, previous) < 0 || _damage_view(desktop, index) < 0: ret -1
-        y:int = desktop[0].screen.height - _task_height()
-        if frame.tz_damage_add(&desktop[0].damage, 0, y, desktop[0].screen.width, _task_height()) < 0: ret -1
-        ret 0
+        if _damage_view(desktop, index) < 0: ret -1
+        ret _task_damage(desktop)
 
-fn _close_system(desktop:*Desktop) -> int:
-    if _damage_view(desktop, 1) < 0: ret -1
+fn _hide(desktop:*Desktop, index:int, minimized:bool) -> int:
     unsafe:
-        desktop[0].views[1].visible = false
-    ret _focus(desktop, 0)
+        view:*DesktopView = &desktop[0].views[index]
+        if _damage_view(desktop, index) < 0: ret -1
+        view[0].visible = false
+        view[0].minimized = minimized
+        if desktop[0].active == index:
+            other:int = 1 - index
+            if desktop[0].views[other].visible: ret _focus(desktop, other)
+            view[0].focus = view[0].window[0].tree.focus_id
+            if tzgui.app.app_focus(view[0].window, 0) != 0: ret -1
+            desktop[0].active = -1
+        ret _task_damage(desktop)
+
+fn _cycle(desktop:*Desktop) -> int:
+    unsafe:
+        active:int = desktop[0].active
+        if active != 0: ret _focus(desktop, 0)
+        if desktop[0].views[1].visible || desktop[0].views[1].minimized: ret _focus(desktop, 1)
+        ret 0
 
 fn _route(desktop:*Desktop, index:int, input:GuiEvent) -> int:
     unsafe:
@@ -103,21 +139,40 @@ fn _route(desktop:*Desktop, index:int, input:GuiEvent) -> int:
         input.y -= view[0].bounds.y
         ret tzgui.app.app_send_event(view[0].window, &input)
 
-fn _resize(desktop:*Desktop, index:int) -> int:
+fn _set_bounds(desktop:*Desktop, index:int, size:TzRect) -> int:
     unsafe:
         view:*DesktopView = &desktop[0].views[index]
-        size:TzRect = desktop[0].proposal
-        if size.w == view[0].bounds.w && size.h == view[0].bounds.h: ret 0
-        if _damage_view(desktop, index) < 0: ret -1
-        next:GuiSurface = _surface(size)
-        if next.addr == 0: ret 0
-        if tzgui.app.app_update_surface(view[0].window, &next, size.w * size.h * 4, 96) != 0:
-            free(next.addr)
+        previous:TzRect = view[0].bounds
+        if previous.x == size.x && previous.y == size.y && previous.w == size.w && previous.h == size.h: ret 1
+        next:GuiSurface
+        physical:int
+        if _surface(size,&next,&physical) != 0: ret 0
+        if _damage_view(desktop, index) < 0:
+            nova_desktop_free(physical,size.w,size.h)
             ret -1
-        free(view[0].surface.addr)
+        if tzgui.app.app_update_surface(view[0].window, &next, size.w * size.h * 4, 96) != 0:
+            nova_desktop_free(physical,size.w,size.h)
+            ret -1
+        nova_desktop_free(view[0].physical,previous.w,previous.h)
         view[0].surface = next
+        view[0].physical = physical
         view[0].bounds = size
         if _damage_view(desktop, index) < 0: ret -1
+        ret 1
+
+fn _maximize(desktop:*Desktop, index:int) -> int:
+    unsafe:
+        view:*DesktopView = &desktop[0].views[index]
+        previous:TzRect = view[0].bounds
+        maximized:bool = !view[0].maximized
+        size:TzRect = view[0].normal
+        if maximized:
+            size = TzRect{y:_title_height(),w:desktop[0].screen.width,h:desktop[0].screen.height - _title_height() - _task_height()}
+        result:int = _set_bounds(desktop, index, size)
+        if result < 0: ret -1
+        if result > 0:
+            view[0].maximized = maximized
+            if maximized: view[0].normal = previous
         ret 0
 
 fn _resize_drag(desktop:*Desktop, index:int, dx:int, dy:int, primary:bool) -> int:
@@ -136,7 +191,8 @@ fn _resize_drag(desktop:*Desktop, index:int, dx:int, dy:int, primary:bool) -> in
             ret 0
         desktop[0].drag = -1
         desktop[0].resizing = false
-        ret _resize(desktop, index)
+        if _set_bounds(desktop, index, desktop[0].proposal) < 0: ret -1
+        ret 0
 
 // A positive result requests a return to the shell.
 fn desktop_input(desktop:*Desktop, input:*GuiEvent) -> int:
@@ -157,12 +213,15 @@ fn desktop_input(desktop:*Desktop, input:*GuiEvent) -> int:
             ret 0
         if event.kind == TZ_EVENT_KEY:
             if event.key == 27:
-                if active == 1: ret _close_system(desktop)
+                if active == 1: ret _hide(desktop, 1, false)
                 ret 1
             if event.key == 113: ret _focus(desktop, 1)
-            if event.key == 9 && (event.mods & 4) != 0 && desktop[0].views[1].visible:
-                ret _focus(desktop, 1 - active)
+            if (event.mods & 4) != 0 && desktop[0].capture < 0:
+                if event.key == 9: ret _cycle(desktop)
+                if active >= 0 && event.key == 120: ret _hide(desktop, active, true)
+                if active >= 0 && event.key == 121: ret _maximize(desktop, active)
         if event.kind != TZ_EVENT_POINTER && event.kind != TZ_EVENT_BUTTON && event.kind != TZ_EVENT_SCROLL:
+            if active < 0: ret 0
             ret _route(desktop, active, event)
         primary:bool = (event.buttons & 1) != 0
         if desktop[0].drag >= 0:
@@ -186,8 +245,12 @@ fn desktop_input(desktop:*Desktop, input:*GuiEvent) -> int:
             ret _route(desktop, index, event)
         down:bool = event.kind == TZ_EVENT_BUTTON && event.key == 1 && primary
         if event.y >= desktop[0].screen.height - _task_height():
-            if down && event.x < 180: ret _focus(desktop, event.x / 90)
+            if down && event.x < 180:
+                index:int = event.x / 90
+                if index == active: ret _hide(desktop, index, true)
+                ret _focus(desktop, index)
             ret 0
+        if active < 0: ret 0
         index:int = active
         if !_contains(_chrome(&desktop[0].views[index]), event.x, event.y): index = 1 - index
         view:*DesktopView = &desktop[0].views[index]
@@ -195,16 +258,20 @@ fn desktop_input(desktop:*Desktop, input:*GuiEvent) -> int:
         if down && _focus(desktop, index) < 0: ret -1
         if event.y < view[0].bounds.y:
             if down:
-                if event.x >= view[0].bounds.x + view[0].bounds.w - 28:
+                edge:int = view[0].bounds.x + view[0].bounds.w - event.x
+                if edge <= 28:
                     if index == 0: ret 1
-                    ret _close_system(desktop)
+                    ret _hide(desktop, index, false)
+                if edge <= 56: ret _maximize(desktop, index)
+                if edge <= 84: ret _hide(desktop, index, true)
+                if view[0].maximized: ret 0
                 desktop[0].drag = index
                 desktop[0].drag_start = view[0].bounds
                 desktop[0].pointer_x = event.x
                 desktop[0].pointer_y = event.y
             ret 0
         box:TzRect = view[0].bounds
-        if down && event.x >= box.x + box.w - _grip_size() && event.y >= box.y + box.h - _grip_size():
+        if down && !view[0].maximized && event.x >= box.x + box.w - _grip_size() && event.y >= box.y + box.h - _grip_size():
             desktop[0].drag = index
             desktop[0].resizing = true
             desktop[0].drag_start = box
@@ -256,6 +323,10 @@ fn _paint_view(desktop:*Desktop, index:int, clip:*TzRect) -> int:
         if _fill(screen, clip, title, color) < 0: ret -1
         if _text(screen, clip, title.x + 10, title.y + 10, view[0].title) < 0: ret -1
         if _text(screen, clip, title.x + title.w - 19, title.y + 10, "x") < 0: ret -1
+        if _text(screen, clip, title.x + title.w - 75, title.y + 10, "-") < 0: ret -1
+        symbol:str = "+"
+        if view[0].maximized: symbol = "o"
+        if _text(screen, clip, title.x + title.w - 47, title.y + 10, symbol) < 0: ret -1
         if frame.tz_rect_intersect(&box, &box, clip) == 0: ret 0
         row:int = 0
         while row < box.h:
@@ -263,6 +334,7 @@ fn _paint_view(desktop:*Desktop, index:int, clip:*TzRect) -> int:
             dst:*char = screen[0].addr + (box.y + row) * screen[0].pitch + box.x * 4
             memcpy(dst, src, box.w * 4)
             row += 1
+        if view[0].maximized: ret 0
         corner:TzRect = view[0].bounds
         x:int = corner.x + corner.w
         y:int = corner.y + corner.h
@@ -283,11 +355,20 @@ fn desktop_paint(desktop:*Desktop, clip:*TzRect) -> int:
         screen:*GuiSurface = &desktop[0].screen
         if gui.gui_surface_fill(screen, clip[0].x, clip[0].y, clip[0].w, clip[0].h, 0x0C1722) < 0: ret -1
         active:int = desktop[0].active
-        if _paint_view(desktop, 1 - active, clip) < 0 || _paint_view(desktop, active, clip) < 0: ret -1
+        if active >= 0:
+            if _paint_view(desktop, 1 - active, clip) < 0 || _paint_view(desktop, active, clip) < 0: ret -1
         if desktop[0].resizing && _outline(screen, clip, desktop[0].proposal) < 0: ret -1
         top:int = screen[0].height - _task_height()
         bar:TzRect = TzRect{y:top,w:screen[0].width,h:_task_height()}
-        tab:TzRect = TzRect{x:active * 90,y:top,w:90,h:_task_height()}
-        if _fill(screen, clip, bar, 0x172635) < 0 || _fill(screen, clip, tab, 0x235D58) < 0: ret -1
+        if _fill(screen, clip, bar, 0x172635) < 0: ret -1
+        if active >= 0:
+            tab:TzRect = TzRect{x:active * 90,y:top,w:90,h:_task_height()}
+            if _fill(screen, clip, tab, 0x235D58) < 0: ret -1
+        i:int = 0
+        while i < len(desktop[0].views):
+            if desktop[0].views[i].minimized:
+                marker:TzRect = TzRect{x:12+i*90,y:top+24,w:18,h:2}
+                if _fill(screen,clip,marker,0x87B6B4) < 0: ret -1
+            i += 1
         if _text(screen, clip, 12, top + 11, "Notes") < 0: ret -1
         ret _text(screen, clip, 100, top + 11, "System (F2)")

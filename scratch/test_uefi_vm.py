@@ -182,6 +182,21 @@ def verify(guest, usb, empty_usb):
     guest.move(-64, -28)
     guest.button(False)
     guest.until(lambda: region(guest.capture(), *inside_extension) == region(typed, *inside_extension), "restored Notes bounds")
+    guest.key("alt", "f10")
+    guest.until(lambda: region(guest.capture(), 0, 0, 4, 4) == bytes.fromhex("235d58") * 16, "maximized Notes title bar")
+    maximized = (28 + 10, 28 + 86, 120, 32)
+    assert bytes.fromhex("eaf3fc") in region(guest.capture("desktop-maximized"), *maximized), "Maximize lost editor text"
+    guest.key("alt", "f9")
+    guest.until(lambda: region(guest.capture(), 0, 0, 4, 4) == bytes.fromhex("0c1722") * 16, "minimized Notes")
+    guest.key("f2")
+    guest.key("alt", "f9")
+    task_mark = (12, height - 6, 18, 2)
+    guest.until(lambda: region(guest.capture(), *task_mark) == bytes.fromhex("87b6b4") * 36, "both views minimized")
+    guest.move_to(40, height - 15, width, height)
+    guest.click()
+    guest.until(lambda: region(guest.capture(), 0, 0, 4, 4) == bytes.fromhex("235d58") * 16, "taskbar restores maximized Notes")
+    guest.key("alt", "f10")
+    guest.until(lambda: region(guest.capture(), 0, 0, 4, 4) == bytes.fromhex("0c1722") * 16, "restore previous Notes bounds")
     typed = guest.capture("desktop-restored-size")
     view_left = (width - min(width, 584)) // 2
     system_x = min(width - min(width, 362), view_left + 112)
@@ -309,6 +324,7 @@ def main():
                       "checks": ["console", "framebuffer", "timer", "typing", "backspace", "mouse",
                                  "overlap", "focus isolation", "Alt+Tab", "taskbar", "window drag, cancellation and close",
                                  "resize outline, cancellation, and preserved text",
+                                 "minimize, maximize, taskbar restore, and preserved editor contents",
                                  "VFS save and reload", "reopen", "keyboard exit", "shell restore",
                                  "SDK and framebuffer reporting", "package failure status"] +
                                 (["xHCI keyboard and mouse hotplug with held input"] if settings.usb else []) +

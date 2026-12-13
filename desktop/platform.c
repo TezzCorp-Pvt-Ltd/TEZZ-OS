@@ -33,7 +33,7 @@ extern int64_t NOVA_ABI keyboard__read_event(Key *);
 extern int64_t NOVA_ABI mouse__read_event(Mouse *);
 
 enum { KEY = 1, POINTER = 2, BUTTON = 3, SCROLL = 7, TEXT = 9, KEY_UP = 10 };
-enum { PAGE = 4096, ARENA = 4 * 1024 * 1024, CURSOR_W = 11, CURSOR_H = 16 };
+enum { PAGE = 4096, ARENA = 2 * 1024 * 1024, CURSOR_W = 11, CURSOR_H = 16 };
 typedef struct { unsigned bits, shift; uint32_t max; } Channel;
 static Channel red, green, blue;
 static TnGuiScanout scanout;
@@ -152,6 +152,23 @@ int64_t nova_desktop_surface(uintptr_t result){
     fields[3] = scanout.width * 4;
     fields[4] = scanout.width * scanout.height * 4;
     return 0;
+}
+
+int64_t nova_desktop_allocate(int64_t width, int64_t height, uintptr_t result){
+    if(!result || width <= 0 || height <= 0 || width > scanout.width || height > scanout.height) return -1;
+    size_t bytes = (size_t)width * height * 4;
+    int64_t pages = (bytes + PAGE - 1) / PAGE;
+    int64_t physical = pmem__alloc_n(pages);
+    if(physical < 0) return -1;
+    int64_t *allocation = (int64_t *)result;
+    allocation[0] = vmem__phys_to_virt(physical);
+    allocation[1] = physical;
+    return 0;
+}
+
+void nova_desktop_free(int64_t physical, int64_t width, int64_t height){
+    size_t bytes = (size_t)width * height * 4;
+    pmem__free_n(physical,(bytes + PAGE - 1) / PAGE);
 }
 
 static int blit(unsigned x, unsigned y, unsigned width, unsigned height){
