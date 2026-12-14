@@ -60,12 +60,18 @@ qemu-system-x86_64 -machine q35 -m 512M -cdrom build/tezzos.iso -boot d -serial 
   -device ide-hd,bus=ide.4,drive=home
 ```
 
-Use `sync` to commit shell changes. **Save note**, `shutdown`, and `reboot` also commit a mounted home volume. The filesystem alternates two checksummed snapshots of up to 1 MiB each and flushes the payload before committing its header. It can recover the last valid snapshot if the newest one is damaged. Only the contents of `/home` are persistent.
+Use `sync` to commit shell changes. **Save note**, `shutdown`, and `reboot` also commit a mounted home volume. Only the contents of `/home` are persistent.
+
+TEZZFS alternates between two checksummed snapshots of up to 1 MiB each. It writes the inactive payload, flushes it, reads it back and verifies its CRC before writing the new header. After a second flush it checks the header CRC, generation, size, entry count and payload checksum before switching the active slot. The disk format stays at v1. A failed commit leaves the previous slot available. If the last flush or read fails, the outcome of the new write is uncertain until remount.
 [TEZZFS format](docs/tezzfs.md).
 
 ```sh
 python scratch/test_tezzfs_vm.py build/tezzos.iso build/home.img --out build/verify-tezzfs
 ```
+
+Use a fresh output directory and an empty test volume. The verifier copies the volume and records two successive guest commits. It then cold-boots copies with a partial payload, a complete payload under the old header, and a header missing its final CRC update. The first two recoveries must leave the disk byte-identical. The third must allow a new commit that survives another cold boot. These scenarios simulate interrupted disk writes on QEMU Q35 SATA/AHCI. Physical power-loss behavior remains unverified.
+
+For the signed image, pass `--firmware` and `--vars` with a matching Secure Boot firmware and enrolled variable store. Add `--desktop-volume` with the image saved by the desktop test to check the note on a separate cold boot. See the [release test record and image digests](https://tezznative.org/download/tezzos/0.1.0/release.json).
 
 ## Verify the desktop
 

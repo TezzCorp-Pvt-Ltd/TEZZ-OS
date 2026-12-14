@@ -101,6 +101,48 @@ def verify_recovery(guest):
     assert MOUNT in guest.log(), guest.log()
     guest_command(guest, "cat /home/docs/note.txt", "alpha")
     guest_command(guest, "stat /home/docs/empty.txt", "File: empty.txt")
+    guest_command(guest, "cat /home/unsaved.txt", "No such file or directory")
+
+
+def recover_and_commit(guest):
+    verify_recovery(guest)
+    guest_command(guest, "append /home/docs/note.txt gamma", "Wrote 10 bytes")
+    guest_command(guest, "sync", COMMIT)
+
+
+def verify_repaired(guest):
+    assert MOUNT in guest.log(), guest.log()
+    guest_command(guest, "cat /home/docs/note.txt", "alphagamma")
+    guest_command(guest, "stat /home/docs/empty.txt", "File: empty.txt")
+
+
+def interrupted_updates(args, previous, committed):
+    """Replay the write order using two actual disk states from the guest."""
+    banks = (SECTOR, (BANK_SECTORS + 1) * SECTOR)
+    offset = max(banks, key=lambda start: unpack_from("<Q", committed, start + 8)[0])
+    active = next(start for start in banks if start != offset)
+    assert previous[active:active + BANK_SECTORS * SECTOR] == committed[active:active + BANK_SECTORS * SECTOR]
+    generation, size = unpack_from("<QI", committed, offset + 8)
+    assert generation == unpack_from("<Q", previous, active + 8)[0] + 1
+    start = offset + SECTOR
+    end = start + ((size + SECTOR - 1) // SECTOR) * SECTOR
+    assert start + SECTOR < end <= offset + BANK_SECTORS * SECTOR
+    # A partial payload, a fully flushed payload with the old header, then
+    # a torn header. No case may expose the newer directory or file data.
+    for tag, header_bytes, stop in (("partial-data", 0, start + SECTOR),
+                                    ("before-header", 0, end), ("torn-header", 28, end)):
+        disk = bytearray(previous)
+        disk[start:stop] = committed[start:stop]
+        disk[offset:offset + header_bytes] = committed[offset:offset + header_bytes]
+        assert disk != previous and disk != committed, tag
+        path = args.out / (tag + ".img")
+        path.write_bytes(disk)
+        if tag == "torn-header":
+            use_volume(args, path, tag, recover_and_commit)
+            use_volume(args, path, "repaired", verify_repaired, uefi=bool(args.firmware))
+        else:
+            use_volume(args, path, tag, verify_recovery)
+            assert path.read_bytes() == disk, "read-only recovery changed the volume"
 
 
 def verify_corrupt(guest):
@@ -133,6 +175,8 @@ def corrupt(path, *, latest_only):
 
 
 def main():
+    if not __debug__:
+        raise RuntimeError("This verifier requires Python assertions")
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("iso", type=Path)
     parser.add_argument("blank_volume", type=Path)
@@ -152,9 +196,11 @@ def main():
     copyfile(args.blank_volume, disk)
     seed_large_file(disk)
     use_volume(args, disk, "01-create", create_files)
+    previous = disk.read_bytes()
     use_volume(args, disk, "02-update", update_files, uefi=bool(args.firmware))
     use_volume(args, disk, "03-read", verify_files)
     assert disk.read_bytes().count(LARGE_FILE) == 2
+    interrupted_updates(args, previous, disk.read_bytes())
     corrupt(disk, latest_only=True)
     use_volume(args, disk, "04-recover", verify_recovery)
     corrupt(disk, latest_only=False)
@@ -176,7 +222,8 @@ def main():
     print(json.dumps({"status": "pass", "image_sha256": sha256(args.iso.read_bytes()).hexdigest(),
                       "backend": "Q35 SATA/AHCI", "secure_boot_storage": bool(args.firmware),
                       "checks": ["nested files", "empty file", "multi-command DMA", "append", "delete", "cold boots",
-                                 "uncommitted changes", "corrupt snapshot rollback", "refuse corrupt volume",
+                                 "uncommitted changes", "partial payload", "interrupted header publication",
+                                 "torn header", "recommit after recovery", "corrupt snapshot rollback", "refuse corrupt volume",
                                  "leave unrecognized disk byte-identical"] +
                                 (["desktop note after cold boot"] if args.desktop_volume else [])}, indent=2))
 

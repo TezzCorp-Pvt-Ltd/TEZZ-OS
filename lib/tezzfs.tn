@@ -131,24 +131,34 @@ fn mount() -> int:
 
 fn save(bytes:int, records:int) -> int:
     if g_slot < 0 || bytes < 0 || bytes > CAPACITY || records < 0 || records > MAX_RECORDS: ret -1
+    if records * 48 > bytes || (records == 0 && bytes != 0): ret -1
     current:int = generation()
     if current <= 0 || current == 0x7fffffffffffffff: ret -1
     target:int = 1 - g_slot
     lba:int = bank_lba(target)
     sectors:int = (bytes + 511) / 512
+    expected:int = checksum(buffer(), bytes)
     if sectors > 0:
         sys_memset(buffer() + bytes, 0, sectors * 512 - bytes)
         if tezz_ahci_write(lba + 1, sectors, buffer()) != 0: ret -1
         if tezz_ahci_flush() != 0: ret -1
+        // The VFS owns the live files. Reuse its serialization scratch space
+        // to check the inactive bank before publishing a new generation.
+        if tezz_ahci_read(lba + 1, sectors, buffer()) != 0: ret -1
+        if checksum(buffer(), bytes) != expected: ret -1
     addr:int = header()
     sys_memset(addr, 0, 512)
     write_le(addr, 8, BANK_MAGIC)
     write_le(addr + 8, 8, current + 1)
     write_le(addr + 16, 4, bytes)
     write_le(addr + 20, 4, records)
-    write_le(addr + 24, 4, checksum(buffer(), bytes))
+    write_le(addr + 24, 4, expected)
     write_le(addr + 28, 4, checksum(addr, 28))
     if tezz_ahci_write(lba, 1, addr) != 0 || tezz_ahci_flush() != 0: ret -1
+    // Do not advance the in-memory slot on a stale or torn header.
+    if read_header(target) != current + 1: ret -1
+    if read_le(addr + 16, 4) != bytes || read_le(addr + 20, 4) != records: ret -1
+    if read_le(addr + 24, 4) != expected: ret -1
     g_generation[target] = current + 1
     g_slot = target
     g_bytes = bytes
