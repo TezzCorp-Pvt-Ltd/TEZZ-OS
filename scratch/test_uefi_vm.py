@@ -282,7 +282,10 @@ def main():
     args.add_argument("--secure-boot", action="store_true", help="Run with OVMF SMM Secure Boot and enrolled UEFI variables")
     args.add_argument("--expect-secure-rejection", choices=("firmware", "external-kernel"))
     args.add_argument("--storage", type=Path, help="Attach a writable raw SATA TEZZFS image")
-    args.add_argument("--disk", action="store_true")
+    media = args.add_mutually_exclusive_group()
+    media.add_argument("--disk", action="store_true")
+    media.add_argument("--usb-storage", action="store_true",
+                       help="Boot the raw hybrid image from a virtual xHCI USB stick")
     args.add_argument("--usb", action="store_true", help="Disable PS/2 and use an xHCI keyboard and mouse")
     args.add_argument("--empty-usb", action="store_true", help="Attach the xHCI devices after the shell starts")
     args.add_argument("--expect-uefi-error", choices=("invalid-kernel", "missing-kernel"))
@@ -309,9 +312,9 @@ def main():
         "-qmp", "stdio", "-monitor", "none", "-display", "none", "-no-reboot",
         "-serial", "file:" + serial.as_posix(), "-vga", "std",
     ]
-    if settings.usb:
+    if settings.usb or settings.usb_storage:
         command += ["-device", "qemu-xhci,id=xhci"]
-        if not settings.empty_usb:
+        if settings.usb and not settings.empty_usb:
             command += ["-device", "usb-kbd,bus=xhci.0,port=1,id=nova-keyboard",
                         "-device", "usb-mouse,bus=xhci.0,port=2,id=nova-mouse"]
     if settings.firmware:
@@ -325,7 +328,11 @@ def main():
         volume = settings.storage.resolve(strict=True).as_posix()
         command += ["-drive", f"if=none,format=raw,cache=writeback,id=tezzfs,file={volume}",
                     "-device", "ide-hd,bus=ide.4,drive=tezzfs"]
-    if settings.disk:
+    if settings.usb_storage:
+        # Reserve ports 1 and 2 for the hotplugged keyboard and mouse.
+        command += ["-drive", f"if=none,format=raw,snapshot=on,id=usbstick,file={image.as_posix()}",
+                    "-device", "usb-storage,bus=xhci.0,port=3,drive=usbstick,bootindex=1"]
+    elif settings.disk:
         command += ["-drive", f"format=raw,snapshot=on,file={image.as_posix()}", "-boot", "c"]
     else:
         command += ["-cdrom", image.as_posix(), "-boot", "d"]
@@ -372,7 +379,7 @@ def main():
                       "secure_boot": settings.secure_boot,
                       "persistent_storage": bool(settings.storage),
                       "input": "xhci-hid" if settings.usb else "i8042",
-                      "media": "disk" if settings.disk else "cdrom",
+                      "media": "usb-storage" if settings.usb_storage else "disk" if settings.disk else "cdrom",
                       "checks": ["console", "framebuffer", "timer", "typing", "backspace", "mouse",
                                  "overlap", "focus isolation", "Alt+Tab", "taskbar", "window drag, cancellation and close",
                                  "resize outline, cancellation, and preserved text",

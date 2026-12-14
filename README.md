@@ -83,6 +83,34 @@ python scratch/test_uefi_vm.py build/tezzos.iso --out build/verify-uefi \
     --firmware /path/to/OVMF_CODE.fd --vars /path/to/OVMF_VARS.fd --usb --disk
 ```
 
+### USB boot and physical test report
+
+Use `--usb-storage` to boot the hybrid image from an emulated USB stick.
+`--usb` independently selects an xHCI keyboard and mouse. The verifier uses
+a temporary disk overlay and a private copy of the UEFI variables.
+
+```sh
+python scratch/test_uefi_vm.py build/tezzos.iso --out build/usb-bios --usb-storage --usb
+python scratch/test_uefi_vm.py build/tezzos.iso --out build/usb-uefi --usb-storage --usb \
+    --firmware /path/to/OVMF_CODE.fd --vars /path/to/OVMF_VARS.fd
+```
+
+For a physical test use an x86-64 machine and its one-time boot menu.
+If firmware rejects the standard image, record the exact message. The
+standard release is unsigned. Leave firmware keys and internal disks alone.
+
+| Check | What to report |
+| --- | --- |
+| Boot | PC model, USB entry, firmware mode, last visible message and `version` output |
+| Display | `gpuinfo` output, resolution and any clipping or corruption |
+| Input | Run `desktop`, type and erase text, and use the mouse to drag a window |
+| Files | Save a test note, press Esc and run `cat /home/desktop-note.txt`. Report the text and any TEZZFS mount message |
+| Restart | Run `reboot`, select the USB again and report whether the shell returns |
+
+The boot stick alone does not provide persistent TEZZFS storage. Without a
+separate TEZZFS disk the note should survive closing the desktop in the
+same session and disappear on reboot. Record persistence separately.
+
 The optional `--usb` flag runs with the i8042 controller disabled and adds a boot keyboard and mouse to QEMU's xHCI controller. `--disk` exposes the ISO as a disk through a temporary snapshot. The tool records guest serial logs, screenshots, and the tested ISO hash.
 
 ## Hardware and kernel scope
