@@ -43,6 +43,10 @@ import "display"
 import "fb"
 
 extern fn nova_desktop_run() -> int
+extern fn sys_outw(port:int, value:int) -> int
+extern fn tezz_reset() -> int
+extern fn tezz_net_info(field:int) -> int
+static let g_windowed:int = 0
 
 let COLOR_BLACK:int         = 0
 let COLOR_BLUE:int          = 1
@@ -232,16 +236,18 @@ fn _redraw_input() -> int:
   // Clear the line from prompt onwards
   col:int = g_prompt_len
   max_c:int = vga.cols()
+  first:int = g_cursor - (max_c - g_prompt_len - 1)
+  if first < 0: first = 0
   while col < max_c:
     vga.putc_at(row, col, 32, vga.make_attr(g_fg, g_bg))
     col = col + 1
   // Reprint the buffer
-  i:int = 0
-  while i < g_input_len:
-    unsafe: vga.putc_at(row, g_prompt_len + i, g_input[i], vga.make_attr(g_fg, g_bg))
+  i:int = first
+  while i < g_input_len && g_prompt_len + i - first < max_c:
+    unsafe: vga.putc_at(row, g_prompt_len + i - first, g_input[i], vga.make_attr(g_fg, g_bg))
     i = i + 1
   // Position VGA cursor
-  vga.cursor_set(row, g_prompt_len + g_cursor)
+  vga.cursor_set(row, g_prompt_len + g_cursor - first)
   ret 0
 
 fn _print_prompt() -> int:
@@ -313,15 +319,17 @@ fn _get_command_name(idx:int) -> str:
   if idx == 48: ret "hwinfo"
   if idx == 49: ret "hexview"
   if idx == 50: ret "desktop"
+  if idx == 51: ret "net"
+  if idx == 52: ret "ipconfig"
   ret ""
 
 fn _tab_complete() -> int:
   if g_input_len == 0: ret 0
   partial:str = _buf_to_str(&g_input[0], g_input_len)
-  matches:[str;40]
+  matches:[str;53]
   n_matches:int = 0
   i:int = 0
-  while i < 51:
+  while i < 53:
     cmd_name:str = _get_command_name(i)
     if _str_starts(cmd_name, partial) != 0:
       matches[n_matches] = cmd_name
@@ -366,7 +374,8 @@ fn _cmd_help() -> int:
   vga.print("  help        ")
   vga.set_color(g_fg, g_bg)
   vga.print("Show this help message\n")
-  vga.print("  desktop     Open the session note and return with Esc\n")
+  vga.print("  desktop     Return to the desktop (F1 opens Terminal)\n")
+  vga.print("  net         Ethernet, DHCP, gateway, DNS and link status\n")
   vga.set_color(COLOR_WHITE, COLOR_BLACK)
   vga.print("  clear       ")
   vga.set_color(g_fg, g_bg)
@@ -569,7 +578,8 @@ fn _cmd_help() -> int:
   vga.print("  Tab          Auto-complete command\n")
   vga.print("  Ctrl+L       Clear screen\n")
   vga.print("  Ctrl+C       Cancel current input\n")
-  vga.print("  Ctrl+D       Shutdown\n")
+  if g_windowed != 0: vga.print("  Ctrl+D       Close Terminal\n")
+  else: vga.print("  Ctrl+D       Shutdown\n")
   if mouse.available() != 0:
     vga.set_color(COLOR_LIGHT_CYAN, COLOR_BLACK)
     vga.print("\nMouse & Graphical Scrollbar:\n")
@@ -577,7 +587,7 @@ fn _cmd_help() -> int:
     vga.print("  Scroll wheel Move terminal output view up / down\n")
     vga.print("  Right bar    Click Up/Down buttons (▲/▼) or track to scroll\n")
     vga.print("  Thumb pill   Drag or click thumb to jump through output history\n")
-    vga.print("  Left click   Click prompt line to position cursor / jump to live\n")
+    if g_windowed == 0: vga.print("  Left click   Click prompt line to position cursor / jump to live\n")
   vga.print("\n")
   ret 0
 
@@ -588,12 +598,12 @@ fn _cmd_version() -> int:
   vga.set_color(COLOR_WHITE, COLOR_BLACK)
   vga.print(" version ")
   vga.set_color(COLOR_LIGHT_GREEN, COLOR_BLACK)
-  vga.print("0.1.0")
+  vga.print("0.1.1")
   vga.print("\n")
   vga.set_color(g_fg, g_bg)
   vga.print("  Architecture : x86_64\n")
   vga.print("  Built with   : TezzNative v1.0.0\n")
-  vga.print("  Kernel       : TEZZ KERNAL v0.1.0\n")
+  vga.print("  Kernel       : TEZZ KERNAL v0.1.1\n")
   vga.print("  Boot         : ")
   vga.print(boot_status.name())
   vga.print("\n")
@@ -747,14 +757,14 @@ fn _cmd_neofetch() -> int:
   vga.set_color(COLOR_WHITE, COLOR_BLACK)
   vga.print("   OS: ")
   vga.set_color(COLOR_LIGHT_GREEN, COLOR_BLACK)
-  vga.print("TEZZOS 0.1.0\n")
+  vga.print("TEZZOS 0.1.1\n")
 
   vga.set_color(COLOR_LIGHT_CYAN, COLOR_BLACK)
   vga.print("  ╚══██╔══╝██╔════╝╚══███╔╝╚══███╔╝")
   vga.set_color(COLOR_WHITE, COLOR_BLACK)
   vga.print("   Kernel: ")
   vga.set_color(COLOR_LIGHT_GREEN, COLOR_BLACK)
-  vga.print("TEZZ KERNAL v0.1.0\n")
+  vga.print("TEZZ KERNAL v0.1.1\n")
 
   vga.set_color(COLOR_LIGHT_CYAN, COLOR_BLACK)
   vga.print("     ██║   █████╗    ███╔╝   ███╔╝ ")
@@ -866,11 +876,7 @@ fn _cmd_reboot() -> int:
   if vfs.volume_status() == 1 && _cmd_sync() != 0: ret -1
   vga.set_color(COLOR_YELLOW, COLOR_BLACK)
   vga.print("\nRebooting...\n")
-  pit.sleep_ms(500)
-  // Trigger reboot via PS/2 controller (classic method)
-  sys.sys_outb(0x64, 0xFE)
-  while 1: 1
-  ret 0
+  ret tezz_reset()
 
 fn _cmd_shutdown() -> int:
   if vfs.volume_status() == 1 && _cmd_sync() != 0: ret -1
@@ -878,9 +884,9 @@ fn _cmd_shutdown() -> int:
   vga.print("\nShutting down... Goodbye!\n")
   pit.sleep_ms(500)
   // QEMU ACPI shutdown via port 0x604 (ACPI PM1a control)
-  sys.sys_outb(0x604, 0x2000)
+  sys_outw(0x604, 0x2000)
   // VirtualBox / Bochs
-  sys.sys_outb(0xB004, 0x2000)
+  sys_outw(0xB004, 0x2000)
   while 1: 1
   ret 0
 
@@ -970,7 +976,6 @@ fn _cmd_scale(s:int) -> int:
     vga.print("Usage: scale [1|2]\n  1 = 1x scale (160x50 compact)\n  2 = 2x scale (80x25 large)\n")
     ret 0
   vga.set_scale(s)
-  _print_prompt()
   ret 0
 
 fn _cmd_date() -> int:
@@ -1707,6 +1712,54 @@ fn _cmd_hexview(drive_str:str, lba_str:str) -> int:
   vga.print("\n")
   ret 0
 
+fn _ipv4(value:int) -> int:
+  shift:int = 24
+  while shift >= 0:
+    vga.print_int((value >> shift) & 255)
+    if shift > 0: vga.print(".")
+    shift -= 8
+  vga.print("\n")
+  ret 0
+
+fn _network() -> int:
+  state:int = tezz_net_info(0)
+  if state == 0:
+    vga.print("No supported Ethernet device. PCI network controllers:\n")
+    i:int = 0
+    count:int = 0
+    while i < pci.get_count():
+      if pci.get_class_id(i) == 2:
+        if pci.get_subclass_id(i) == 0: vga.print("Ethernet  ")
+        else if pci.get_subclass_id(i) == 128: vga.print("Wireless/other  ")
+        else: vga.print("Network  ")
+        vga.print(pci.get_vendor_name(pci.get_vendor_id(i)))
+        vga.print("  ")
+        vga.print_hex(pci.get_vendor_id(i),4)
+        vga.print(":")
+        vga.print_hex(pci.get_device_id(i),4)
+        vga.print("\n")
+        count += 1
+      i += 1
+    if count == 0: vga.print("None detected\n")
+    ret 0
+  vga.print("Intel 82540EM Ethernet   ")
+  if state == 1: ret vga.print("Cable disconnected\n")
+  if state == 2: ret vga.print("Getting an address via DHCP\n")
+  vga.print("Connected\nIPv4      ")
+  _ipv4(tezz_net_info(1))
+  vga.print("Gateway   ")
+  _ipv4(tezz_net_info(2))
+  vga.print("DNS       ")
+  _ipv4(tezz_net_info(3))
+  vga.print("Netmask   ")
+  _ipv4(tezz_net_info(4))
+  vga.print("RX frames ")
+  vga.print_int(tezz_net_info(5))
+  vga.print("  TX frames ")
+  vga.print_int(tezz_net_info(6))
+  vga.print("\n")
+  ret 0
+
 fn _dispatch(line:str) -> int:
   // Parse command word
   pos:int = _next_word(line, 0, &g_word0[0], MAX_ARG_LEN)
@@ -1740,6 +1793,9 @@ fn _dispatch(line:str) -> int:
   if _str_eq(cmd, "help") != 0:
     ret _cmd_help()
 
+  if _str_eq(cmd, "net") != 0 || _str_eq(cmd, "ipconfig") != 0:
+    ret _network()
+  if g_windowed != 0 && (_str_eq(cmd, "desktop") != 0 || _str_eq(cmd, "exit") != 0): ret 101
   if _str_eq(cmd, "desktop") != 0:
     if vga.is_fb() == 0:
       vga.print("Desktop requires a supported boot framebuffer.\n")
@@ -1755,7 +1811,6 @@ fn _dispatch(line:str) -> int:
 
   if _str_eq(cmd, "clear") != 0:
     vga.clear()
-    _print_prompt()
     ret 0
 
   if _str_eq(cmd, "version") != 0:
@@ -1934,7 +1989,7 @@ fn _handle_mouse() -> int:
 
   // 1. Mouse wheel / touchpad: scroll terminal output history!
   if ev.scroll != 0:
-    if ev.scroll > 0:
+    if ev.scroll < 0:
       vga.scroll_view(3)
     else:
       vga.scroll_view(0 - 3)
@@ -1959,6 +2014,7 @@ fn _handle_mouse() -> int:
   ret 0
 
 fn run() -> int:
+  g_windowed = 0
   vfs.set_create_uid(g_current_uid)
   vga.set_color(g_fg, g_bg)
 
@@ -1992,13 +2048,29 @@ fn run() -> int:
     kc:int = ev.keycode
     mods:int = ev.modifiers
 
+    handle_key(kc,mods)
+  ret 0
+
+fn begin_window() -> int:
+  g_windowed = 1
+  vfs.set_create_uid(g_current_uid)
+  vga.set_color(COLOR_LIGHT_CYAN, COLOR_BLACK)
+  vga.print("TezzShell    Type 'help' for commands. Esc returns to the desktop.\n\n")
+  g_input_len = 0
+  g_cursor = 0
+  _print_prompt()
+  ret 0
+
+fn handle_key(kc:int, mods:int) -> int:
+    if vga.get_scroll_offset() > 0 && kc != KEY_PGUP && kc != KEY_PGDN:
+      vga.scroll_to_bottom()
     if kc == KEY_PGUP:
       vga.page_up()
-      continue
+      ret 0
 
     if kc == KEY_PGDN:
       vga.page_down()
-      continue
+      ret 0
 
     // ── Ctrl combinations ──
     if (mods & MOD_CTRL) != 0:
@@ -2006,17 +2078,22 @@ fn run() -> int:
         vga.clear()
         _print_prompt()
         _redraw_input()
-        continue
+        ret 0
       if kc == 99 || kc == 67:    // Ctrl+C
         vga.print("^C\n")
         g_input_len = 0
         g_cursor    = 0
         _print_prompt()
-        continue
+        ret 0
       if kc == 100 || kc == 68:   // Ctrl+D
         vga.print("^D\n")
+        if g_windowed != 0:
+          g_input_len = 0
+          g_cursor = 0
+          _print_prompt()
+          ret 1
         _cmd_shutdown()
-        continue
+        ret 0
 
     // ── Enter ──
     if kc == KEY_ENTER:
@@ -2026,11 +2103,16 @@ fn run() -> int:
       if g_input_len > 0:
         line:str = _buf_to_str(&g_input[0], g_input_len)
         _hist_push(line)
-        _dispatch(line)
+        result:int = _dispatch(line)
+        if result == 101:
+          g_input_len = 0
+          g_cursor = 0
+          _print_prompt()
+          ret 1
       g_input_len = 0
       g_cursor    = 0
       _print_prompt()
-      continue
+      ret 0
 
     // ── Backspace ──
     if kc == KEY_BACKSPACE:
@@ -2043,7 +2125,7 @@ fn run() -> int:
         g_input_len = g_input_len - 1
         g_cursor    = g_cursor - 1
         _redraw_input()
-      continue
+      ret 0
 
     // ── Delete ──
     if kc == KEY_DEL:
@@ -2054,53 +2136,53 @@ fn run() -> int:
           i = i + 1
         g_input_len = g_input_len - 1
         _redraw_input()
-      continue
+      ret 0
 
     // ── Arrow keys ──
     if kc == KEY_LEFT:
       if g_cursor > 0:
         g_cursor = g_cursor - 1
-        vga.cursor_set(vga.cursor_row(), g_prompt_len + g_cursor)
-      continue
+        _redraw_input()
+      ret 0
 
     if kc == KEY_RIGHT:
       if g_cursor < g_input_len:
         g_cursor = g_cursor + 1
-        vga.cursor_set(vga.cursor_row(), g_prompt_len + g_cursor)
-      continue
+        _redraw_input()
+      ret 0
 
     if kc == KEY_HOME:
       g_cursor = 0
-      vga.cursor_set(vga.cursor_row(), g_prompt_len)
-      continue
+      _redraw_input()
+      ret 0
 
     if kc == KEY_END:
       if vga.get_scroll_offset() > 0:
         vga.scroll_to_bottom()
       g_cursor = g_input_len
-      vga.cursor_set(vga.cursor_row(), g_prompt_len + g_cursor)
-      continue
+      _redraw_input()
+      ret 0
 
     // ── History navigation ──
     if kc == KEY_UP:
       if _hist_prev() != 0: _redraw_input()
-      continue
+      ret 0
 
     if kc == KEY_DOWN:
       if _hist_next() != 0: _redraw_input()
-      continue
+      ret 0
 
     // ── Tab completion ──
     if kc == KEY_TAB:
       _tab_complete()
-      continue
+      ret 0
 
     // ── Escape (clear line) ──
     if kc == KEY_ESC:
       g_input_len = 0
       g_cursor    = 0
       _redraw_input()
-      continue
+      ret 0
 
     // ── Printable character ──
     if kc >= 32 && kc <= 126:
@@ -2115,6 +2197,6 @@ fn run() -> int:
         g_input_len = g_input_len + 1
         g_cursor    = g_cursor + 1
         _redraw_input()
-      continue
+      ret 0
 
-  ret 0
+    ret 0

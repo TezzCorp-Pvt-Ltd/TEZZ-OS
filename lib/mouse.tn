@@ -261,9 +261,9 @@ fn inject_relative(dx:int, dy:int, new_buttons:int, scroll:int) -> int:
     g_mouse_px = g_mouse_px + dx
     g_mouse_py = g_mouse_py + dy
     if g_mouse_px < 0: g_mouse_px = 0
-    if g_mouse_px >= fb.width() - 12: g_mouse_px = fb.width() - 12
+    if g_mouse_px >= fb.screen_width() - 1: g_mouse_px = fb.screen_width() - 1
     if g_mouse_py < 0: g_mouse_py = 0
-    if g_mouse_py >= fb.height() - 16: g_mouse_py = fb.height() - 16
+    if g_mouse_py >= fb.screen_height() - 1: g_mouse_py = fb.screen_height() - 1
     g_mouse_x = g_mouse_px / 8
     g_mouse_y = g_mouse_py / 16
   else:

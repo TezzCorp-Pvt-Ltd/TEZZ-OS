@@ -21,6 +21,7 @@ import "pmem"
 import "mouse"
 import "vga"
 import "serial"
+import "vfs"
 
 static let g_inited:int = 0
 
@@ -247,6 +248,14 @@ fn print_lsblk() -> int:
   vga.set_color(11, 0)
   vga.print("NAME        MAJ:MIN RM   SIZE RO TYPE  MOUNTPOINT  MODEL\n")
   vga.print("──────────────────────────────────────────────────────────────────────────────\n")
+
+  vga.set_color(15, 0)
+  if vfs.volume_status() == 1:
+    vga.print("tezzfs         -    -      -  0 fs    /home       TEZZFS (AHCI)\n")
+  else if vfs.volume_status() < 0:
+    vga.print("home           -    -      -  - fs    /home       Storage unavailable\n")
+  else:
+    vga.print("ramfs          -    -      -  0 fs    /home       Session memory\n")
 
   d:int = 0
   while d < 4:

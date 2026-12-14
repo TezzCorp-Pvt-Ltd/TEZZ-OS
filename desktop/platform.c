@@ -27,6 +27,7 @@ extern const char *NOVA_ABI vfs__vfs_read_file(const char *);
 extern int64_t NOVA_ABI vfs__volume_status(void);
 extern int64_t NOVA_ABI vfs__sync(void);
 extern int nova_desktop_main(void);
+extern int64_t NOVA_ABI fb__init(int64_t,int64_t,int64_t,int64_t,int64_t);
 
 typedef struct { int64_t key, modifiers, pressed, raw; } Key;
 typedef struct { int64_t x, y, dx, dy, buttons, wheel, moved, px, py; } Mouse;
@@ -39,7 +40,8 @@ enum { PAGE = 4096, ARENA = 2 * 1024 * 1024, CURSOR_W = 11, CURSOR_H = 16 };
 typedef struct { unsigned bits, shift; uint32_t max; } Channel;
 static Channel red, green, blue;
 static TnGuiScanout scanout;
-static uint32_t *backbuffer;
+static uint32_t *backbuffer, *wallpaper;
+static void render_wallpaper(void);
 static int mouse_x, mouse_y, buttons, shown_x, shown_y, pointer_drawn, repaint_pointer;
 static Event pending[5];
 static unsigned first, last, input_turn;
@@ -77,6 +79,7 @@ static uint32_t pack(uint32_t value, Channel c){
 
 int64_t NOVA_ABI nova_console_color(int64_t color){
     uint32_t pixel = (uint32_t)color;
+    if(backbuffer) return pixel;
     if(scanout.red == 0xff0000 && scanout.green == 0xff00 && scanout.blue == 0xff)
         return pixel;
     return pack((pixel >> 16) & 255u, red) | pack((pixel >> 8) & 255u, green) |
@@ -102,7 +105,7 @@ static int virtual_key(int64_t key){
 static void queue_key(const Key *key){
     int code = virtual_key(key->key);
     int mods = (int)key->modifiers & 7;
-    if(code) queue_event(key->pressed ? KEY : KEY_UP, code, mods, 0);
+    if(code) queue_event(key->pressed ? KEY : KEY_UP, code, mods, (int)key->key);
     if(key->pressed && !(mods & 6) && key->key >= 32 && key->key < 127)
         queue_event(TEXT, (int)key->key, mods, 0);
 }
@@ -188,6 +191,7 @@ int64_t nova_desktop_present(int64_t x, int64_t y, int64_t width, int64_t height
 }
 
 int64_t nova_desktop_pointer(void){
+    if(!pointer_drawn) serial__log("Desktop", "First frame");
     if(!repaint_pointer && pointer_drawn && shown_x == mouse_x && shown_y == mouse_y) return 0;
     if(pointer_drawn && (shown_x != mouse_x || shown_y != mouse_y)){
         unsigned width = scanout.width - shown_x, height = scanout.height - shown_y;
@@ -217,7 +221,9 @@ int64_t nova_desktop_pointer(void){
 
 int64_t nova_desktop_micros(void){ return pit__uptime_ms() * 1000; }
 
+extern void tezz_net_poll(void);
 void nova_desktop_wait(int64_t timeout){
+    tezz_net_poll();
     if(timeout != 0) pit__idle();
 }
 
@@ -235,15 +241,17 @@ int64_t nova_desktop_run(void){
     if(!scanout.pixels || backbuffer) return -1;
     size_t screen_bytes = (size_t)scanout.width * scanout.height * 4;
     size_t screen_pages = (screen_bytes + PAGE - 1) / PAGE;
-    size_t pages = screen_pages + ARENA / PAGE;
+    size_t pages = 2 * screen_pages + ARENA / PAGE;
     int64_t physical = pmem__alloc_n(pages);
     if(physical < 0) return -2;
     void *storage = (void *)(uintptr_t)vmem__phys_to_virt(physical);
-    if(tn_gui_surface_heap_install((char *)storage + screen_pages * PAGE, ARENA)){
+    if(tn_gui_surface_heap_install((char *)storage + 2 * screen_pages * PAGE, ARENA)){
         pmem__free_n(physical, pages);
         return -2;
     }
     backbuffer = storage;
+    wallpaper = backbuffer + screen_pages * (PAGE / 4);
+    render_wallpaper();
     first = last = input_turn = 0;
     pointer_drawn = repaint_pointer = 0;
     mouse_x = bound(mouse__pixel_x(), scanout.width);
@@ -254,6 +262,7 @@ int64_t nova_desktop_run(void){
     serial__log("Desktop", "Session starting");
     int status = nova_desktop_main();
     backbuffer = 0;
+    fb__init(g_bootinfo.address,g_bootinfo.width,g_bootinfo.height,g_bootinfo.pitch,g_bootinfo.bpp);
     if(tn_gui_surface_heap_reset()){
         serial__log("Desktop", "GUI arena still has allocations");
         return -3;
@@ -269,4 +278,200 @@ _Noreturn void tn_hw_finish(int64_t code){
     (void)code;
     serial__log("PANIC", "Freestanding runtime stopped");
     for(;;) __asm__ volatile("cli; hlt" ::: "memory");
+}
+
+// The compositor owns the pixels. The same TezzShell dispatcher serves
+// the window and the fallback console, with the kernel's Win64 calling ABI.
+extern int64_t NOVA_ABI fb__bind_terminal(int64_t,int64_t,int64_t);
+extern int64_t NOVA_ABI fb__clear(void);
+extern int64_t NOVA_ABI fb__cursor_show(void);
+extern int64_t NOVA_ABI fb__cursor_hide(void);
+extern int64_t NOVA_ABI fb__scroll_view(int64_t);
+extern int64_t NOVA_ABI fb__get_scroll_offset(void);
+extern int64_t NOVA_ABI fb__max_scroll(void);
+extern int64_t NOVA_ABI fb__handle_scrollbar_click(int64_t,int64_t);
+extern int64_t NOVA_ABI fb__scrollbar_release(void);
+extern int64_t NOVA_ABI shell__handle_key(int64_t,int64_t);
+extern int64_t NOVA_ABI shell__begin_window(void);
+extern int64_t NOVA_ABI shell___redraw_input(void);
+extern int64_t NOVA_ABI rtc__get_hour(void), NOVA_ABI rtc__get_minute(void);
+extern int64_t NOVA_ABI shell___cmd_reboot(void);
+extern int64_t NOVA_ABI tezz_net_info(int64_t);
+
+
+int64_t tezz_desktop_restart(void){return shell___cmd_reboot();}
+int64_t tezz_storage(void){ return vfs__volume_status(); }
+int64_t tezz_link(void){ return tezz_net_info(0); }
+const char *tezz_clock(void){
+    static char stamp[]="00:00";
+    unsigned hour=rtc__get_hour()%24, minute=rtc__get_minute()%60;
+    stamp[0]='0'+hour/10; stamp[1]='0'+hour%10;
+    stamp[3]='0'+minute/10; stamp[4]='0'+minute%10;
+    return stamp;
+}
+int64_t NOVA_ABI tezz_glyph(uintptr_t address,int64_t pitch,const uint8_t *mask,
+                            uint32_t fg,uint32_t bg,int64_t scale){
+    for(int y=0;y<16;y++){
+        uint32_t *line=(void*)address;
+        for(int x=0;x<8;x++){
+            uint32_t color=mask[y]&(128>>x)?fg:bg;
+            if(scale==1) line[x]=color;
+            else {
+                uint32_t *second=(void*)(address+pitch);
+                line[2*x]=line[2*x+1]=second[2*x]=second[2*x+1]=color;
+            }
+        }
+        address+=pitch*scale;
+    }
+    return 0;
+}
+extern int64_t NOVA_ABI fb__scroll_edge(uintptr_t, int64_t);
+extern int64_t NOVA_ABI fb__scale(void), NOVA_ABI fb__cols(void), NOVA_ABI fb__rows(void);
+extern int64_t NOVA_ABI fb__redraw_view(void);
+static int scroll_target, direction, remaining;
+static uint32_t *terminal, edge_row[160*16*32];
+static int stride;
+static void finish_slide(void){
+    if(remaining)fb__redraw_view();
+    remaining=0;
+}
+static int64_t next_scroll;
+int64_t tezz_terminal_bind(uintptr_t addr,int64_t width,int64_t height,int64_t first_open){
+    if(fb__bind_terminal(addr,width,height)<0) return -1;
+    stride=width;
+    terminal=(uint32_t *)addr;
+    scroll_target=remaining=0;
+    if(first_open){
+        fb__clear();
+        shell__begin_window();
+    }else shell___redraw_input();
+    fb__cursor_show();
+    return 0;
+}
+int64_t tezz_terminal_input(const Event *e){
+    if(e->kind==KEY){
+        finish_slide();
+        fb__cursor_hide();
+        int result=shell__handle_key(e->data,e->modifiers);
+        scroll_target=fb__get_scroll_offset();
+        if(!scroll_target) fb__cursor_show();
+        return result?2:1;
+    }
+    if(e->kind==SCROLL){
+        scroll_target-=e->data/40;
+        if(scroll_target<0)scroll_target=0;
+        if(scroll_target>fb__max_scroll())scroll_target=fb__max_scroll();
+    }
+    if(e->kind==BUTTON || e->kind==POINTER){
+        if(!(e->buttons&1))fb__scrollbar_release();
+        else if(fb__handle_scrollbar_click(e->x,e->y)){
+            finish_slide();
+            scroll_target=fb__get_scroll_offset();
+            return 1;
+        }
+    }
+    return 0;
+}
+// Move only the text columns, in overlap-safe row order. The scrollbar
+// and any partial bottom line stay stationary. Catch up on long bursts.
+static inline void copy_pixels(uint32_t *dst,const uint32_t *src,size_t n){
+    __asm__ volatile("rep movsl":"+D"(dst),"+S"(src),"+c"(n)::"memory");
+}
+int64_t tezz_terminal_tick(void){
+    int delta=scroll_target-fb__get_scroll_offset();
+    if(!remaining && !delta)return 0;
+    int64_t now=pit__uptime_ms();
+    if(now<next_scroll)return 0;
+    next_scroll=now+8;
+    int scale=fb__scale(),cols=fb__cols()*8*scale,unit=16*scale,height=fb__rows()*unit;
+    if(!remaining){
+        fb__cursor_hide();
+        if(delta>6 || delta< -6){
+            fb__scroll_view(delta/3);
+            return 1;
+        }
+        direction=delta>0?1:-1;
+        if(fb__scroll_edge((uintptr_t)edge_row,direction)<0){
+            scroll_target=fb__get_scroll_offset();
+            return 0;
+        }
+        remaining=unit;
+    }
+    int step=4*scale;
+    if(direction>0){
+        for(int y=height-1;y>=step;y--)
+            copy_pixels(terminal+y*stride,terminal+(y-step)*stride,cols);
+        for(int y=0;y<step;y++)
+            copy_pixels(terminal+y*stride,edge_row+(remaining-step+y)*cols,cols);
+    }else{
+        for(int y=0;y<height-step;y++)
+            copy_pixels(terminal+y*stride,terminal+(y+step)*stride,cols);
+        for(int y=0;y<step;y++)
+            copy_pixels(terminal+(height-step+y)*stride,edge_row+(unit-remaining+y)*cols,cols);
+    }
+    remaining-=step;
+    if(!remaining && !fb__get_scroll_offset())fb__cursor_show();
+    return 1;
+}
+
+static inline void out8(uint16_t port,uint8_t value){
+    __asm__ volatile("outb %0,%1"::"a"(value),"Nd"(port):"memory");
+}
+static inline uint8_t in8(uint16_t port){
+    uint8_t v;
+    __asm__ volatile("inb %1,%0":"=a"(v):"Nd"(port));
+    return v;
+}
+static void reset_delay(void){
+    for(unsigned i=0;i<1000000;i++)__asm__ volatile("pause");
+}
+_Noreturn int64_t NOVA_ABI tezz_reset(void){
+    serial__log("Power","Restart requested");
+    __asm__ volatile("cli");
+    // Assert SYS_RST before changing RST_CPU from 0 to 1.
+    out8(0xcf9,2);
+    out8(0xcf9,6);
+    reset_delay();
+    for(unsigned i=0;i<65536 && (in8(0x64)&2);i++) __asm__ volatile("pause");
+    if(!(in8(0x64)&2))out8(0x64,0xfe);
+    reset_delay();
+    // Last resort when neither reset controller is present.
+    const struct __attribute__((packed)){uint16_t limit;uint64_t address;} empty={0,0};
+    __asm__ volatile("lidt %0; ud2"::"m"(empty):"memory");
+    __builtin_unreachable();
+}
+
+// Rasterize once. Dragging, scrolling and caret paint only copy damaged spans.
+static uint32_t shade(uint32_t a,uint32_t b,int t){
+    if(t<=0)return a;
+    if(t>=256)return b;
+    uint32_t rb=(((a&0xff00ff)*(256-t)+(b&0xff00ff)*t)>>8)&0xff00ff;
+    return rb | ((((a&0xff00)*(256-t)+(b&0xff00)*t)>>8)&0xff00);
+}
+static void render_wallpaper(void){
+    for(int i=0;i<scanout.width;i++){
+        int t=i*1024/scanout.width;
+        int a=t-250,b=t-830;
+        int edge[]={390+(t-90)*(t-90)/2200,620-b*b/1800,650+a*a/2200,940-b*b/2000};
+        const uint32_t top[]={0x81D9EE,0x3988D8,0x3668B7,0x214A8B};
+        const uint32_t base[]={0x3263C1,0x224492,0x142E6A,0x0C204E};
+        for(int j=0;j<scanout.height;j++){
+            int v=j*1024/scanout.height;
+            int light=260-((t-780)*(t-780)+(v-390)*(v-390))/2150;
+            uint32_t rgb=shade(0x131D52,0x59BEEE,light);
+            for(int k=0;k<4;k++){
+                int depth=v-edge[k];
+                if(depth>=0)rgb=shade(top[k],base[k],depth+((k&1)?t:1024-t)/8);
+            }
+            wallpaper[(size_t)j*scanout.width+i]=rgb;
+        }
+    }
+}
+int64_t tezz_wallpaper(int64_t x,int64_t y,int64_t width,int64_t height){
+    if(x<0||y<0||width<0||height<0||x+width>scanout.width||y+height>scanout.height)return -1;
+    for(int j=y;j<y+height;j++){
+        size_t offset=(size_t)j*scanout.width+x;
+        __builtin_memcpy(backbuffer+offset,wallpaper+offset,width*4);
+    }
+    return 0;
 }

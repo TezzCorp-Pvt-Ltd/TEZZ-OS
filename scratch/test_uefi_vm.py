@@ -36,7 +36,7 @@ class Guest:
             raise RuntimeError("QEMU exited")
         return response
 
-    def call(self, name, **arguments):
+    def call(self, name, /, **arguments):
         message = json.dumps({"execute": name, "arguments": arguments}).encode()
         self.process.stdin.write(message + b"\n")
         self.process.stdin.flush()
@@ -125,7 +125,7 @@ def region(frame, x, y, width, height):
 
 
 def verify(guest, usb, empty_usb, loader):
-    guest.until(lambda: "Type 'help'" in guest.log(), "TEZZOS shell startup")
+    guest.until(lambda: "[Desktop] First frame" in guest.log(), "GUI boot")
     assert "[TEZZ KERNAL] Boot sequence started" in guest.log()
     assert f"[Boot] {loader}" in guest.log(), guest.log()
     assert "PIT timer delivery verified" in guest.log(), "TEZZOS did not receive a hardware timer IRQ"
@@ -137,9 +137,6 @@ def verify(guest, usb, empty_usb, loader):
             guest.until(lambda: "xHCI boot mouse attached" in guest.log(), "mouse on initially empty controller")
         assert "xHCI boot keyboard attached" in guest.log(), guest.log()
         assert "xHCI boot mouse attached" in guest.log(), guest.log()
-    guest.capture("shell-start")
-    guest.type("desktop\n")
-    guest.until(lambda: guest.capture()[2][:3] == bytes.fromhex("0c1722"), "desktop paint")
     width, height, _ = guest.capture()
     panel_width = min(width - 24, 560)
     left = (width - panel_width) // 2 + 16
@@ -185,24 +182,24 @@ def verify(guest, usb, empty_usb, loader):
     guest.button(False)
     guest.until(lambda: region(guest.capture(), *inside_extension) == region(typed, *inside_extension), "restored Notes bounds")
     guest.key("alt", "f10")
-    guest.until(lambda: region(guest.capture(), 0, 0, 4, 4) == bytes.fromhex("235d58") * 16, "maximized Notes title bar")
+    guest.until(lambda: region(guest.capture(), 0, 0, 4, 4) == bytes.fromhex("263f62") * 16, "maximized Notes title bar")
     maximized = (28 + 10, 28 + 86, 120, 32)
     assert bytes.fromhex("eaf3fc") in region(guest.capture("desktop-maximized"), *maximized), "Maximize lost editor text"
     guest.key("alt", "f9")
-    guest.until(lambda: region(guest.capture(), 0, 0, 4, 4) == bytes.fromhex("0c1722") * 16, "minimized Notes")
+    guest.until(lambda: region(guest.capture(), 0, 0, 4, 4) == region(initial, 0, 0, 4, 4), "minimized Notes")
     guest.key("f2")
     guest.key("alt", "f9")
-    task_mark = (12, height - 6, 18, 2)
-    guest.until(lambda: region(guest.capture(), *task_mark) == bytes.fromhex("87b6b4") * 36, "both views minimized")
-    guest.move_to(40, height - 15, width, height)
+    task_mark = (60, height - 26, 18, 2)
+    guest.until(lambda: region(guest.capture(), *task_mark) == bytes.fromhex("101d30") * 36, "both views minimized")
+    guest.move_to(90, height - 15, width, height)
     guest.click()
-    guest.until(lambda: region(guest.capture(), 0, 0, 4, 4) == bytes.fromhex("235d58") * 16, "taskbar restores maximized Notes")
+    guest.until(lambda: region(guest.capture(), 0, 0, 4, 4) == bytes.fromhex("263f62") * 16, "taskbar restores maximized Notes")
     guest.key("alt", "f10")
-    guest.until(lambda: region(guest.capture(), 0, 0, 4, 4) == bytes.fromhex("0c1722") * 16, "restore previous Notes bounds")
+    guest.until(lambda: region(guest.capture(), 0, 0, 4, 4) == region(initial, 0, 0, 4, 4), "restore previous Notes bounds")
     typed = guest.capture("desktop-restored-size")
     view_left = (width - min(width, 584)) // 2
     system_x = min(width - min(width, 362), view_left + 112)
-    system_y = min(height - 166, top + 42)
+    system_y = min(height - 180, top + 42)
     sample = (system_x + 3, system_y + 4, 8, 6)
     system_color = bytes.fromhex("1b2d3f") * 48
     guest.key("f2")
@@ -211,7 +208,7 @@ def verify(guest, usb, empty_usb, loader):
     guest.key("alt", "tab")
     guest.until(lambda: region(guest.capture(), *sample) == region(typed, *sample), "Alt+Tab raises Notes")
     assert region(guest.capture(), *field) == region(typed, *field), "Keyboard input leaked to the background editor"
-    guest.move_to(120, height - 15, width, height)
+    guest.move_to(210, height - 15, width, height)
     guest.click()
     guest.until(lambda: region(guest.capture(), *sample) == system_color, "taskbar raises System")
     guest.move_to(system_x + 50, system_y - 14, width, height)
@@ -238,29 +235,58 @@ def verify(guest, usb, empty_usb, loader):
     before_save = guest.capture()
     guest.click()
     guest.until(lambda: region(guest.capture(), *status_area) != region(before_save, *status_area), "mouse save")
-    guest.capture("desktop-saved")
+    saved = guest.capture("desktop-saved")
     guest.move(half + 10 if half + 10 < 180 else 180, 0)
     if half + 10 >= 180:
         guest.move(half + 10 - 180, 0)
     guest.click()
-    guest.until(lambda: guest.log().count("Returned to shell") == 1, "mouse close")
+    guest.until(lambda: region(guest.capture(), *field) != region(saved, *field), "mouse opens Terminal")
     guest.type("cat /home/desktop-note.txt\n")
     guest.until(lambda: "\nnova42\n" in guest.log().replace("\r", ""), "saved VFS note")
     guest.type("desktop\n")
-    guest.until(lambda: guest.capture()[2][:3] == bytes.fromhex("0c1722"), "second desktop session")
-    restored = guest.capture("desktop-reopened")
-    assert region(restored, *field) != region(initial, *field), "The VFS note failed to reload"
-    guest.key("esc")
-    guest.until(lambda: guest.log().count("Returned to shell") == 2, "keyboard close")
-    assert guest.log().count("PIT woke the desktop") == 2
-    if not usb:
-        assert "i8042 delivered desktop input" in guest.log(), guest.log()
+    guest.until(lambda: region(guest.capture(), *field) == region(saved, *field), "return to Notes")
+    guest.capture("desktop-reopened")
+    guest.key("f1")
+    guest.type("cd /home\n")
+    guest.until(lambda: "tezz:/home$" in guest.log(), "changed prompt")
+    prompts = guest.log().count("tezz:/home$")
+    guest.type("clear\n")
+    guest.until(lambda: guest.log().count("tezz:/home$") > prompts, "clear prompt")
+    cleared = guest.capture("terminal-clear")
+    assert guest.log().count("tezz:/home$") == prompts + 1, "duplicate prompt"
+    guest.type("clear\n")
+    guest.until(lambda: guest.log().count("tezz:/home$") > prompts + 1, "second clear")
+    assert guest.log().count("tezz:/home$") == prompts + 2
+    content = (0, 0, width, height - 44)
+    assert region(cleared, *content) == region(guest.capture(), *content), "clear did not restore the same frame"
+    assert "Returned to shell" not in guest.log() and "Session failed" not in guest.log()
     guest.type("echo desktop-ok\n")
     guest.until(lambda: "\ndesktop-ok\n" in guest.log().replace("\r", ""), "responsive restored shell")
     guest.capture("shell-restored")
+    guest.type("help\n")
+    guest.until(lambda: "Ctrl+D" in guest.log(), "terminal history")
+    sleep(0.4)
+    live = guest.capture("live")
+    text_rect = (width//2 - 240, height//2 - 140, 480, 280)
+    def wheel(button):
+        guest.call("input-send-event", events=[
+            {"type": "btn", "data": {"button": button, "down": pressed}}
+            for pressed in (True, False)])
+        sleep(0.65)
+    if not usb:
+        wheel("wheel-up")
+        assert region(guest.capture("scroll-up"), *text_rect) != region(live, *text_rect), "PS/2 wheel up"
+        wheel("wheel-down")
+        assert region(guest.capture("scroll-down"), *text_rect) == region(live, *text_rect), "PS/2 wheel return"
+    guest.key("pgup")
+    sleep(0.25)
+    assert region(guest.capture(), *text_rect) != region(live, *text_rect), "Page Up"
+    guest.key("pgdn")
+    sleep(0.25)
+    assert region(guest.capture(), *text_rect) == region(live, *text_rect), "Page Down"
     guest.type("version\n")
     guest.until(lambda: "TezzNative v1.0.0" in guest.log(), "current compiler version")
-    guest.until(lambda: "Kernel       : TEZZ KERNAL v0.1.0" in guest.log(), "kernel name")
+    guest.until(lambda: "Kernel       : TEZZ KERNAL v0.1.1" in guest.log(), "kernel name")
     guest.type("cat /boot/kernel.info\n")
     guest.until(lambda: "Image        : /boot/tezz-kernal.elf" in guest.log(), "kernel image path")
     guest.until(lambda: f"Bootloader   : {loader}" in guest.log(), "boot metadata")
@@ -281,6 +307,10 @@ def main():
     args.add_argument("--vars", type=Path)
     args.add_argument("--secure-boot", action="store_true", help="Run with OVMF SMM Secure Boot and enrolled UEFI variables")
     args.add_argument("--expect-secure-rejection", choices=("firmware", "external-kernel"))
+    args.add_argument("--ethernet", action="store_true", help="Exercise 82540EM DHCP and link recovery")
+    args.add_argument("--menu-restart", action="store_true", help="Check the two-click restart command")
+    args.add_argument("--inventory", action="store_true", help="Report an unbound 82574L without enabling its driver")
+    args.add_argument("--restart", action="store_true", help="Require a second guest desktop after reboot")
     args.add_argument("--storage", type=Path, help="Attach a writable raw SATA TEZZFS image")
     media = args.add_mutually_exclusive_group()
     media.add_argument("--disk", action="store_true")
@@ -312,6 +342,16 @@ def main():
         "-qmp", "stdio", "-monitor", "none", "-display", "none", "-no-reboot",
         "-serial", "file:" + serial.as_posix(), "-vga", "std",
     ]
+    if settings.restart or settings.menu_restart:
+        command.remove("-no-reboot")
+    if settings.inventory:
+        if settings.ethernet or settings.secure_boot:
+            args.error("--inventory requires a single unbound adapter")
+        command += ["-netdev","user,id=net0,restrict=on","-device","e1000e,netdev=net0"]
+    if settings.ethernet:
+        if settings.secure_boot:
+            args.error("Secure Boot test runs offline")
+        command += ["-netdev", "user,id=switch0,restrict=on", "-device", "e1000,netdev=switch0,id=wired"]
     if settings.usb or settings.usb_storage:
         command += ["-device", "qemu-xhci,id=xhci"]
         if settings.usb and not settings.empty_usb:
@@ -361,6 +401,35 @@ def main():
                     if settings.storage:
                         guest.until(lambda: "[TEZZFS] Mounted persistent /home" in guest.log(), "TEZZFS mount")
                     verify(guest, settings.usb, settings.empty_usb, loader)
+                    if settings.ethernet:
+                        guest.until(lambda: "DHCP lease acquired" in guest.log(), "DHCP")
+                        guest.type("net\n")
+                        guest.until(lambda: "IPv4      10.0.2.15" in guest.log(), "assigned address")
+                        guest.call("set_link", name="wired", up=False)
+                        sleep(0.5)
+                        leases = guest.log().count("DHCP lease acquired")
+                        guest.call("set_link", name="wired", up=True)
+                        guest.until(lambda: guest.log().count("DHCP lease acquired") > leases, "DHCP reconnect")
+                    if settings.inventory:
+                        guest.type("net\n")
+                        guest.until(lambda: "0x8086:0x10D3" in guest.log(), "PCI controller IDs")
+                        guest.capture("network-inventory")
+                    if settings.menu_restart:
+                        w, h, _ = guest.capture()
+                        guest.move_to(24, h - 22, w, h)
+                        guest.click()
+                        guest.capture("start-menu")
+                        guest.move(30, -48)
+                        guest.click()
+                        guest.capture("restart-confirmation")
+                        assert "[Power] Restart requested" not in guest.log()
+                        guest.click()
+                    elif settings.restart:
+                        guest.type("reboot\n")
+                    if settings.restart or settings.menu_restart:
+                        guest.until(lambda: "[Power] Restart requested" in guest.log(), "guest reset")
+                        guest.until(lambda: guest.log().count("[Desktop] First frame") == 2, "second desktop")
+                        guest.capture("rebooted")
             finally:
                 if process.poll() is None:
                     process.terminate()
@@ -384,8 +453,13 @@ def main():
                                  "overlap", "focus isolation", "Alt+Tab", "taskbar", "window drag, cancellation and close",
                                  "resize outline, cancellation, and preserved text",
                                  "minimize, maximize, taskbar restore, and preserved editor contents",
-                                 "VFS save and reload", "reopen", "keyboard exit", "shell restore",
+                                 "VFS save and read", "F1 Terminal", "repeated clear", "desktop return",
                                  "SDK and framebuffer reporting", "TEZZ KERNAL name and image path", "package failure status"] +
+                                (["keyboard scroll"] if settings.usb else ["keyboard and PS/2 wheel scroll"]) +
+                                (["DHCP reconnect"] if settings.ethernet else []) +
+                                (["unbound Ethernet PCI IDs"] if settings.inventory else []) +
+                                (["Start menu restart confirmation"] if settings.menu_restart else []) +
+                                (["guest reboot to desktop"] if settings.restart or settings.menu_restart else []) +
                                 (["xHCI keyboard and mouse hotplug with held input"] if settings.usb else []) +
                                 (["initially empty xHCI controller"] if settings.empty_usb else [])}, indent=2))
 

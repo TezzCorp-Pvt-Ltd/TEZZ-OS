@@ -1,4 +1,4 @@
-// Console geometry comes from the validated Limine framebuffer handoff.
+// Console geometry comes from the validated UEFI or Limine framebuffer handoff.
 import "pci"
 import "fb"
 
@@ -19,8 +19,8 @@ fn init() -> int:
 fn get_vendor() -> str: ret g_vendor
 fn get_model() -> str: ret g_model
 fn get_vram_mb() -> int: ret 0
-fn get_width() -> int: ret fb.width()
-fn get_height() -> int: ret fb.height()
+fn get_width() -> int: ret fb.screen_width()
+fn get_height() -> int: ret fb.screen_height()
 fn get_bpp() -> int:
   if fb.is_active() != 0: ret 32
   ret 0

@@ -59,8 +59,8 @@ try {
     $common = @($triple, "-std=c11", "-O2", "-flto", "-mcmodel=kernel", "-mno-red-zone",
         "-ffreestanding", "-fno-pie", "-fno-stack-protector", "-fno-unwind-tables",
         "-fno-asynchronous-unwind-tables", "-I", $runtime, "-DTN_MINIC_HOSTED_C_ABI=1")
-    $sources = @($desktop, "desktop/platform.c", "drivers/xhci.c", "drivers/ahci.c")
-    $sources += @("gui_scanout.c", "gui_surface_heap.c", "gui_bitmap_abi.c", "hardware/common/minic.c") |
+    $sources = @($desktop, "desktop/platform.c", "desktop/typography.c", "drivers/xhci.c", "drivers/ahci.c", "drivers/e1000.c")
+    $sources += @("gui_scanout.c", "gui_surface_heap.c", "hardware/common/minic.c") |
         ForEach-Object { Join-Path $runtime $_ }
     foreach ($source in $sources) {
         $object = Join-Path $out ("{0}.o" -f [IO.Path]::GetFileNameWithoutExtension($source))

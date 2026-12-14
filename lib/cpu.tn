@@ -140,6 +140,13 @@ fn init() -> int:
       g_has_rdrand     = (ecx & (1 << 30)) != 0
       g_has_hypervisor = (ecx & (1 << 31)) != 0
 
+  // Leaf 1 can advertise the APIC ID capacity rather than live threads.
+  if max_basic >= 11:
+    unsafe:
+      sys_cpuid(11, 1, &regs[0])
+      if ((regs[2] >> 8) & 255) == 2 && (regs[1] & 65535) > 0:
+        g_cores = regs[1] & 65535
+
   // 3. Extended CPUID: Brand String (Leaves 0x80000002 .. 0x80000004)
   unsafe:
     regs[0] = 0

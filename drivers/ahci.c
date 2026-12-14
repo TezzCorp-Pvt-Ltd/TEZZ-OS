@@ -137,7 +137,11 @@ static int configure_hba(unsigned index) {
 
 static int identify(volatile uint32_t *registers) {
     uint32_t link = registers[PORT_SSTS / 4];
-    if ((link & 15) != 3 || registers[PORT_SIG / 4] != 0x00000101) return -1;
+    if ((link & 15) != 3) return -1;
+    // A fast USB boot can leave a SATA device with no initial D2H FIS.
+    // Only accept an ATA signature after our own receive area is live.
+    uint32_t signature = registers[PORT_SIG / 4];
+    if (signature != 0x00000101 && signature != UINT32_MAX && signature != 0) return -1;
     if (registers[PORT_CI / 4] || registers[PORT_SACT / 4] || stop_port(registers)) return -1;
     memset(dma, 0, DATA_OFFSET);
     registers[PORT_CLB / 4] = (uint32_t)dma_phys;
@@ -147,8 +151,14 @@ static int identify(volatile uint32_t *registers) {
     registers[PORT_IE / 4] = 0;
     registers[PORT_SERR / 4] = UINT32_MAX;
     registers[PORT_CMD / 4] |= CMD_FRE;
-    registers[PORT_CMD / 4] |= CMD_ST;
     port = registers;
+    for (unsigned i = 0; i < 100000; ++i) {
+        signature = registers[PORT_SIG / 4];
+        if (signature != UINT32_MAX && signature != 0) break;
+        __asm__ volatile("pause");
+    }
+    if (signature != 0x00000101) return -1;
+    registers[PORT_CMD / 4] |= CMD_ST;
     if (command(ATA_IDENTIFY, 0, 1, NULL, 0)) return -1;
     const uint16_t *words = (const void *)(dma + DATA_OFFSET);
     /* LBA48, FLUSH CACHE EXT, and 512-byte logical sectors. */

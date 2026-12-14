@@ -4,12 +4,19 @@
 
 import "serial"
 
+extern fn tezz_glyph(line:int, pitch:int, glyph:int, fg:int, bg:int, scale:int) -> int
 extern fn get_font_glyph(ascii:int) -> int
 extern fn fb_put_pixel_32(addr:int, color:int) -> int
 extern fn fb_get_pixel_32(addr:int) -> int
 extern fn fb_fill_32(addr:int, count:int, color:int) -> int
 extern fn fb_copy_32(dst:int, src:int, count:int) -> int
 extern fn nova_console_color(rgb:int) -> int
+
+// Physical geometry is independent of the active console surface.
+static let g_screen_w:int = 0
+static let g_screen_h:int = 0
+fn screen_width() -> int: ret g_screen_w
+fn screen_height() -> int: ret g_screen_h
 
 static let g_fb_addr:int   = 0
 static let g_width:int     = 0
@@ -103,6 +110,7 @@ fn set_scale(s:int) -> int:
   g_cols  = (g_width - 16) / (8 * g_scale)
   if g_cols > HIST_COLS: g_cols = HIST_COLS
   g_rows  = g_height / (16 * g_scale)
+  if g_rows > HIST_ROWS: g_rows = HIST_ROWS
   g_head_row      = g_rows - 1
   g_total_lines   = g_rows
   g_scroll_offset = 0
@@ -112,6 +120,8 @@ fn set_scale(s:int) -> int:
 fn init(addr:int, width:int, height:int, pitch:int, bpp:int) -> int:
   if addr == 0 || width < 320 || height < 240 || bpp != 32 || pitch < width * 4: ret -1
   g_fb_addr = addr
+  g_screen_w = width
+  g_screen_h = height
   g_width   = width
   g_height  = height
   g_pitch   = pitch
@@ -120,6 +130,7 @@ fn init(addr:int, width:int, height:int, pitch:int, bpp:int) -> int:
   g_cols    = (width - 16) / 8
   if g_cols > HIST_COLS: g_cols = HIST_COLS
   g_rows    = height / 16
+  if g_rows > HIST_ROWS: g_rows = HIST_ROWS
   g_col     = 0
   g_row     = 0
   g_fg      = 15
@@ -152,37 +163,7 @@ fn _render_glyph(col:int, row:int, ch:int, fg_idx:int, bg_idx:int) -> int:
   bg:int = vga_to_rgb(bg_idx)
 
   glyph_addr:int = get_font_glyph(ch)
-  unsafe:
-    glyph:*char = glyph_addr as *char
-    r:int = 0
-    if g_scale == 1:
-      while r < 16:
-        bits:int = glyph[r] as int
-        line_addr:int = g_fb_addr + (py + r) * g_pitch + px * 4
-        c:int = 0
-        while c < 8:
-          if (bits & (128 >> c)) != 0:
-            fb_put_pixel_32(line_addr + c * 4, fg)
-          else:
-            fb_put_pixel_32(line_addr + c * 4, bg)
-          c = c + 1
-        r = r + 1
-    else:
-      while r < 16:
-        bits:int = glyph[r] as int
-        line_addr0:int = g_fb_addr + (py + r * 2) * g_pitch + px * 4
-        line_addr1:int = line_addr0 + g_pitch
-        c:int = 0
-        while c < 8:
-          color:int = bg
-          if (bits & (128 >> c)) != 0: color = fg
-          fb_put_pixel_32(line_addr0 + (c * 2) * 4, color)
-          fb_put_pixel_32(line_addr0 + (c * 2 + 1) * 4, color)
-          fb_put_pixel_32(line_addr1 + (c * 2) * 4, color)
-          fb_put_pixel_32(line_addr1 + (c * 2 + 1) * 4, color)
-          c = c + 1
-        r = r + 1
-  ret 0
+  ret tezz_glyph(g_fb_addr + py * g_pitch + px * 4,g_pitch,glyph_addr,fg,bg,g_scale)
 
 fn draw_char_at(col:int, row:int, ch:int, fg_idx:int, bg_idx:int) -> int:
   if col < 0 || col >= g_cols || row < 0 || row >= g_rows: ret 0
@@ -343,6 +324,28 @@ fn redraw_view() -> int:
   draw_scrollbar()
   ret 0
 
+// Rebind in-memory terminal pixels while keeping the circular transcript.
+fn bind_terminal(addr:int, width:int, height:int) -> int:
+  if addr == 0 || width < 224 || height < 112: ret -1
+  g_fb_addr = addr
+  g_pitch = width * 4
+  g_width = width
+  g_height = height
+  g_cols = (width - 16) / (8 * g_scale)
+  if g_cols > HIST_COLS: g_cols = HIST_COLS
+  old_rows:int = g_rows
+  g_rows = height / (16 * g_scale)
+  if g_rows > HIST_ROWS: g_rows = HIST_ROWS
+  shift:int = g_rows - old_rows
+  if g_row + shift < 0: shift = 0 - g_row
+  if shift > 0 && shift > g_total_lines - old_rows: shift = g_total_lines - old_rows
+  g_head_row = (g_head_row + g_rows - old_rows - shift) & 255
+  g_total_lines += g_rows - old_rows - shift
+  g_row += shift
+  g_cur_drawn = 0
+  g_scroll_offset = 0
+  ret restore()
+
 fn restore() -> int:
   if g_fb_addr == 0: ret -1
   fb_fill_32(g_fb_addr, (g_pitch / 4) * g_height, vga_to_rgb(g_bg))
@@ -356,6 +359,26 @@ fn set_scroll_offset(offset:int) -> int:
     g_scroll_offset = offset
     redraw_view()
   ret g_scroll_offset
+
+// Prepare just the incoming line for a pixel-at-a-time wheel transition.
+// The caller owns a scratch row of HIST_COLS * 16 * 32 pixels.
+fn scroll_edge(line:int, direction:int) -> int:
+  next:int = g_scroll_offset + direction
+  if line == 0 || next < 0 || next > max_scroll(): ret -1
+  g_scroll_offset = next
+  logical:int = g_head_row - next
+  if direction > 0: logical -= g_rows - 1
+  base:int = (logical & 255) * HIST_COLS
+  pitch:int = g_cols * 8 * g_scale * 4
+  c:int = 0
+  while c < g_cols:
+    unsafe:
+      ch:int = g_hist_ch[base+c] as int
+      if ch == 0: ch = 32
+      attr:int = g_hist_attr[base+c] as int
+      tezz_glyph(line+c*32*g_scale,pitch,get_font_glyph(ch),vga_to_rgb(attr & 15),vga_to_rgb((attr >> 4) & 15),g_scale)
+    c += 1
+  ret draw_scrollbar()
 
 fn scroll_view(delta:int) -> int:
   ret set_scroll_offset(g_scroll_offset + delta)
@@ -415,6 +438,8 @@ fn clear() -> int:
   bg:int = vga_to_rgb(g_bg)
   total_pixels:int = (g_height * g_pitch) / 4
   fb_fill_32(g_fb_addr, total_pixels, bg)
+  g_cur_drawn = 0
+  g_sb_dragging = 0
   g_col = 0
   g_row = 0
   g_head_row      = g_rows - 1
@@ -474,11 +499,11 @@ fn scroll() -> int:
     row_h:int = 16 * g_scale
     dst:int = g_fb_addr
     src:int = g_fb_addr + row_h * g_pitch
-    pixels_to_move:int = ((g_height - row_h) * g_pitch) / 4
+    pixels_to_move:int = (((g_rows - 1) * row_h) * g_pitch) / 4
     fb_copy_32(dst, src, pixels_to_move)
 
     bg:int = vga_to_rgb(g_bg)
-    last_addr:int = g_fb_addr + (g_height - row_h) * g_pitch
+    last_addr:int = g_fb_addr + (g_rows - 1) * row_h * g_pitch
     last_pixels:int = (row_h * g_pitch) / 4
     fb_fill_32(last_addr, last_pixels, bg)
   else:

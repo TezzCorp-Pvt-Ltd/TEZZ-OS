@@ -6,6 +6,14 @@ import "tzgui.app"
 extern fn nova_desktop_allocate(width:int, height:int, result:int) -> int
 extern fn nova_desktop_free(physical:int, width:int, height:int) -> void
 
+extern fn tezz_terminal_bind(addr:int, width:int, height:int, initial:int) -> int
+extern fn tezz_terminal_input(event:int) -> int
+extern fn tezz_terminal_tick() -> int
+extern fn tezz_desktop_restart() -> int
+extern fn tezz_clock() -> str
+extern fn tezz_link() -> int
+extern fn tezz_wallpaper(x:int,y:int,width:int,height:int) -> int
+
 struct DesktopView:
     window:*TzAppWindow
     surface:GuiSurface
@@ -21,7 +29,12 @@ struct DesktopView:
 struct Desktop:
     screen:GuiSurface
     damage:TzDamage
-    views:[DesktopView;2]
+    views:[DesktopView;3]
+    order:[int;3]
+    menu:int
+    link:int
+    update_at:int
+    clock:str
     active:int
     drag:int
     resizing:bool
@@ -32,7 +45,7 @@ struct Desktop:
     capture:int
 
 fn _title_height() -> int: ret 28
-fn _task_height() -> int: ret 30
+fn _task_height() -> int: ret 44
 fn _grip_size() -> int: ret 14
 
 fn _contains(box:TzRect, x:int, y:int) -> bool:
@@ -50,6 +63,9 @@ fn _damage_view(desktop:*Desktop, index:int) -> int:
         view:*DesktopView = &desktop[0].views[index]
         if !view[0].visible: ret 0
         box:TzRect = _chrome(view)
+        box.x -= 2
+        box.w += 4
+        box.h += 4
         ret frame.tz_damage_add(&desktop[0].damage, box.x, box.y, box.w, box.h)
 
 fn _mark(desktop:*Desktop, box:TzRect) -> int:
@@ -76,6 +92,19 @@ fn desktop_attach(desktop:*Desktop, app:*TzApp, window:*TzAppWindow, index:int, 
         desktop[0].views[index] = DesktopView{window:window,surface:surface,physical:physical,bounds:bounds,title:title,visible:visible}
         ret 0
 
+fn attach_terminal(desktop:*Desktop) -> int:
+    unsafe:
+        width:int = frame._tz_min(848,desktop[0].screen.width - 24)
+        height:int = frame._tz_min(464,desktop[0].screen.height - 92)
+        box:TzRect = TzRect{x:(desktop[0].screen.width-width)/2,y:28+(desktop[0].screen.height-height-72)/2,w:width,h:height}
+        term:*DesktopView = &desktop[0].views[2]
+        term[0] = DesktopView{bounds:box,title:"Terminal"}
+        desktop[0].order[0] = 0
+        desktop[0].order[1] = 1
+        desktop[0].order[2] = 2
+        if _surface(box,&term[0].surface,&term[0].physical) != 0: ret -1
+        ret tezz_terminal_bind(term[0].surface.addr as int,width,height,1)
+
 fn desktop_release(desktop:*Desktop) -> int:
     unsafe:
         i:int = 0
@@ -100,14 +129,21 @@ fn _focus(desktop:*Desktop, index:int) -> int:
         previous:int = desktop[0].active
         view:*DesktopView = &desktop[0].views[index]
         if previous == index && view[0].visible: ret 0
-        if previous >= 0:
+        if previous == 2 && _damage_view(desktop,2) < 0: ret -1
+        if previous >= 0 && previous != 2:
             old:*DesktopView = &desktop[0].views[previous]
             old[0].focus = old[0].window[0].tree.focus_id
             if tzgui.app.app_focus(old[0].window, 0) != 0 || _damage_view(desktop, previous) < 0: ret -1
+        i:int = 2
+        while i > 0 && desktop[0].order[i] != index: i -= 1
+        while i > 0:
+            desktop[0].order[i] = desktop[0].order[i-1]
+            i -= 1
+        desktop[0].order[0] = index
         desktop[0].active = index
         view[0].visible = true
         view[0].minimized = false
-        if tzgui.app.app_focus(view[0].window, view[0].focus) != 0: ret -1
+        if index != 2 && tzgui.app.app_focus(view[0].window, view[0].focus) != 0: ret -1
         if _damage_view(desktop, index) < 0: ret -1
         ret _task_damage(desktop)
 
@@ -118,18 +154,38 @@ fn _hide(desktop:*Desktop, index:int, minimized:bool) -> int:
         view[0].visible = false
         view[0].minimized = minimized
         if desktop[0].active == index:
-            other:int = 1 - index
-            if desktop[0].views[other].visible: ret _focus(desktop, other)
-            view[0].focus = view[0].window[0].tree.focus_id
-            if tzgui.app.app_focus(view[0].window, 0) != 0: ret -1
+            i:int = 1
+            while i < 3:
+                other:int = desktop[0].order[i]
+                if desktop[0].views[other].visible: ret _focus(desktop, other)
+                i += 1
+            if index != 2:
+                view[0].focus = view[0].window[0].tree.focus_id
+                if tzgui.app.app_focus(view[0].window, 0) != 0: ret -1
             desktop[0].active = -1
         ret _task_damage(desktop)
 
 fn _cycle(desktop:*Desktop) -> int:
     unsafe:
-        active:int = desktop[0].active
-        if active != 0: ret _focus(desktop, 0)
-        if desktop[0].views[1].visible || desktop[0].views[1].minimized: ret _focus(desktop, 1)
+        i:int = 2
+        while i >= 0:
+            index:int = desktop[0].order[i]
+            if desktop[0].views[index].visible || desktop[0].views[index].minimized: ret _focus(desktop,index)
+            i -= 1
+        ret _focus(desktop,0)
+
+fn terminal(desktop:*Desktop) -> int:
+    ret _focus(desktop,2)
+
+fn desktop_tick(desktop:*Desktop, now:int) -> int:
+    unsafe:
+        if desktop[0].views[2].visible && tezz_terminal_tick() > 0:
+            if _mark(desktop,desktop[0].views[2].bounds) < 0: ret -1
+        if now >= desktop[0].update_at:
+            desktop[0].update_at = now + 1000000
+            desktop[0].clock = tezz_clock()
+            desktop[0].link = tezz_link()
+            ret _task_damage(desktop)
         ret 0
 
 fn _route(desktop:*Desktop, index:int, input:GuiEvent) -> int:
@@ -137,6 +193,11 @@ fn _route(desktop:*Desktop, index:int, input:GuiEvent) -> int:
         view:*DesktopView = &desktop[0].views[index]
         input.x -= view[0].bounds.x
         input.y -= view[0].bounds.y
+        if index == 2:
+            change:int = tezz_terminal_input((&input) as int)
+            if change == 2: ret _hide(desktop,2,false)
+            if change > 0: ret _mark(desktop,view[0].bounds)
+            ret 0
         ret tzgui.app.app_send_event(view[0].window, &input)
 
 fn _set_bounds(desktop:*Desktop, index:int, size:TzRect) -> int:
@@ -150,7 +211,12 @@ fn _set_bounds(desktop:*Desktop, index:int, size:TzRect) -> int:
         if _damage_view(desktop, index) < 0:
             nova_desktop_free(physical,size.w,size.h)
             ret -1
-        if tzgui.app.app_update_surface(view[0].window, &next, size.w * size.h * 4, 96) != 0:
+        result:int = 0
+        if index == 2:
+            result = tezz_terminal_bind(next.addr as int,size.w,size.h,0)
+        else:
+            result = tzgui.app.app_update_surface(view[0].window, &next, size.w * size.h * 4, 96)
+        if result != 0:
             nova_desktop_free(physical,size.w,size.h)
             ret -1
         nova_desktop_free(view[0].physical,previous.w,previous.h)
@@ -180,6 +246,9 @@ fn _resize_drag(desktop:*Desktop, index:int, dx:int, dy:int, primary:bool) -> in
         origin:TzRect = desktop[0].drag_start
         maximum_w:int = frame._tz_min(760, desktop[0].screen.width - origin.x)
         maximum_h:int = frame._tz_min(340, desktop[0].screen.height - origin.y - _task_height())
+        if index == 2:
+            maximum_w = desktop[0].screen.width - origin.x
+            maximum_h = desktop[0].screen.height - origin.y - _task_height()
         minimum_h:int = 130
         if index == 0: minimum_h = 176
         width:int = frame._tz_max(frame._tz_min(256, maximum_w), frame._tz_min(maximum_w, origin.w + dx))
@@ -194,11 +263,33 @@ fn _resize_drag(desktop:*Desktop, index:int, dx:int, dy:int, primary:bool) -> in
         if _set_bounds(desktop, index, desktop[0].proposal) < 0: ret -1
         ret 0
 
-// A positive result requests a return to the shell.
+fn _tab_width(width:int) -> int:
+    ret frame._tz_min(112,(width-52)/3)
+
+fn _menu_rect(height:int) -> TzRect:
+    ret TzRect{x:8,y:height-228,w:240,h:176}
+
+fn _menu(desktop:*Desktop, mode:int) -> int:
+    unsafe:
+        desktop[0].menu = mode
+        ret _mark(desktop,_menu_rect(desktop[0].screen.height))
+
 fn desktop_input(desktop:*Desktop, input:*GuiEvent) -> int:
     unsafe:
         event:GuiEvent = input[0]
         active:int = desktop[0].active
+        if desktop[0].menu != 0:
+            if event.kind == TZ_EVENT_KEY: ret _menu(desktop,0)
+            if event.kind != TZ_EVENT_BUTTON || event.key != 1 || (event.buttons & 1) == 0: ret 0
+            menu:TzRect = _menu_rect(desktop[0].screen.height)
+            mode:int = desktop[0].menu
+            if _menu(desktop,0) < 0: ret -1
+            if !_contains(menu,event.x,event.y): ret 0
+            item:int = event.y - menu.y
+            if item < 32: ret 0
+            if item < 140: ret _focus(desktop,(item-32)/36)
+            if mode == 2: ret tezz_desktop_restart()
+            ret _menu(desktop,2)
         if desktop[0].drag >= 0 && event.kind == TZ_EVENT_KEY:
             if event.key == 27:
                 index:int = desktop[0].drag
@@ -213,8 +304,10 @@ fn desktop_input(desktop:*Desktop, input:*GuiEvent) -> int:
             ret 0
         if event.kind == TZ_EVENT_KEY:
             if event.key == 27:
-                if active == 1: ret _hide(desktop, 1, false)
-                ret 1
+                if active >= 0: ret _hide(desktop,active,true)
+                ret 0
+            if event.key == 112: ret _focus(desktop,2)
+            if event.key == 114: ret _focus(desktop,0)
             if event.key == 113: ret _focus(desktop, 1)
             if (event.mods & 4) != 0 && desktop[0].capture < 0:
                 if event.key == 9: ret _cycle(desktop)
@@ -245,14 +338,21 @@ fn desktop_input(desktop:*Desktop, input:*GuiEvent) -> int:
             ret _route(desktop, index, event)
         down:bool = event.kind == TZ_EVENT_BUTTON && event.key == 1 && primary
         if event.y >= desktop[0].screen.height - _task_height():
-            if down && event.x < 180:
-                index:int = event.x / 90
+            tab:int = _tab_width(desktop[0].screen.width)
+            if down && event.x < 52: ret _menu(desktop,1)
+            if down && event.x < 52 + tab*3:
+                index:int = (event.x-52)/tab
                 if index == active: ret _hide(desktop, index, true)
                 ret _focus(desktop, index)
             ret 0
         if active < 0: ret 0
+        i:int = 0
         index:int = active
-        if !_contains(_chrome(&desktop[0].views[index]), event.x, event.y): index = 1 - index
+        while i < 3:
+            index = desktop[0].order[i]
+            if desktop[0].views[index].visible && _contains(_chrome(&desktop[0].views[index]),event.x,event.y): break
+            i += 1
+        if i == 3: ret 0
         view:*DesktopView = &desktop[0].views[index]
         if !view[0].visible || !_contains(_chrome(view), event.x, event.y): ret 0
         if down && _focus(desktop, index) < 0: ret -1
@@ -260,7 +360,6 @@ fn desktop_input(desktop:*Desktop, input:*GuiEvent) -> int:
             if down:
                 edge:int = view[0].bounds.x + view[0].bounds.w - event.x
                 if edge <= 28:
-                    if index == 0: ret 1
                     ret _hide(desktop, index, false)
                 if edge <= 56: ret _maximize(desktop, index)
                 if edge <= 84: ret _hide(desktop, index, true)
@@ -288,7 +387,7 @@ fn desktop_collect(desktop:*Desktop) -> int:
         index:int = 0
         while index < len(desktop[0].views):
             view:*DesktopView = &desktop[0].views[index]
-            if view[0].visible:
+            if index != 2 && view[0].visible:
                 region:int = 0
                 while true:
                     box:TzRect
@@ -309,7 +408,7 @@ fn _text(screen:*GuiSurface, clip:*TzRect, x:int, y:int, title:str) -> int:
     unsafe:
         origin:*char = screen[0].addr + clip[0].y * screen[0].pitch + clip[0].x * 4
         cropped:GuiSurface = GuiSurface{addr:origin,width:clip[0].w,height:clip[0].h,pitch:screen[0].pitch,bpp:32}
-        ret gui.gui_text(&cropped, x - clip[0].x, y - clip[0].y, title, 0xFFFFFF)
+        ret gui.gui_text_style(&cropped,x-clip[0].x,y-clip[0].y,title,0xF4FAFF,14,500,"")
 
 fn _paint_view(desktop:*Desktop, index:int, clip:*TzRect) -> int:
     unsafe:
@@ -319,14 +418,23 @@ fn _paint_view(desktop:*Desktop, index:int, clip:*TzRect) -> int:
         box:TzRect = view[0].bounds
         title:TzRect = TzRect{x:box.x,y:box.y - _title_height(),w:box.w,h:_title_height()}
         color:int = 0x26384B
-        if index == desktop[0].active: color = 0x235D58
+        if index == desktop[0].active: color = 0x263F62
+        if _fill(screen,clip,TzRect{x:title.x-2,y:title.y+2,w:title.w+4,h:box.h+30},0x0D1D33) < 0: ret -1
         if _fill(screen, clip, title, color) < 0: ret -1
-        if _text(screen, clip, title.x + 10, title.y + 10, view[0].title) < 0: ret -1
-        if _text(screen, clip, title.x + title.w - 19, title.y + 10, "x") < 0: ret -1
-        if _text(screen, clip, title.x + title.w - 75, title.y + 10, "-") < 0: ret -1
-        symbol:str = "+"
-        if view[0].maximized: symbol = "o"
-        if _text(screen, clip, title.x + title.w - 47, title.y + 10, symbol) < 0: ret -1
+        if _text(screen, clip, title.x + 10, title.y + 7, view[0].title) < 0: ret -1
+        right:int = title.x+title.w
+        if _fill(screen,clip,TzRect{x:right-75,y:title.y+14,w:10,h:1},0xF4FAFF) < 0: ret -1
+        square:TzRect = TzRect{x:right-47,y:title.y+9,w:10,h:10}
+        if view[0].maximized:
+            if _fill(screen,clip,TzRect{x:right-45,y:title.y+7,w:10,h:10},0xF4FAFF) < 0: ret -1
+            if _fill(screen,clip,TzRect{x:right-44,y:title.y+8,w:8,h:8},color) < 0: ret -1
+        if _fill(screen,clip,square,0xF4FAFF) < 0: ret -1
+        if _fill(screen,clip,TzRect{x:right-46,y:title.y+10,w:8,h:8},color) < 0: ret -1
+        n:int = 0
+        while n < 10:
+            if _fill(screen,clip,TzRect{x:right-19+n,y:title.y+9+n,w:2,h:1},0xF4FAFF) < 0: ret -1
+            if _fill(screen,clip,TzRect{x:right-10-n,y:title.y+9+n,w:2,h:1},0xF4FAFF) < 0: ret -1
+            n += 1
         if frame.tz_rect_intersect(&box, &box, clip) == 0: ret 0
         row:int = 0
         while row < box.h:
@@ -353,22 +461,48 @@ fn _outline(screen:*GuiSurface, clip:*TzRect, box:TzRect) -> int:
 fn desktop_paint(desktop:*Desktop, clip:*TzRect) -> int:
     unsafe:
         screen:*GuiSurface = &desktop[0].screen
-        if gui.gui_surface_fill(screen, clip[0].x, clip[0].y, clip[0].w, clip[0].h, 0x0C1722) < 0: ret -1
+        if tezz_wallpaper(clip[0].x,clip[0].y,clip[0].w,clip[0].h) < 0: ret -1
         active:int = desktop[0].active
-        if active >= 0:
-            if _paint_view(desktop, 1 - active, clip) < 0 || _paint_view(desktop, active, clip) < 0: ret -1
+        i:int = 2
+        while i >= 0:
+            if _paint_view(desktop,desktop[0].order[i],clip) < 0: ret -1
+            i -= 1
         if desktop[0].resizing && _outline(screen, clip, desktop[0].proposal) < 0: ret -1
         top:int = screen[0].height - _task_height()
-        bar:TzRect = TzRect{y:top,w:screen[0].width,h:_task_height()}
-        if _fill(screen, clip, bar, 0x172635) < 0: ret -1
-        if active >= 0:
-            tab:TzRect = TzRect{x:active * 90,y:top,w:90,h:_task_height()}
-            if _fill(screen, clip, tab, 0x235D58) < 0: ret -1
-        i:int = 0
-        while i < len(desktop[0].views):
-            if desktop[0].views[i].minimized:
-                marker:TzRect = TzRect{x:12+i*90,y:top+24,w:18,h:2}
-                if _fill(screen,clip,marker,0x87B6B4) < 0: ret -1
+        width:int = screen[0].width
+        if _fill(screen,clip,TzRect{y:top,w:width,h:44},0x101D30) < 0: ret -1
+        if _fill(screen,clip,TzRect{y:top,w:width,h:1},0x465F80) < 0: ret -1
+        tab:int = _tab_width(width)
+        i = 0
+        while i < 4:
+            if _fill(screen,clip,TzRect{x:15+(i%2)*11,y:top+12+(i/2)*11,w:9,h:9},0x66DCFF) < 0: ret -1
             i += 1
-        if _text(screen, clip, 12, top + 11, "Notes") < 0: ret -1
-        ret _text(screen, clip, 100, top + 11, "System (F2)")
+        i = 0
+        while i < 3:
+            x:int = 52+i*tab
+            if active == i:
+                if _fill(screen,clip,TzRect{x:x,y:top+5,w:tab-4,h:34},0x2D425E) < 0: ret -1
+            if desktop[0].views[i].visible || desktop[0].views[i].minimized:
+                if _fill(screen,clip,TzRect{x:x+tab/2-14,y:top+37,w:24,h:2},0x59D6FF) < 0: ret -1
+            if _text(screen,clip,x+tab/2-30,top+14,desktop[0].views[i].title) < 0: ret -1
+            i += 1
+        if width >= 600:
+            link:str = "Offline"
+            if desktop[0].link == 1: link = "No cable"
+            if desktop[0].link == 2: link = "Connecting"
+            if desktop[0].link == 3: link = "Ethernet"
+            if _text(screen,clip,width-168,top+14,link) < 0: ret -1
+            if _text(screen,clip,width-64,top+14,desktop[0].clock) < 0: ret -1
+        if desktop[0].menu != 0:
+            menu:TzRect = _menu_rect(screen[0].height)
+            if _fill(screen,clip,menu,0x182A43) < 0: ret -1
+            if _text(screen,clip,24,menu.y+10,"TEZZOS   /   Apps") < 0: ret -1
+            i = 0
+            while i < 3:
+                if _text(screen,clip,32,menu.y+42+i*36,desktop[0].views[i].title) < 0: ret -1
+                i += 1
+            restart:str = "Restart..."
+            if desktop[0].menu == 2: restart = "Confirm restart"
+            if _fill(screen,clip,TzRect{x:8,y:menu.y+140,w:240,h:36},0x354568) < 0: ret -1
+            if _text(screen,clip,32,menu.y+150,restart) < 0: ret -1
+        ret 0

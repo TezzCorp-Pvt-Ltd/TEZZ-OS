@@ -58,7 +58,8 @@ def use_volume(args, path, tag, scenario, *, uefi=False):
     with (out / "qemu.log").open("wb") as log, Popen(command, stdin=PIPE, stdout=PIPE, stderr=log) as process:
         try:
             guest = Guest(process, out, args.timeout)
-            guest.until(lambda: "Type 'help'" in guest.log(), "shell startup")
+            guest.until(lambda: "[Desktop] First frame" in guest.log(), "desktop startup")
+            guest.key("f1")
             if uefi:
                 assert "UEFI Secure Boot active" in guest.log()
             scenario(guest)
