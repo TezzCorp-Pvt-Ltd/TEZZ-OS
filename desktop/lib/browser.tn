@@ -1,0 +1,191 @@
+import "bare_http"
+
+// Plain-text reading view. Drop executable and stylesheet content entirely.
+static let lines:[u8;65536]
+static let row:int
+static let col:int
+static let space:bool
+static let history:[u8;8192]
+static let count:int
+static let current:int
+static let last_revision:int
+static let columns:int = 80
+
+static let links:[u8;16384]
+static let targets:[int;512]
+static let link_count:int
+static let anchor:int
+
+fn target(index:int) -> str:
+    if index < 0 || index >= row || targets[index] < 1: ret ""
+    unsafe: ret (&links[(targets[index]-1)*256]) as str
+
+fn _link(p:*u8,n:int) -> int:
+    unsafe:
+        if link_count >= 64: ret 0
+        j:int = 1
+        while j < n:
+            if p[j] <= 32:
+                j += 1
+                continue
+            first:int = j
+            while j < n && p[j] != 61 && p[j] > 32: j += 1
+            href:bool = j-first == 4 && bare_http.prefix(p+first,j-first,"href")
+            while j < n && p[j] <= 32: j += 1
+            if j == n || p[j] != 61: continue
+            j += 1
+            while j < n && p[j] <= 32: j += 1
+            if j == n: break
+            quote:int = 0
+            if p[j] == 34 || p[j] == 39:
+                quote = p[j] as int
+                j += 1
+            first = j
+            while j < n:
+                if (quote == 0 && p[j] <= 32) || (p[j] as int) == quote: break
+                j += 1
+            if href && j > first:
+                dst:*u8 = &links[link_count*256]
+                if bare_http.resolve(p+first,j-first,dst) < 0: ret 0
+                link_count += 1
+                ret link_count
+            j += 1
+    ret 0
+
+fn _break() -> int:
+    space = false
+    if col > 0 && row < 511:
+        lines[row*128+col] = 0 as u8
+        col = 0
+        row += 1
+    ret 0
+
+fn _char(c:int) -> int:
+    if c <= 32:
+        space = true
+        ret 0
+    if col >= columns: _break()
+    if space && col > 0 && col < columns-1:
+        lines[row*128+col] = 32 as u8
+        col += 1
+    space = false
+    if col < columns:
+        targets[row] = anchor
+        lines[row*128+col] = c as u8
+        col += 1
+    ret 0
+
+fn _tag(p:*u8,n:int,name:str) -> bool:
+    unsafe:
+        if !bare_http.prefix(p,n,name): ret false
+        q:*u8 = name as *u8
+        i:int = 0
+        while q[i] != 0: i += 1
+        ret i == n || p[i] <= 32 || p[i] == 47
+
+fn render(width:int) -> int:
+    unsafe:
+        columns = (width-58)/8
+        if columns > 120: columns = 120
+        if columns < 20: columns = 20
+        row = 0
+        col = 0
+        space = false
+        link_count = 0
+        anchor = 0
+        if !bare_http.success(): ret 0
+        p:*u8 = bare_http.data()
+        n:int = bare_http.size()
+        html:bool = bare_http.is_html()
+        hidden:int = 0
+        i:int = 0
+        while i < n && row < 511:
+            c:int = p[i] as int
+            i += 1
+            if html && c == 60:
+                first:int = i
+                while i < n && p[i] != 62: i += 1
+                size:int = i-first
+                t:*u8 = p+first
+                i += 1
+                if hidden == 1 && _tag(t,size,"/script"): hidden = 0
+                else if hidden == 2 && _tag(t,size,"/style"): hidden = 0
+                else if hidden == 0:
+                    if _tag(t,size,"a"):
+                        _break()
+                        anchor = _link(t,size)
+                    else if _tag(t,size,"/a"):
+                        _break()
+                        anchor = 0
+                    else if _tag(t,size,"script"): hidden = 1
+                    else if _tag(t,size,"style"): hidden = 2
+                    else if _tag(t,size,"br") || _tag(t,size,"p") || _tag(t,size,"li") || _tag(t,size,"div") || bare_http.prefix(t,size,"/"): _break()
+                continue
+            if hidden != 0: continue
+            if !html && c == 10:
+                _break()
+                continue
+            if html && c == 38:
+                if bare_http.prefix(p+i,n-i,"amp;"): i += 4
+                else if bare_http.prefix(p+i,n-i,"lt;"):
+                    c = 60
+                    i += 3
+                else if bare_http.prefix(p+i,n-i,"gt;"):
+                    c = 62
+                    i += 3
+                else if bare_http.prefix(p+i,n-i,"nbsp;"):
+                    c = 32
+                    i += 5
+                else if bare_http.prefix(p+i,n-i,"quot;"):
+                    c = 34
+                    i += 5
+            if c >= 128:
+                if c < 192: continue
+                c = 63
+            if space && c > 32 && col > 0:
+                // Look ahead by at most one line, keeping ordinary words intact.
+                j:int = i
+                while j < n && j-i < columns && p[j] > 32 && (!html || p[j] != 60): j += 1
+                if col+2+j-i > columns: _break()
+            _char(c)
+        _break()
+    ret 0
+
+fn total() -> int: ret row
+fn line(index:int) -> str:
+    unsafe:
+        if index < 0 || index >= row: ret ""
+        ret (&lines[index*128]) as str
+
+fn navigate(url:str,now:int) -> int:
+    unsafe:
+        if bare_http.get(url,now) < 0: ret 0
+        if current == 32:
+            i:int = 256
+            while i < 8192:
+                history[i-256] = history[i]
+                i += 1
+            current -= 1
+        p:*u8 = bare_http.address() as *u8
+        j:int = 0
+        while j < 255 && p[j] != 0:
+            history[current*256+j] = p[j]
+            j += 1
+        history[current*256+j] = 0 as u8
+        current += 1
+        count = current
+    ret 0
+
+fn move(delta:int,now:int) -> int:
+    unsafe:
+        if current+delta < 1 || current+delta > count: ret 0
+        current += delta
+        bare_http.get((&history[(current-1)*256]) as str,now)
+        ret 1
+
+fn tick(now:int,width:int) -> int:
+    bare_http.poll(now)
+    if last_revision == bare_http.revision(): ret 0
+    last_revision = bare_http.revision()
+    render(width)
+    ret 1

@@ -2,15 +2,46 @@
 
 ## Laptop retest
 
-Boot the unsigned 0.1.2 x64 image on the i5-6300U laptop. Use the same firmware mode as the previous test. No serial cable is required.
+Boot the unsigned 0.1.3 x64 image on the i5-6300U laptop. Use the same firmware mode as the previous test. No serial cable is required.
 
 1. In Notes, type and edit text. Watch the small blue indicator beside the taskbar clock. If input stops, record whether the indicator keeps blinking and whether F1 opens Terminal. This helps distinguish a lost input stream from a stalled desktop.
 2. Press F1 and run `usb`. Plug a USB mouse directly into the laptop, move it, then disconnect and reconnect it. Look for the notification and compare the counts from `usb`. A rising two-note sound uses the PC speaker. Machines that only route audio through an HD Audio codec may be silent. The driver supports boot-protocol mice on xHCI root ports. External hubs and some composite receivers need additional support.
 3. Run `wifi` and `net`. Record the PCI subsystem ID and firmware status. For wired testing, connect Ethernet and check for a DHCP lease. The physical Intel I219-LM (8086:15D7) path is experimental. QEMU exercised DHCP reconnect with the Intel 82540EM.
 
+4. Press F6. If a lease is present, disconnect and reconnect with Enter. Check whether the IP address, gateway and DNS reappear. Open Browser with F5, press Enter to load the default HTTP page and immediately switch back to Notes to check typing.
+5. Try moving a window in outline and live modes. Leave the activity light on for freeze reports. Record the mode, input device, last action and whether the clock advances.
+
 The Intel 8265/8275 (8086:24FD) path identifies the controller and checks the bundled firmware container. TEZZOS still needs a native device transport, firmware upload, scanning, association and authentication before this radio can connect. Linux kernel modules depend on Linux kernel interfaces. Copying a module into the ISO cannot supply those interfaces.
 
 The image contains the unmodified [Intel API 36 firmware](https://gitlab.com/kernel-firmware/linux-firmware/-/raw/main/intel/iwlwifi/iwlwifi-8265-36.ucode) and [Intel redistribution notice](../vendor/intel/LICENCE.iwlwifi-firmware). The firmware SHA-256 is `1336afcd028ed094d1fe33893c84c273bb5711be52970040344a75a12f276d56`.
+
+## Desktop controls
+
+| Key | App | Try it |
+| --- | --- | --- |
+| F1 | Terminal | Type `version`, `clear` twice and `net`. Scroll with the wheel or Page Up and Page Down. |
+| F2 | Settings | Choose a solid or wave wallpaper, toggle the activity light and switch between outline and live dragging. Changes last until reboot. |
+| F3 | Notes | Edit a single line of up to 511 bytes. Use Ctrl+S and check `cat /home/desktop-note.txt` in Terminal. The note survives reboot only with a mounted TEZZFS home volume. |
+| F4 | Files | Navigate folders, preview a text file or create a file or folder. Enter in the name field creates a file. Names take 1–31 bytes. Confirm a deletion before it takes effect. |
+| F5 | Browser | Ctrl+L selects the address. Enter opens it, Esc stops a request and Alt+Left or Alt+Right navigates history. Click a link row to follow it. |
+| F6 | Network | Click the taskbar network indicator or press F6. Toggle wired networking with Enter. Wi-Fi shows hardware status only. |
+
+Use Ctrl+A, Ctrl+C and Ctrl+V to transfer text between editor fields. Try copying a short note into the Files name field, creating a file and verifying its name with `ls /home`.
+
+## Responsiveness and networking
+
+The event loop services network timers while a page is loading. It limits input batches to 64 events with a time check every eight events and drains at most eight frames per network poll. Outline dragging updates thin edges during motion. The terminal tracks changed text rows and the compositor trims unchanged pixels before scanout.
+
+In one QEMU q35 software-display comparison, the host injected 24 keys per app through QMP. For each key it timed the first changed pixel region in repeated screen captures. Times include host scheduling and screenshot overhead. The p95 is the 23rd sorted sample. These figures cannot predict input latency on a physical laptop.
+
+| App | 0.1.2 median / p95 | 0.1.3 median / p95 |
+| --- | --- | --- |
+| Terminal | 28.80 / 31.24 ms | 15.74 / 29.27 ms |
+| Notes | 16.04 / 29.45 ms | 15.56 / 17.35 ms |
+
+The [freestanding network modules](https://github.com/TezzCorp-Pvt-Ltd/TezzNative/blob/0d96e7d7a95e05f958175cce2027d34b97ab7d1f/docs/FREESTANDING_NETWORK.md) use kernel Ethernet frames and monotonic milliseconds. Only one HTTP exchange runs at a time. The 64 KiB limit includes the headers. The browser lays out basic HTML as text with printable ASCII glyphs. There is no TLS, CSS, script execution or process isolation. Use test pages without private data.
+
+Run `tezzc run scratch/test_native_network.tn --bc` from the TEZZOS checkout to exercise parsing without a NIC. For a QEMU end-to-end test, use an e1000 adapter and user networking on a test machine. The restricted network in the README allows DHCP but blocks external browsing. With a local HTTP test server on the host loopback interface at port 18089 and unrestricted QEMU user networking, open `http://10.0.2.2:18089/`. Check that a redirect to a chunked HTML page loads, follow a link, then start a four-second delayed response. Press F1 and run `version` before the page completes.
 
 ## Event loop and drivers
 
@@ -18,9 +49,9 @@ The x86-64 TEZZ KERNAL starts from the ELF entry shared by the TEZZOS UEFI loade
 
 The shared i8042 input queue separates keyboard and auxiliary bytes before decoding. Both decoded queues are available to TezzShell and the desktop. The USB driver maps the PCI xHCI controller into the active page tables, hands off from firmware ownership, and submits control and interrupt transfers through DMA rings. It accepts USB 2 boot keyboards and relative boot mice on root ports, including devices attached after boot. Disconnect releases held keys and buttons. The driver reclaims a device's DMA storage after the controller confirms that its slot is disabled. Input uses the same key and pointer events as i8042. Unsupported interfaces and unavailable controllers leave the other input transports usable.
 
-The active loader supplies the framebuffer address, dimensions, pitch, and RGB masks. TEZZOS validates the mapping and converts XRGB pixels to the reported channel layout. Notes and System use retained XRGB surfaces. Terminal binds the console renderer to a third surface. The physical pointer bounds and display report stay tied to the boot framebuffer. The TezzNative compositor composites changed regions in window order into a kernel-owned scanout backbuffer. The physical allocator reserves the backbuffer and the GUI allocator arena separately from the shell heap. The desktop reads the kernel timer and routes input to the selected window, retaining pointer capture for title-bar drags and control presses. The cursor restores its old region when it moves and redraws when a window update touches it. The wallpaper is rasterized once and restored by damaged span. The terminal moves the text area in four-pixel steps at normal scale, rasterizing the incoming row once per line. Large wheel bursts can skip intermediate positions. Keyboard input settles a pending transition before painting.
+The active loader supplies the framebuffer address, dimensions, pitch, and RGB masks. TEZZOS validates the mapping and converts XRGB pixels to the reported channel layout. Notes, Settings, Files and Browser use retained XRGB surfaces. Terminal binds the console renderer to a third surface. The physical pointer bounds and display report stay tied to the boot framebuffer. The TezzNative compositor composites changed regions in window order into a kernel-owned scanout backbuffer. The physical allocator reserves the backbuffer and the GUI allocator arena separately from the shell heap. The desktop reads the kernel timer and routes input to the selected window, retaining pointer capture for title-bar drags and control presses. The cursor restores its old region when it moves and redraws when a window update touches it. The wallpaper is rasterized once and restored by damaged span. The terminal moves the text area in four-pixel steps at normal scale, rasterizing the incoming row once per line. Large wheel bursts can skip intermediate positions. Keyboard input settles a pending transition before painting.
 
-The desktop starts after hardware initialization. The shell remains available in a recovery console when no usable framebuffer exists. F1 opens Terminal, F2 opens System and F3 opens Notes. Drag titles to move windows. Alt+Tab switches focus and Esc cancels a drag or minimizes the active window. Commands and the desktop share the kernel VFS and privilege level. Hiding a window preserves the app state.
+The desktop starts after hardware initialization. The shell remains available in a recovery console when no usable framebuffer exists. F1 opens Terminal, F2 opens Settings and F3 opens Notes. Drag titles to move windows. Alt+Tab switches focus and Esc cancels a drag or minimizes the active window. Commands and the desktop share the kernel VFS and privilege level. Hiding a window preserves the app state.
 
 The checked-in desktop glyphs cover printable ASCII in six sizes with four-bit coverage. Run `python desktop/generate-font /path/to/dejavu` with Pillow and DejaVu Sans 2.37 to regenerate them. The graphical shell uses the fixed-cell console font. The ISO runs without host font libraries.
 

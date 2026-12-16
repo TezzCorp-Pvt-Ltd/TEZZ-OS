@@ -26,6 +26,7 @@
 // ═══════════════════════════════════════════════════════════════
 
 import "vga"
+import "fb"
 import "keyboard"
 import "mouse"
 import "sys"
@@ -242,14 +243,15 @@ fn _redraw_input() -> int:
   max_c:int = vga.cols()
   first:int = g_cursor - (max_c - g_prompt_len - 1)
   if first < 0: first = 0
-  while col < max_c:
-    vga.putc_at(row, col, 32, vga.make_attr(g_fg, g_bg))
-    col = col + 1
-  // Reprint the buffer
+  attr:int = vga.make_attr(g_fg, g_bg)
   i:int = first
-  while i < g_input_len && g_prompt_len + i - first < max_c:
-    unsafe: vga.putc_at(row, g_prompt_len + i - first, g_input[i], vga.make_attr(g_fg, g_bg))
-    i = i + 1
+  while col < max_c:
+    ch:int = 32
+    if i < g_input_len:
+      unsafe: ch = g_input[i]
+    vga.putc_at(row,col,ch,attr)
+    col += 1
+    i += 1
   // Position VGA cursor
   vga.cursor_set(row, g_prompt_len + g_cursor - first)
   ret 0
@@ -619,12 +621,12 @@ fn _cmd_version() -> int:
   vga.set_color(COLOR_WHITE, COLOR_BLACK)
   vga.print(" version ")
   vga.set_color(COLOR_LIGHT_GREEN, COLOR_BLACK)
-  vga.print("0.1.2")
+  vga.print("0.1.3")
   vga.print("\n")
   vga.set_color(g_fg, g_bg)
   vga.print("  Architecture : x86_64\n")
   vga.print("  Built with   : TezzNative v1.0.0\n")
-  vga.print("  Kernel       : TEZZ KERNAL v0.1.2\n")
+  vga.print("  Kernel       : TEZZ KERNAL v0.1.3\n")
   vga.print("  Boot         : ")
   vga.print(boot_status.name())
   vga.print("\n")
@@ -778,14 +780,14 @@ fn _cmd_neofetch() -> int:
   vga.set_color(COLOR_WHITE, COLOR_BLACK)
   vga.print("   OS: ")
   vga.set_color(COLOR_LIGHT_GREEN, COLOR_BLACK)
-  vga.print("TEZZOS 0.1.2\n")
+  vga.print("TEZZOS 0.1.3\n")
 
   vga.set_color(COLOR_LIGHT_CYAN, COLOR_BLACK)
   vga.print("  ╚══██╔══╝██╔════╝╚══███╔╝╚══███╔╝")
   vga.set_color(COLOR_WHITE, COLOR_BLACK)
   vga.print("   Kernel: ")
   vga.set_color(COLOR_LIGHT_GREEN, COLOR_BLACK)
-  vga.print("TEZZ KERNAL v0.1.2\n")
+  vga.print("TEZZ KERNAL v0.1.3\n")
 
   vga.set_color(COLOR_LIGHT_CYAN, COLOR_BLACK)
   vga.print("     ██║   █████╗    ███╔╝   ███╔╝ ")
@@ -1869,6 +1871,9 @@ fn _ipv4(value:int) -> int:
 
 fn _network() -> int:
   state:int = tezz_net_info(0)
+  if state == 4:
+    vga.print("Ethernet disabled. Press F6 to reconnect.\n")
+    ret 0
   if state == 0:
     vga.print("No supported Ethernet device. PCI network controllers:\n")
     i:int = 0
@@ -2225,6 +2230,16 @@ fn begin_window() -> int:
   g_cursor = 0
   _print_prompt()
   ret 0
+
+// Return 1 for a full redraw, 2 for hide, or (pixel row << 8) | cell height.
+fn window_key(kc:int, mods:int, slide:int) -> int:
+  edit:bool = (kc >= 32 && kc <= 126) || kc == KEY_BACKSPACE || kc == KEY_LEFT || kc == KEY_RIGHT || kc == KEY_DEL || kc == KEY_HOME || kc == KEY_END || kc == KEY_UP || kc == KEY_DOWN
+  line:bool = edit && (mods & MOD_CTRL) == 0 && slide == 0 && fb.get_scroll_offset() == 0
+  row:int = fb.cursor_row()
+  if handle_key(kc,mods) != 0: ret 2
+  if !line || row != fb.cursor_row() || fb.get_scroll_offset() != 0: ret 1
+  height:int = 16 * fb.scale()
+  ret ((row * height) << 8) | height
 
 fn handle_key(kc:int, mods:int) -> int:
     if vga.get_scroll_offset() > 0 && kc != KEY_PGUP && kc != KEY_PGDN:

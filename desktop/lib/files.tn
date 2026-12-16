@@ -1,0 +1,196 @@
+// Retained directory snapshot. The kernel owns VFS nodes, never UI strings.
+extern fn tezz_fs_resolve(path:str) -> int
+extern fn tezz_fs_first(node:int) -> int
+extern fn tezz_fs_next(node:int) -> int
+extern fn tezz_fs_name(node:int) -> str
+extern fn tezz_fs_type(node:int) -> int
+extern fn tezz_fs_size(node:int) -> int
+extern fn tezz_fs_read(path:str) -> str
+extern fn tezz_fs_create(path:str) -> int
+extern fn tezz_fs_mkdir(path:str) -> int
+extern fn tezz_fs_remove(path:str) -> int
+extern fn tezz_fs_sync() -> int
+extern fn tezz_storage() -> int
+
+static let cwd:[u8;256]
+static let full:[u8;256]
+static let entries:[u8;8192]
+static let names:[u8;4096]
+static let nodes:[int;128]
+static let rows:int
+static let chosen:int = -1
+static let preview:[u8;4096]
+static let lines:int
+static let message:str = "Ready"
+
+fn path() -> str:
+    unsafe: ret (&cwd[0]) as str
+fn status() -> str: ret message
+fn count() -> int: ret rows
+fn selected() -> int: ret chosen
+fn preview_count() -> int: ret lines
+fn preview_line(i:int) -> str:
+    if i < 0 || i >= lines: ret ""
+    unsafe: ret (&preview[i*64]) as str
+fn entry(i:int) -> str:
+    if i < 0 || i >= rows: ret ""
+    unsafe: ret (&entries[i*64]) as str
+
+fn _text(dst:*u8,s:str,cap:int) -> int:
+    unsafe:
+        p:*u8 = s as *u8
+        i:int = 0
+        while i < cap-1 && p[i] != 0:
+            dst[i] = p[i]
+            i += 1
+        dst[i] = 0 as u8
+        ret i
+
+fn _error(s:str) -> int:
+    message = s
+    ret -1
+
+fn _join(s:str) -> bool:
+    unsafe:
+        size:int = _text(&full[0],path(),256)
+        if size > 1:
+            if size >= 254: ret false
+            full[size] = 47 as u8
+            size += 1
+        p:*u8 = s as *u8
+        i:int = 0
+        while p[i] != 0:
+            if p[i] < 32 || p[i] == 47 || p[i] == 92 || i >= 31 || size+i >= 255: ret false
+            full[size+i] = p[i]
+            i += 1
+        full[size+i] = 0 as u8
+        if i == 0 || (p[0] == 46 && (i == 1 || (i == 2 && p[1] == 46))): ret false
+        ret true
+
+fn _entry(node:int,index:int) -> int:
+    unsafe:
+        nodes[index] = node
+        name:str = tezz_fs_name(node)
+        _text(&names[index*32],name,32)
+        dst:*u8 = &entries[index*64]
+        kind:int = tezz_fs_type(node)
+        k:int = 0
+        if kind == 2: k = _text(dst,"Folder    ",64)
+        else if kind == 3: k = _text(dst,"Device    ",64)
+        else: k = _text(dst,"File    ",64)
+        k += _text(dst+k,name,64-k)
+        if kind == 1:
+            dst[k] = 32 as u8
+            dst[k+1] = 32 as u8
+            k += 2
+            v:int = tezz_fs_size(node)
+            digits:[u8;20]
+            j:int = 0
+            while j < 19:
+                digits[j] = (48+v%10) as u8
+                v = v/10
+                j += 1
+                if v == 0: break
+            while j > 0:
+                j -= 1
+                dst[k] = digits[j]
+                k += 1
+            _text(dst+k," B",64-k)
+    ret 0
+
+fn open(s:str) -> int:
+    unsafe:
+        dir:int = tezz_fs_resolve(s)
+        if dir < 0 || tezz_fs_type(dir) != 2:
+            s = "/"
+            dir = 0
+        _text(&cwd[0],s,256)
+        chosen = -1
+        lines = 0
+        rows = 0
+        node:int = tezz_fs_first(dir)
+        while node >= 0 && rows < 128:
+            _entry(node,rows)
+            rows += 1
+            node = tezz_fs_next(node)
+        message = "Ready"
+        ret rows
+
+fn up() -> int:
+    i:int = 0
+    while i < 255 && cwd[i] != 0: i += 1
+    while i > 1 && cwd[i-1] != 47: i -= 1
+    if i > 1: i -= 1
+    cwd[i] = 0 as u8
+    ret open(path())
+
+fn _preview(s:str) -> int:
+    unsafe:
+        p:*u8 = s as *u8
+        lines = 0
+        if p == 0 || p[0] == 0:
+            _text(&preview[0],"(empty file)",64)
+            lines = 1
+            ret 0
+        i:int = 0
+        while p[i] != 0 && lines < 64:
+            col:int = 0
+            while col < 36 && p[i] != 0 && p[i] != 10 && p[i] != 13:
+                preview[lines*64+col] = p[i]
+                col += 1
+                i += 1
+            preview[lines*64+col] = 0 as u8
+            lines += 1
+            if p[i] == 13: i += 1
+            if p[i] == 10: i += 1
+    ret 0
+
+fn _select(i:int) -> int:
+    if i < 0 || i >= rows: ret _error("Select a file first")
+    unsafe:
+        if !_join((&names[i*32]) as str): ret _error("Invalid or long path")
+        if tezz_fs_resolve((&full[0]) as str) != nodes[i]:
+            open(path())
+            ret _error("Folder changed. Select again.")
+    ret nodes[i]
+
+fn activate(i:int) -> int:
+    node:int = _select(i)
+    if node < 0: ret -1
+    unsafe:
+        s:str = (&full[0]) as str
+        if tezz_fs_type(node) == 2:
+            open(s)
+            ret 1
+        chosen = i
+        message = (&names[i*32]) as str
+        if tezz_fs_type(node) == 1: _preview(tezz_fs_read(s))
+        else: _preview("(device node)")
+        ret 2
+
+fn create(name:str,folder:bool) -> int:
+    if !_join(name): ret _error("Use a name of 1 to 31 bytes")
+    unsafe:
+        target:str = (&full[0]) as str
+        if tezz_fs_resolve(target) >= 0: ret _error("Name already exists")
+        if folder:
+            if tezz_fs_mkdir(target) < 0: ret _error("Could not create folder")
+        else:
+            if tezz_fs_create(target) < 0: ret _error("Could not create file")
+    open(path())
+    message = "Created"
+    ret 0
+
+fn delete_selected() -> int:
+    if _select(chosen) < 0: ret -1
+    unsafe:
+        if tezz_fs_remove((&full[0]) as str) < 0: ret _error("Protected or nonempty")
+    open(path())
+    message = "Deleted"
+    ret 0
+
+fn sync() -> int:
+    if tezz_storage() != 1: ret _error("No persistent home volume")
+    if tezz_fs_sync() != 0: ret _error("Could not sync home")
+    message = "Home synced"
+    ret 0

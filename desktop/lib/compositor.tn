@@ -1,4 +1,5 @@
 import "event"
+import "bare_net"
 import "frame"
 import "gui"
 import "tzgui.app"
@@ -22,7 +23,8 @@ extern fn tezz_wifi_present() -> int
 extern fn tezz_wifi_status() -> str
 extern fn tezz_wifi_adapter() -> str
 extern fn tezz_wifi_pci_str() -> str
-extern fn tezz_net_refresh() -> int
+extern fn tezz_network_snapshot() -> *int
+extern fn tezz_network_log(text:str) -> void
 extern fn tezz_mouse_changes() -> int
 extern fn tezz_mouse_attaches() -> int
 
@@ -49,6 +51,9 @@ struct Desktop:
     mouse_attaches:int
     mouse_notice:str
     notice_until:int
+    outline_move:bool
+    simple_wall:bool
+    quiet:bool
     blink:bool
     link:int
     update_at:int
@@ -200,13 +205,25 @@ fn terminal(desktop:*Desktop) -> int:
 fn _net_popup_rect(width:int, height:int) -> TzRect:
     ret TzRect{x:frame._tz_max(8,width-352),y:frame._tz_max(8,height-308),w:344,h:256}
 
-fn _toggle_net_popup(desktop:*Desktop, show:bool) -> int:
+fn toggle_net_popup(desktop:*Desktop, show:bool) -> int:
     unsafe:
         desktop[0].net_popup = show
-        ret _mark(desktop,_net_popup_rect(desktop[0].screen.width,desktop[0].screen.height))
+        pop:TzRect = _net_popup_rect(desktop[0].screen.width,desktop[0].screen.height)
+        ret _mark(desktop,TzRect{x:pop.x-2,y:pop.y-2,w:pop.w+4,h:pop.h+4})
 
 fn _notice_box(width:int,height:int) -> TzRect:
     ret TzRect{x:width-244,y:height-100,w:232,h:44}
+
+fn service_network(now:int) -> int:
+    unsafe:
+        acquired:int = bare_net.poll(now)
+        snapshot:*int = tezz_network_snapshot()
+        i:int = 0
+        while i < 7:
+            snapshot[i] = bare_net.info(i)
+            i += 1
+        if acquired > 0: tezz_network_log("DHCP lease acquired")
+        ret 0
 
 fn desktop_tick(desktop:*Desktop, now:int) -> int:
     unsafe:
@@ -224,13 +241,14 @@ fn desktop_tick(desktop:*Desktop, now:int) -> int:
             if _mark(desktop,_notice_box(desktop[0].screen.width,desktop[0].screen.height)) < 0: ret -1
         if desktop[0].views[2].visible && tezz_terminal_tick() > 0:
             if _mark(desktop,desktop[0].views[2].bounds) < 0: ret -1
-        if now >= desktop[0].update_at:
+        if now >= desktop[0].update_at || desktop[0].link != tezz_link():
             desktop[0].update_at = now + 1000000
             desktop[0].clock = tezz_clock()
             desktop[0].link = tezz_link()
             desktop[0].blink = !desktop[0].blink
             if desktop[0].net_popup && _mark(desktop,_net_popup_rect(desktop[0].screen.width,desktop[0].screen.height)) < 0: ret -1
-            ret _task_damage(desktop)
+            width:int = desktop[0].screen.width
+            if width >= 660: ret _mark(desktop,TzRect{x:width-216,y:desktop[0].screen.height-44,w:216,h:44})
         ret 0
 
 fn _route(desktop:*Desktop, index:int, input:GuiEvent) -> int:
@@ -241,6 +259,11 @@ fn _route(desktop:*Desktop, index:int, input:GuiEvent) -> int:
         if index == 2:
             change:int = tezz_terminal_input((&input) as int)
             if change == 2: ret _hide(desktop,2,false)
+            if change > 2:
+                line:TzRect = view[0].bounds
+                line.y += change >> 8
+                line.h = change & 255
+                ret _mark(desktop,line)
             if change > 0: ret _mark(desktop,view[0].bounds)
             ret 0
         ret tzgui.app.app_send_event(view[0].window, &input)
@@ -291,17 +314,25 @@ fn _resize_drag(desktop:*Desktop, index:int, dx:int, dy:int, primary:bool) -> in
         origin:TzRect = desktop[0].drag_start
         maximum_w:int = frame._tz_min(760, desktop[0].screen.width - origin.x)
         maximum_h:int = frame._tz_min(340, desktop[0].screen.height - origin.y - _task_height())
-        if index == 2:
+        if index >= 2:
             maximum_w = desktop[0].screen.width - origin.x
             maximum_h = desktop[0].screen.height - origin.y - _task_height()
         minimum_h:int = 130
         if index == 0: minimum_h = 176
-        width:int = frame._tz_max(frame._tz_min(256, maximum_w), frame._tz_min(maximum_w, origin.w + dx))
+        minimum_w:int = 256
+        if index == 1:
+            minimum_w = 362
+            minimum_h = 224
+        if index == 3:
+            minimum_w = 560
+            minimum_h = 405
+        if index == 4:
+            minimum_w = 470
+            minimum_h = 245
+        width:int = frame._tz_max(frame._tz_min(minimum_w, maximum_w), frame._tz_min(maximum_w, origin.w + dx))
         height:int = frame._tz_max(frame._tz_min(minimum_h, maximum_h), frame._tz_min(maximum_h, origin.h + dy))
-        if _mark(desktop, desktop[0].proposal) < 0: ret -1
         desktop[0].proposal = TzRect{x:origin.x,y:origin.y,w:width,h:height}
         if primary:
-            if _mark(desktop, desktop[0].proposal) < 0: ret -1
             ret 0
         desktop[0].drag = -1
         desktop[0].resizing = false
@@ -323,27 +354,33 @@ fn desktop_input(desktop:*Desktop, input:*GuiEvent) -> int:
     unsafe:
         event:GuiEvent = input[0]
         active:int = desktop[0].active
+        if event.kind == TZ_EVENT_KEY && event.key == 117 && desktop[0].drag < 0 && desktop[0].capture < 0:
+            if desktop[0].menu != 0: _menu(desktop,0)
+            ret toggle_net_popup(desktop,!desktop[0].net_popup)
         if desktop[0].net_popup:
             if event.kind == TZ_EVENT_KEY:
-                if event.key == 27: ret _toggle_net_popup(desktop,false)
-                ret _toggle_net_popup(desktop,false)
+                if event.key == 13:
+                    bare_net.connect(!bare_net.is_enabled())
+                    ret toggle_net_popup(desktop,true)
+                if event.key == 27: ret toggle_net_popup(desktop,false)
+                ret 0
             if event.kind == TZ_EVENT_BUTTON && event.key == 1 && (event.buttons & 1) != 0:
                 pop:TzRect = _net_popup_rect(desktop[0].screen.width,desktop[0].screen.height)
                 if !_contains(pop,event.x,event.y):
-                    _toggle_net_popup(desktop,false)
+                    toggle_net_popup(desktop,false)
                     ret 0
                 py:int = event.y - pop.y
                 px:int = event.x - pop.x
                 if py >= 210 && py < 244:
                     if px >= 16 && px < 164:
-                        desktop[0].link = tezz_net_refresh()
+                        bare_net.connect(!bare_net.is_enabled())
                         if _task_damage(desktop) < 0: ret -1
-                        ret _toggle_net_popup(desktop,true)
+                        ret toggle_net_popup(desktop,true)
                     if px >= 176 && px < 328:
-                        _toggle_net_popup(desktop,false)
+                        toggle_net_popup(desktop,false)
                         ret _focus(desktop,4)
                 ret 0
-            if event.kind == TZ_EVENT_POINTER || event.kind == TZ_EVENT_SCROLL || event.kind == TZ_EVENT_BUTTON: ret 0
+            ret 0
         if desktop[0].menu != 0:
             if event.kind == TZ_EVENT_KEY: ret _menu(desktop,0)
             if event.kind != TZ_EVENT_BUTTON || event.key != 1 || (event.buttons & 1) == 0: ret 0
@@ -359,8 +396,7 @@ fn desktop_input(desktop:*Desktop, input:*GuiEvent) -> int:
         if desktop[0].drag >= 0 && event.kind == TZ_EVENT_KEY:
             if event.key == 27:
                 index:int = desktop[0].drag
-                if desktop[0].resizing:
-                    if _mark(desktop, desktop[0].proposal) < 0: ret -1
+                if desktop[0].resizing || desktop[0].outline_move:
                     desktop[0].resizing = false
                 else:
                     if _damage_view(desktop, index) < 0: ret -1
@@ -393,6 +429,9 @@ fn desktop_input(desktop:*Desktop, input:*GuiEvent) -> int:
             if desktop[0].resizing: ret _resize_drag(desktop, index, dx, dy, primary)
             x:int = frame._tz_max(0, frame._tz_min(desktop[0].drag_start.x + dx, desktop[0].screen.width - view[0].bounds.w))
             y:int = frame._tz_max(_title_height(), frame._tz_min(desktop[0].drag_start.y + dy, desktop[0].screen.height - _task_height() - view[0].bounds.h))
+            if desktop[0].outline_move && primary:
+                desktop[0].proposal = TzRect{x:x,y:y-_title_height(),w:view[0].bounds.w,h:view[0].bounds.h+_title_height()}
+                ret 0
             if x != view[0].bounds.x || y != view[0].bounds.y:
                 if _damage_view(desktop, index) < 0: ret -1
                 view[0].bounds.x = x
@@ -413,7 +452,7 @@ fn desktop_input(desktop:*Desktop, input:*GuiEvent) -> int:
                 if index == active: ret _hide(desktop, index, true)
                 ret _focus(desktop, index)
             if down && event.x >= desktop[0].screen.width - 216 && event.x < desktop[0].screen.width - 68:
-                ret _toggle_net_popup(desktop,!desktop[0].net_popup)
+                ret toggle_net_popup(desktop,!desktop[0].net_popup)
             ret 0
         if active < 0: ret 0
         i:int = 0
@@ -436,6 +475,7 @@ fn desktop_input(desktop:*Desktop, input:*GuiEvent) -> int:
                 if view[0].maximized: ret 0
                 desktop[0].drag = index
                 desktop[0].drag_start = view[0].bounds
+                desktop[0].proposal = _chrome(view)
                 desktop[0].pointer_x = event.x
                 desktop[0].pointer_y = event.y
             ret 0
@@ -447,7 +487,6 @@ fn desktop_input(desktop:*Desktop, input:*GuiEvent) -> int:
             desktop[0].proposal = box
             desktop[0].pointer_x = event.x
             desktop[0].pointer_y = event.y
-            if _mark(desktop, box) < 0: ret -1
             ret 0
         if down: desktop[0].capture = index
         ret _route(desktop, index, event)
@@ -486,10 +525,13 @@ fn _paint_view(desktop:*Desktop, index:int, clip:*TzRect) -> int:
         if !view[0].visible: ret 0
         screen:*GuiSurface = &desktop[0].screen
         box:TzRect = view[0].bounds
+        if box.x-2 >= clip[0].x+clip[0].w || box.y-28 >= clip[0].y+clip[0].h || box.x+box.w+2 <= clip[0].x || box.y+box.h+4 <= clip[0].y: ret 0
         title:TzRect = TzRect{x:box.x,y:box.y - _title_height(),w:box.w,h:_title_height()}
         color:int = 0x26384B
         if index == desktop[0].active: color = 0x263F62
-        if _fill(screen,clip,TzRect{x:title.x-2,y:title.y+2,w:title.w+4,h:box.h+30},0x0D1D33) < 0: ret -1
+        if _fill(screen,clip,TzRect{x:title.x-2,y:title.y+2,w:2,h:box.h+30},0x0D1D33) < 0: ret -1
+        if _fill(screen,clip,TzRect{x:title.x+box.w,y:title.y+2,w:2,h:box.h+30},0x0D1D33) < 0: ret -1
+        if _fill(screen,clip,TzRect{x:title.x,y:box.y+box.h,w:box.w,h:4},0x0D1D33) < 0: ret -1
         if _fill(screen, clip, title, color) < 0: ret -1
         if _text(screen, clip, title.x + 10, title.y + 7, view[0].title) < 0: ret -1
         right:int = title.x+title.w
@@ -537,15 +579,18 @@ fn _text_c(screen:*GuiSurface, clip:*TzRect, x:int, y:int, title:str, color:int,
 fn desktop_paint(desktop:*Desktop, clip:*TzRect) -> int:
     unsafe:
         screen:*GuiSurface = &desktop[0].screen
-        if tezz_wallpaper(clip[0].x,clip[0].y,clip[0].w,clip[0].h) < 0: ret -1
+        if desktop[0].simple_wall:
+            if _fill(screen,clip,clip[0],0x102239) < 0: ret -1
+        else if tezz_wallpaper(clip[0].x,clip[0].y,clip[0].w,clip[0].h) < 0: ret -1
         active:int = desktop[0].active
         i:int = 4
         while i >= 0:
             if _paint_view(desktop,desktop[0].order[i],clip) < 0: ret -1
             i -= 1
-        if desktop[0].resizing && _outline(screen, clip, desktop[0].proposal) < 0: ret -1
+        if desktop[0].drag >= 0 && (desktop[0].resizing || desktop[0].outline_move) && _outline(screen, clip, desktop[0].proposal) < 0: ret -1
         top:int = screen[0].height - _task_height()
         width:int = screen[0].width
+        if clip[0].y+clip[0].h <= top && desktop[0].menu == 0 && !desktop[0].net_popup && desktop[0].notice_until == 0: ret 0
         if _fill(screen,clip,TzRect{y:top,w:width,h:44},0x101D30) < 0: ret -1
         if _fill(screen,clip,TzRect{y:top,w:width,h:1},0x465F80) < 0: ret -1
         tab:int = _tab_width(width)
@@ -566,12 +611,13 @@ fn desktop_paint(desktop:*Desktop, clip:*TzRect) -> int:
             if desktop[0].net_popup:
                 if _fill(screen,clip,TzRect{x:width-214,y:top+5,w:142,h:34},0x2D425E) < 0: ret -1
             link:str = "Net: Offline"
-            if desktop[0].link == 1: link = "No cable"
+            if !bare_net.is_enabled(): link = "Net: Off"
+            else if desktop[0].link == 1: link = "No cable"
             if desktop[0].link == 2: link = "DHCP..."
             if desktop[0].link == 3: link = "Ethernet"
             if _text(screen,clip,width-202,top+14,link) < 0: ret -1
             hb_color:int = 0x2D425E
-            if desktop[0].blink: hb_color = 0x59D6FF
+            if desktop[0].blink && !desktop[0].quiet: hb_color = 0x59D6FF
             if _fill(screen,clip,TzRect{x:width-78,y:top+19,w:6,h:6},hb_color) < 0: ret -1
             if _text(screen,clip,width-64,top+14,desktop[0].clock) < 0: ret -1
         if desktop[0].menu != 0:
@@ -595,16 +641,24 @@ fn desktop_paint(desktop:*Desktop, clip:*TzRect) -> int:
             if _fill(screen,clip,TzRect{x:pop.x+12,y:pop.y+42,w:pop.w-24,h:76},0x1D3048) < 0: ret -1
             if _text_c(screen,clip,pop.x+22,pop.y+50,tezz_net_adapter(),0x8CE6CD,13) < 0: ret -1
             eth_state:str = "Offline"
-            if desktop[0].link == 1: eth_state = "Cable unplugged"
+            if !bare_net.is_enabled(): eth_state = "Ethernet is off"
+            else if desktop[0].link == 1: eth_state = "Cable unplugged"
             if desktop[0].link == 2: eth_state = "Requesting DHCP..."
             if desktop[0].link == 3: eth_state = tezz_net_ip_str()
-            if _text_c(screen,clip,pop.x+22,pop.y+72,eth_state,0xF4FAFF,13) < 0: ret -1
             if desktop[0].link == 3:
-                if _text_c(screen,clip,pop.x+22,pop.y+93,tezz_net_dns_str(),0xBACBDC,12) < 0: ret -1
+                if _text_c(screen,clip,pop.x+22,pop.y+72,"IPv4",0xBACBDC,12) < 0: ret -1
+                if _text_c(screen,clip,pop.x+63,pop.y+72,eth_state,0xF4FAFF,12) < 0: ret -1
+                if _text_c(screen,clip,pop.x+22,pop.y+93,"DNS",0xBACBDC,12) < 0: ret -1
+                if _text_c(screen,clip,pop.x+63,pop.y+93,tezz_net_dns_str(),0xF4FAFF,12) < 0: ret -1
+                if _text_c(screen,clip,pop.x+190,pop.y+72,"Gateway",0xBACBDC,12) < 0: ret -1
+                if _text_c(screen,clip,pop.x+190,pop.y+93,tezz_net_gw_str(),0xF4FAFF,12) < 0: ret -1
             else:
+                if _text_c(screen,clip,pop.x+22,pop.y+72,eth_state,0xF4FAFF,13) < 0: ret -1
                 if _text_c(screen,clip,pop.x+22,pop.y+93,tezz_net_pci_str(),0xBACBDC,12) < 0: ret -1
             if _fill(screen,clip,TzRect{x:pop.x+12,y:pop.y+126,w:pop.w-24,h:76},0x1D3048) < 0: ret -1
-            if _text_c(screen,clip,pop.x+22,pop.y+134,tezz_wifi_adapter(),0x59D6FF,13) < 0: ret -1
+            radio:str = "Wi-Fi"
+            if tezz_wifi_present() != 0: radio = tezz_wifi_adapter()
+            if _text_c(screen,clip,pop.x+22,pop.y+134,radio,0x59D6FF,13) < 0: ret -1
             if tezz_wifi_present() != 0:
                 if _text_c(screen,clip,pop.x+22,pop.y+156,tezz_wifi_pci_str(),0xF4FAFF,12) < 0: ret -1
                 if _text_c(screen,clip,pop.x+22,pop.y+177,tezz_wifi_status(),0xFFD0B4,12) < 0: ret -1
@@ -612,7 +666,9 @@ fn desktop_paint(desktop:*Desktop, clip:*TzRect) -> int:
                 if _text_c(screen,clip,pop.x+22,pop.y+156,"No PCI Wi-Fi device found",0xBACBDC,12) < 0: ret -1
                 if _text_c(screen,clip,pop.x+22,pop.y+177,"Use Ethernet for internet access",0xBACBDC,12) < 0: ret -1
             if _fill(screen,clip,TzRect{x:pop.x+16,y:pop.y+210,w:148,h:34},0x26384B) < 0: ret -1
-            if _text_c(screen,clip,pop.x+56,pop.y+220,"Refresh",0xF4FAFF,13) < 0: ret -1
+            action:str = "Disconnect"
+            if !bare_net.is_enabled(): action = "Connect"
+            if _text_c(screen,clip,pop.x+52,pop.y+220,action,0xF4FAFF,13) < 0: ret -1
             if _fill(screen,clip,TzRect{x:pop.x+176,y:pop.y+210,w:152,h:34},0x2364C7) < 0: ret -1
             if _text_c(screen,clip,pop.x+208,pop.y+220,"Open Browser",0xF4FAFF,13) < 0: ret -1
         if desktop[0].notice_until > 0 && !desktop[0].net_popup:

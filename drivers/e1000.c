@@ -244,7 +244,7 @@ void tezz_nic_mac(uint8_t out[6]) {
 int tezz_nic_send(const uint8_t *frame, unsigned len) {
     if (!regs || !frame || len < 14 || len > 1514) return -1;
     unsigned slot = tx_tail;
-    for (unsigned wait = 0; wait < 100000 && !(tx[slot].status & 1); ++wait) __asm__ volatile("pause");
+    /* A full ring applies backpressure. Never spin on the desktop thread. */
     if (!(tx[slot].status & 1)) return -1;
     uint8_t *dst = buffers + (COUNT + slot) * BUFFER;
     memcpy(dst, frame, len);

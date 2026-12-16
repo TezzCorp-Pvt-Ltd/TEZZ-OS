@@ -1,0 +1,33 @@
+// Run with tezzc run scratch/test_native_network.tn --bc. No NIC required.
+import "bare_net"
+import "bare_http"
+
+fn header(s:str) -> int:
+    bare_http.get("http://localhost:8080/news/index",1)
+    unsafe: ret bare_http._headers(s as *u8,len(s))
+
+fn main() -> int:
+    unsafe:
+        if bare_http.get("https://example.com/",1) >= 0 || bare_http.busy(): ret 1
+        if bare_http.get("http://localhost:65536/",1) >= 0: ret 2
+        if bare_http.get("http://host/\r\n",1) >= 0: ret 3
+        if bare_net.receive(0 as *u8,50,5) != 0: ret 4
+        if bare_net.receive("short" as *u8,5,5) != 0: ret 5
+        if bare_net._sum("abc" as *u8,3,0) != 15261: ret 6
+        if header("HTTP/1.1 200 OK\r\nContent-Length: 5\r\n\r\n") != 0 || bare_http.size() != 5: ret 7
+        if header("HTTP/1.1 200 OK\r\nContent-Length: 9\r\nContent-Length: 8\r\n\r\n") == 0: ret 8
+        if header("HTTP/1.1 200 OK\r\nContent-Length: 2\r\nTransfer-Encoding: chunked\r\n\r\n") == 0: ret 9
+        if header("HTTP/1.1 200 OK\r\nContent-Length: 99999999\r\n\r\n") == 0: ret 10
+        if header("HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n") != 0: ret 11
+        text:str = "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n3\r\nabc\r\n2\r\nde\r\n0\r\n\r\n"
+        buf:[u8;256]
+        p:*u8 = &buf[0]
+        memcpy(p as *char,text as *char,len(text)+1)
+        if bare_http._chunked(p,len(text)-2) != 0: ret 12
+        if bare_http._chunked(p,len(text)) != 1 || bare_http.size() != 5: ret 13
+        if !bare_http.prefix(p+47,5,"abcde"): ret 14
+        if bare_http.resolve("page" as *u8,4,p) <= 0 || !bare_http.prefix(p,256,"http://localhost:8080/news/page"): ret 15
+        if bare_http.resolve("/page" as *u8,5,p) <= 0 || !bare_http.prefix(p,256,"http://localhost:8080/page"): ret 16
+        if bare_http.resolve("javascript:x" as *u8,12,p) >= 0: ret 17
+    say "Native network checks passed"
+    ret 0

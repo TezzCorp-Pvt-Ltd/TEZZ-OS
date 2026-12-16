@@ -231,9 +231,7 @@ int64_t tezz_desktop_pointer(void){
 
 int64_t tezz_desktop_micros(void){ return pit__uptime_ms() * 1000; }
 
-extern void tezz_net_poll(void);
 void tezz_desktop_wait(int64_t timeout){
-    tezz_net_poll();
     if(timeout != 0) pit__idle();
 }
 
@@ -301,7 +299,7 @@ extern int64_t TEZZ_ABI fb__get_scroll_offset(void);
 extern int64_t TEZZ_ABI fb__max_scroll(void);
 extern int64_t TEZZ_ABI fb__handle_scrollbar_click(int64_t,int64_t);
 extern int64_t TEZZ_ABI fb__scrollbar_release(void);
-extern int64_t TEZZ_ABI shell__handle_key(int64_t,int64_t);
+extern int64_t TEZZ_ABI shell__window_key(int64_t,int64_t,int64_t);
 extern int64_t TEZZ_ABI shell__begin_window(void);
 extern int64_t TEZZ_ABI shell___redraw_input(void);
 extern int64_t TEZZ_ABI rtc__get_hour(void), TEZZ_ABI rtc__get_minute(void);
@@ -310,7 +308,6 @@ extern int64_t TEZZ_ABI tezz_net_info(int64_t);
 extern const char *TEZZ_ABI tezz_net_adapter_name(void);
 extern int64_t TEZZ_ABI tezz_wifi_info(int64_t);
 extern const char *TEZZ_ABI tezz_wifi_name(void);
-extern int64_t TEZZ_ABI tezz_http_get(const char *, char *, int64_t, char *, int64_t);
 
 
 int64_t tezz_desktop_restart(void){return shell___cmd_reboot();}
@@ -350,264 +347,20 @@ extern const char *TEZZ_ABI wireless__wifi_status(void);
 const char *tezz_wifi_status(void) { return wireless__wifi_status(); }
 const char *tezz_wifi_adapter(void) { return tezz_wifi_name(); }
 const char *tezz_wifi_pci_str(void) { static char b[12]; fmt_pci((uint32_t)tezz_wifi_info(1), b); return b; }
-int64_t tezz_net_refresh(void) { tezz_net_poll(); return tezz_net_info(0); }
 
-/* ── Browser text buffer & line wrapper ─────────────────────────────────── */
-enum { BR_MAX_LINES = 160, BR_LINE_CAP = 78 };
-static char br_page[16384], br_status[96], br_lines[BR_MAX_LINES][BR_LINE_CAP];
-static int br_line_count;
+/* VFS calling convention adapters for the freestanding TezzNative desktop. */
+int64_t tezz_fs_resolve(const char *p){ return vfs__vfs_resolve_path(p); }
+int64_t tezz_fs_first(int64_t n){ return vfs__node_first_child(n); }
+int64_t tezz_fs_next(int64_t n){ return vfs__node_next_sibling(n); }
+const char *tezz_fs_name(int64_t n){ return vfs__node_name(n); }
+int64_t tezz_fs_type(int64_t n){ return vfs__node_type(n); }
+int64_t tezz_fs_size(int64_t n){ return vfs__node_size(n); }
+const char *tezz_fs_read(const char *p){ return vfs__vfs_read_file(p); }
+int64_t tezz_fs_create(const char *p){ return vfs__vfs_write_file(p,""); }
+int64_t tezz_fs_mkdir(const char *p){ return vfs__vfs_mkdir(p); }
+int64_t tezz_fs_remove(const char *p){ return vfs__vfs_remove(p); }
+int64_t tezz_fs_sync(void){ return vfs__sync(); }
 
-static void br_wrap_lines(const char *src) {
-    br_line_count = 0;
-    if (!src || !*src) {
-        const char *empty = "(empty response)";
-        for (int i = 0; empty[i]; ++i) br_lines[0][i] = empty[i];
-        br_lines[0][16] = 0;
-        br_line_count = 1;
-        return;
-    }
-    const char *p = src;
-    while (*p && br_line_count < BR_MAX_LINES) {
-        while (*p == '\r') p++;
-        if (*p == '\n') { p++; br_lines[br_line_count++][0] = 0; continue; }
-        int len = 0, last_space = -1;
-        while (p[len] && p[len] != '\n' && p[len] != '\r' && len < BR_LINE_CAP - 1) {
-            if (p[len] == ' ') last_space = len;
-            len++;
-        }
-        if (p[len] && p[len] != '\n' && p[len] != '\r' && last_space > 12) len = last_space;
-        for (int i = 0; i < len; ++i) br_lines[br_line_count][i] = p[i];
-        br_lines[br_line_count][len] = 0;
-        br_line_count++;
-        p += len;
-        while (*p == ' ') p++;
-        if (*p == '\r') p++;
-        if (*p == '\n') p++;
-    }
-}
-
-int64_t tezz_browser_fetch(const char *url) {
-    int64_t r = tezz_http_get(url, br_page, sizeof(br_page), br_status, sizeof(br_status));
-    if (r < 0) {
-        br_wrap_lines(br_status);
-        return -1;
-    }
-    br_wrap_lines(br_page);
-    return br_line_count;
-}
-const char *tezz_browser_status(void) { return br_status[0] ? br_status : "Ready"; }
-int64_t tezz_browser_line_count(void) { return br_line_count; }
-const char *tezz_browser_line(int64_t idx) {
-    if (idx < 0 || idx >= br_line_count) return "";
-    return br_lines[idx];
-}
-
-/* ── File Manager state & VFS bridge ────────────────────────────────────── */
-enum { FM_MAX = 48, FM_PREV_LINES = 24, FM_PREV_CAP = 68 };
-static char fm_cwd[256] = "/home";
-static char fm_status[96] = "Ready";
-static char fm_labels[FM_MAX][72];
-static int64_t fm_nodes[FM_MAX];
-static int fm_types[FM_MAX];
-static int fm_count, fm_selected = -1;
-static char fm_prev_lines[FM_PREV_LINES][FM_PREV_CAP];
-static int fm_prev_count;
-
-static void cpy_str(char *d, size_t cap, const char *s) {
-    size_t i = 0;
-    if (s) while (s[i] && i + 1 < cap) { d[i] = s[i]; i++; }
-    d[i] = 0;
-}
-
-static void join_path(char *out, size_t cap, const char *dir, const char *name) {
-    size_t p = 0;
-    if (dir) while (dir[p] && p + 2 < cap) { out[p] = dir[p]; p++; }
-    if (p == 0 || out[p - 1] != '/') out[p++] = '/';
-    size_t j = 0;
-    if (name) while (name[j] && p + 1 < cap) out[p++] = name[j++];
-    out[p] = 0;
-}
-
-static void fm_set_preview(const char *text) {
-    fm_prev_count = 0;
-    if (!text || !*text) {
-        cpy_str(fm_prev_lines[0], FM_PREV_CAP, "(empty file)");
-        fm_prev_count = 1;
-        return;
-    }
-    const char *p = text;
-    while (*p && fm_prev_count < FM_PREV_LINES) {
-        int len = 0;
-        while (p[len] && p[len] != '\n' && p[len] != '\r' && len < FM_PREV_CAP - 1) len++;
-        for (int i = 0; i < len; ++i) {
-            unsigned char c = (unsigned char)p[i];
-            fm_prev_lines[fm_prev_count][i] = (c >= 32 && c < 127) ? (char)c : ' ';
-        }
-        fm_prev_lines[fm_prev_count][len] = 0;
-        fm_prev_count++;
-        p += len;
-        if (*p == '\r') p++;
-        if (*p == '\n') p++;
-    }
-}
-
-static void fm_fmt_entry(char *out, size_t cap, int kind, const char *name, int64_t size) {
-    const char *tag = kind == 2 ? "[DIR]  " : kind == 3 ? "[DEV]  " : "[FILE] ";
-    size_t p = 0;
-    while (tag[p] && p + 1 < cap) { out[p] = tag[p]; p++; }
-    size_t i = 0;
-    if (name) while (name[i] && p + 16 < cap) out[p++] = name[i++];
-    if (kind == 2 && p + 2 < cap) out[p++] = '/';
-    if (kind == 1 && p + 14 < cap) {
-        out[p++] = ' '; out[p++] = '(';
-        char num[20]; int np = 0; int64_t v = size;
-        if (v == 0) num[np++] = '0';
-        else { char tmp[20]; int tp = 0; while (v > 0) { tmp[tp++] = (char)('0' + v % 10); v /= 10; } while (tp--) num[np++] = tmp[tp]; }
-        for (int k = 0; k < np && p + 4 < cap; ++k) out[p++] = num[k];
-        out[p++] = ' '; out[p++] = 'B'; out[p++] = ')';
-    }
-    out[p] = 0;
-}
-
-static void fm_refresh(void) {
-    fm_count = 0;
-    fm_selected = -1;
-    int64_t dir = vfs__vfs_resolve_path(fm_cwd);
-    if (dir < 0 || vfs__node_type(dir) != 2) {
-        cpy_str(fm_cwd, sizeof(fm_cwd), "/");
-        dir = 0;
-    }
-    int64_t child = vfs__node_first_child(dir);
-    while (child >= 0 && fm_count < FM_MAX) {
-        int kind = (int)vfs__node_type(child);
-        const char *nm = vfs__node_name(child);
-        int64_t sz = vfs__node_size(child);
-        fm_nodes[fm_count] = child;
-        fm_types[fm_count] = kind;
-        fm_fmt_entry(fm_labels[fm_count], sizeof(fm_labels[0]), kind, nm, sz);
-        fm_count++;
-        child = vfs__node_next_sibling(child);
-    }
-}
-
-int64_t tezz_fm_open(const char *path) {
-    if (path && *path) {
-        int64_t node = vfs__vfs_resolve_path(path);
-        if (node >= 0 && vfs__node_type(node) == 2) cpy_str(fm_cwd, sizeof(fm_cwd), path);
-    }
-    fm_refresh();
-    cpy_str(fm_status, sizeof(fm_status), fm_cwd);
-    return fm_count;
-}
-
-int64_t tezz_fm_up(void) {
-    if (fm_cwd[0] == '/' && fm_cwd[1] == 0) return fm_count;
-    size_t len = 0;
-    while (fm_cwd[len]) len++;
-    while (len > 1 && fm_cwd[len - 1] == '/') len--;
-    while (len > 1 && fm_cwd[len - 1] != '/') len--;
-    if (len > 1) fm_cwd[len - 1] = 0;
-    else { fm_cwd[0] = '/'; fm_cwd[1] = 0; }
-    fm_refresh();
-    fm_prev_count = 0;
-    cpy_str(fm_status, sizeof(fm_status), fm_cwd);
-    return 1;
-}
-
-const char *tezz_fm_path(void) { return fm_cwd; }
-const char *tezz_fm_status(void) { return fm_status; }
-int64_t tezz_fm_count(void) { return fm_count; }
-int64_t tezz_fm_selected(void) { return fm_selected; }
-const char *tezz_fm_entry(int64_t idx) {
-    if (idx < 0 || idx >= fm_count) return "";
-    return fm_labels[idx];
-}
-
-int64_t tezz_fm_activate(int64_t idx) {
-    if (idx < 0 || idx >= fm_count) return 0;
-    int64_t node = fm_nodes[idx];
-    const char *nm = vfs__node_name(node);
-    char full[256];
-    join_path(full, sizeof(full), fm_cwd, nm);
-    if (fm_types[idx] == 2) {
-        cpy_str(fm_cwd, sizeof(fm_cwd), full);
-        fm_refresh();
-        fm_prev_count = 0;
-        cpy_str(fm_status, sizeof(fm_status), fm_cwd);
-        return 1;
-    }
-    fm_selected = (int)idx;
-    if (fm_types[idx] == 1) {
-        fm_set_preview(vfs__vfs_read_file(full));
-        cpy_str(fm_status, sizeof(fm_status), full);
-        return 2;
-    }
-    fm_set_preview("(device node)");
-    cpy_str(fm_status, sizeof(fm_status), full);
-    return 2;
-}
-
-int64_t tezz_fm_preview_count(void) { return fm_prev_count; }
-const char *tezz_fm_preview_line(int64_t idx) {
-    if (idx < 0 || idx >= fm_prev_count) return "";
-    return fm_prev_lines[idx];
-}
-
-int64_t tezz_fm_new_file(const char *name) {
-    if (!name || !*name) { cpy_str(fm_status, sizeof(fm_status), "Enter a name first"); return -1; }
-    char full[256];
-    join_path(full, sizeof(full), fm_cwd, name);
-    if (vfs__vfs_write_file(full, "") < 0) { cpy_str(fm_status, sizeof(fm_status), "Create file failed"); return -1; }
-    fm_refresh();
-    cpy_str(fm_status, sizeof(fm_status), "Created file");
-    return 0;
-}
-
-int64_t tezz_fm_new_dir(const char *name) {
-    if (!name || !*name) { cpy_str(fm_status, sizeof(fm_status), "Enter a name first"); return -1; }
-    char full[256];
-    join_path(full, sizeof(full), fm_cwd, name);
-    if (vfs__vfs_mkdir(full) < 0) { cpy_str(fm_status, sizeof(fm_status), "Create folder failed"); return -1; }
-    fm_refresh();
-    cpy_str(fm_status, sizeof(fm_status), "Created folder");
-    return 0;
-}
-
-int64_t tezz_fm_delete_selected(void) {
-    if (fm_selected < 0 || fm_selected >= fm_count) {
-        cpy_str(fm_status, sizeof(fm_status), "Select a file first");
-        return -1;
-    }
-    int64_t node = fm_nodes[fm_selected];
-    if (vfs__vfs_is_readonly(node)) {
-        cpy_str(fm_status, sizeof(fm_status), "Protected read-only file");
-        return -1;
-    }
-    char full[256];
-    join_path(full, sizeof(full), fm_cwd, vfs__node_name(node));
-    if (vfs__vfs_remove(full) < 0) {
-        cpy_str(fm_status, sizeof(fm_status), "Delete failed");
-        return -1;
-    }
-    fm_prev_count = 0;
-    fm_refresh();
-    cpy_str(fm_status, sizeof(fm_status), "Deleted");
-    return 0;
-}
-
-int64_t tezz_fm_sync(void) {
-    int64_t st = vfs__volume_status();
-    if (st != 1) {
-        cpy_str(fm_status, sizeof(fm_status), "RAM-only /home (no TEZZFS volume)");
-        return 0;
-    }
-    if (vfs__sync() != 0) {
-        cpy_str(fm_status, sizeof(fm_status), "TEZZFS sync failed");
-        return -1;
-    }
-    cpy_str(fm_status, sizeof(fm_status), "TEZZFS /home synced");
-    return 0;
-}
 const char *tezz_clock(void){
     static char stamp[]="00:00";
     unsigned hour=rtc__get_hour()%24, minute=rtc__get_minute()%60;
@@ -656,12 +409,13 @@ int64_t tezz_terminal_bind(uintptr_t addr,int64_t width,int64_t height,int64_t f
 }
 int64_t tezz_terminal_input(const Event *e){
     if(e->kind==KEY){
+        int sliding=remaining;
         finish_slide();
         fb__cursor_hide();
-        int result=shell__handle_key(e->data,e->modifiers);
+        int result=shell__window_key(e->data,e->modifiers,sliding);
         scroll_target=fb__get_scroll_offset();
         if(!scroll_target) fb__cursor_show();
-        return result?2:1;
+        return result;
     }
     if(e->kind==SCROLL){
         scroll_target-=e->data/40;
