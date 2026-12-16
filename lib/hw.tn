@@ -355,15 +355,19 @@ fn print_gpuinfo() -> int:
   vga.print("Rendering: software\n")
   ret 0
 
+fn prepare_wifi(stop:bool) -> int:
+  result:int = -1
+  if stop: result = wireless.radio_stop()
+  else: result = wireless.radio_prepare()
+  print_wifi()
+  if result == 0 && !stop:
+    vga.print("Preparation queued. Run wifi for results or wifi off to release.\n")
+  if result != 0: vga.print("Request unavailable in the current wireless state.\n")
+  ret result
+
 fn check_wifi() -> int:
   result:int = wireless.radio_check()
   print_wifi()
-  if wireless.radio_sampled() != 0:
-    vga.print("CSR revision ")
-    vga.print_hex(wireless.radio_revision(),8)
-    vga.print("   Control ")
-    vga.print_hex(wireless.radio_control(),8)
-    vga.print("\n")
   vga.print("Read-only check. Wireless scanning and connection unavailable.\n")
   ret result
 
@@ -381,6 +385,18 @@ fn print_wifi() -> int:
     vga.print("\n")
   if wireless.wifi_has_8265_image() != 0:
     vga.print("Bundled image: Intel 8265 API 36 (container checked)\n")
+  if wireless.wifi_is_present() != 0:
+    vga.print("PCI command ")
+    vga.print_hex(wireless.wifi_pci_word(4),4)
+    vga.print("   BAR0 ")
+    vga.print_hex(wireless.wifi_pci_word(18) << 16 | wireless.wifi_pci_word(16),8)
+    vga.print("\n")
+  if wireless.radio_sampled() != 0:
+    vga.print("Last CSR revision ")
+    vga.print_hex(wireless.radio_revision(),8)
+    vga.print("   Control ")
+    vga.print_hex(wireless.radio_control(),8)
+    vga.print("\n")
   vga.print(wireless.wifi_status())
   vga.print("\n")
   ret 0

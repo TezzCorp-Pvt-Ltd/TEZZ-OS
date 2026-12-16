@@ -2,6 +2,7 @@
 // Uses the shipped API 36 image and simulated bridge metadata. No PCI writes.
 import "wireless"
 import "pci"
+import "iwl8265"
 
 fn main() -> int:
   pci._reset_queue()
@@ -15,15 +16,15 @@ fn main() -> int:
   if pci._queue_bridge(255,0xffffFF) != 0: ret 8
   pci._reset_queue()
   if pci._queue_bridge(0,0x252500) != 1: ret 9
-  if wireless._csr_address(0xe0000004,1) != 0x1e0000000: ret 31
-  if wireless._csr_address(0xe0000000,1) != 0xe0000000: ret 32
-  if wireless._csr_address(0xe0000001,0) != 0: ret 33
-  if wireless._csr_address(0xe0000104,0) != 0: ret 34
-  if wireless._csr_address(0xe0000004,0x100000) != 0: ret 35
-  if wireless._radio_state(0xffffffff,0) != "Wireless controller unavailable": ret 36
-  if wireless._radio_state(0x241,0) != "Wireless radio blocked by hardware": ret 37
-  if wireless._radio_state(0x241,0x08000011) != "Radio enabled / MAC clock asleep": ret 38
-  if wireless._radio_state(0x241,0x08000001) != "MAC clock ready / no wireless link": ret 39
+  if iwl8265.csr_address(0xe0000004,1) != 0x1e0000000: ret 31
+  if iwl8265.csr_address(0xe0000000,1) != 0xe0000000: ret 32
+  if iwl8265.csr_address(0xe0000001,0) != 0: ret 33
+  if iwl8265.csr_address(0xe0000104,0) != 0: ret 34
+  if iwl8265.csr_address(0xe0000004,0x100000) != 0: ret 35
+  if iwl8265.radio_state(0xffffffff,0) != "Wireless controller unavailable": ret 36
+  if iwl8265.radio_state(0x241,0) != "Wireless radio blocked by hardware": ret 37
+  if iwl8265.radio_state(0x241,0x08000011) != "Radio enabled / MAC clock asleep": ret 38
+  if iwl8265.radio_state(0x241,0x08000001) != "MAC clock ready / no wireless link": ret 39
   // The kernel-only radio_check path runs under QEMU in test_uefi_vm.py.
   path:str = "vendor/intel/iwlwifi-8265-36.ucode"
   size:int = 2432528

@@ -16,6 +16,9 @@ import "serial"
 
 extern fn sys_outl(port:int, val:int) -> int
 extern fn sys_inl(port:int) -> int
+extern fn sys_outw(port:int, val:int) -> int
+extern fn tezz_irq_save() -> int
+extern fn tezz_irq_restore(flags:int) -> int
 
 let PCI_CONFIG_ADDR:int = 0xCF8
 let PCI_CONFIG_DATA:int = 0xCFC
@@ -65,6 +68,17 @@ fn read_8(bus:int, dev:int, func:int, offset:int) -> int:
   val:int = sys_inl(PCI_CONFIG_DATA)
   shift:int = (offset & 3) * 8
   ret (val >> shift) & 0xFF
+
+// Write exactly one config word. The adjacent status word may be W1C.
+fn write_16(bus:int, dev:int, func:int, offset:int, val:int) -> int:
+  if bus < 0 || bus > 255 || dev < 0 || dev > 31 || func < 0 || func > 7: ret -1
+  if offset < 0 || offset > 254 || (offset & 1) != 0 || val < 0 || val > 65535: ret -1
+  addr:int = (1 << 31) | (bus << 16) | (dev << 11) | (func << 8) | (offset & 0xFC)
+  flags:int = tezz_irq_save()
+  sys_outl(PCI_CONFIG_ADDR, addr)
+  sys_outw(PCI_CONFIG_DATA + (offset & 2), val)
+  tezz_irq_restore(flags)
+  ret 0
 
 fn write_32(bus:int, dev:int, func:int, offset:int, val:int) -> int:
   addr:int = (1 << 31) | (bus << 16) | (dev << 11) | (func << 8) | (offset & 0xFC)

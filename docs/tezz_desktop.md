@@ -4,14 +4,14 @@
 
 ### Latitude 5480 input and desktop
 
-Use the [single-partition USB image](https://tezznative.org/download/tezzos/0.1.9/tezzos-usb.img) for this test. The UEFI loader contains the same TEZZ KERNAL as the ISO. It does not need to open a separate kernel file on the USB. It prefers the console display, preserves compatible panel modes and tries lower resolutions in recovery. The 0.1.9 images are unsigned.
+Use the [single-partition USB image](https://tezznative.org/download/tezzos/0.1.10/tezzos-usb.img) for this test. The UEFI loader contains the same TEZZ KERNAL as the ISO. It does not need to open a separate kernel file on the USB. It prefers the console display, preserves compatible panel modes and tries lower resolutions in recovery. The 0.1.10 images are unsigned.
 
-### 0.1.9 network retest
+### 0.1.10 network retest
 
 The Latitude froze when the old Connect button was pressed without a
 network cable. Both the pointer and the blue activity dot stopped until
 reboot. That button started the I219 Ethernet controller. Wi-Fi now has a
-separate, read-only card.
+separate card. Opening the details view leaves hardware unchanged.
 
 1. Choose **1** at the UEFI startup menu. Leave Ethernet unplugged and the
    boot drive connected. Use the built-in keyboard and trackpad.
@@ -22,6 +22,7 @@ separate, read-only card.
    Optional `wifi check` reads the Intel 8265 revision and radio control
    registers only if the device is powered, mapped and matches the driver.
    Record the output or the reported reason for skipping the check.
+   To run the experimental PCI preparation, follow the steps below.
 4. For a separate wired test, select **Enable Ethernet** with **F6**, **Tab**,
    **Enter**. With no cable the I219 should report no wired link without
    a reset. Try plugging in a cable and check `net` for an IPv4 lease.
@@ -45,6 +46,37 @@ selection, authentication and saved Wi-Fi profiles remain open.
 The [wired mouse issue with the boot drive attached](usb_mouse_latitude_5480.md)
 is deferred. Use the built-in input devices for this network test.
 
+### Intel 8265 preparation on the Latitude 5480
+
+The 0.1.9 laptop report shows device `8086:24FD`, subsystem `8086:0050`,
+revision `78`, a recognized firmware image and PCI memory decoding off.
+The firmware file is on the boot image. The adapter is not running it.
+
+In normal mode open Terminal and run `wifi prepare`. Wait one second,
+then run `wifi`. Record the PCI command, BAR0, last CSR values if present
+and the status line. Run `wifi off` to release the device. Alternatively,
+open **F6 → Wi-Fi → Prepare** and use **Stop** to release. The **P**
+shortcut is active only with Wi-Fi details selected. Leave Ethernet off
+during this test. No password is needed. Never enter one in Terminal.
+
+| Status | Meaning |
+| --- | --- |
+| PCI memory off | The firmware left access disabled. Preparation requests access. |
+| No assigned Wi-Fi memory window | The driver cannot use the supplied address. No replacement address is guessed. |
+| Wi-Fi ownership timed out | The controller did not accept the ownership request. |
+| Wi-Fi MAC clock timed out | The clock did not become ready within the wait period. |
+| Wireless radio blocked by hardware | The hardware switch status indicates a block. |
+| MAC ready / firmware not running | Clock initialization passed. No network scan or connection has taken place. |
+
+The [preparation sequence](../lib/iwl8265.tn) checks the PCI identity,
+power capability and address before accessing registers. It leaves bus
+mastering disabled and advances after desktop presentation. A timeout or
+cancellation attempts to release only resources acquired by this request.
+For the controller clock and ownership semantics see Intel's [PCIe transport](https://github.com/torvalds/linux/blob/v6.12/drivers/net/wireless/intel/iwlwifi/pcie/trans.c#L537)
+and [clock initialization](https://github.com/torvalds/linux/blob/v6.12/drivers/net/wireless/intel/iwlwifi/iwl-io.c#L419).
+Run `scratch/test_wifi.ps1` on Windows to exercise the TezzNative state
+machine with simulated registers. This does not exercise physical hardware.
+
 ### Reading the input counters
 
 - `mouse` shows the keyboard scanning acknowledgement, i8042 interrupt count, errors, keyboard bytes and auxiliary bytes. A zero interrupt count is normal in polled recovery. Increasing byte counts with poor response point to a problem after capture. The display counters show the number of pixels written and requested by desktop repaint operations, excluding cursor overlays.
@@ -61,7 +93,7 @@ Repeat these checks on the Latitude or the previous i5-6300U laptop. No serial c
 
 1. In Notes, type and edit text. Watch the small blue indicator beside the taskbar clock. If input stops, record whether the indicator keeps blinking and whether F1 opens Terminal. This helps distinguish a lost input stream from a stalled desktop.
 2. Press F1 and run `usb`. Plug a USB mouse directly into the laptop, move it, then disconnect and reconnect it. Look for the notification and compare the counts from `usb`. A rising two-note sound uses the PC speaker. Machines that only route audio through an HD Audio codec may be silent. The driver supports boot-protocol mice on xHCI root ports. External hubs and some composite receivers need additional support.
-3. Run `wifi` and `net`. Record the PCI subsystem ID and firmware status. For wired testing, connect the cable, select Connect in the network panel and check for a DHCP lease. The physical Intel I219-LM (8086:15D7) path is experimental. QEMU exercised DHCP reconnect with the Intel 82540EM.
+3. Run `wifi` and `net`. Record the PCI subsystem ID and firmware status. For wired testing, connect the cable, select Enable Ethernet in the network panel and check for a DHCP lease. The physical Intel I219-LM (8086:15D7) path is experimental. QEMU exercised DHCP reconnect with the Intel 82540EM.
 
 4. Press F6. If a lease is present, select Ethernet with Tab, then press Enter to disable and again to re-enable it. Close with Esc. Check whether the IP address, gateway and DNS reappear. Open Browser with F5, press Enter to load the default HTTP page and immediately switch back to Notes to check typing.
 5. Try moving a window in outline and live modes. Leave the activity light on for freeze reports. Record the mode, input device, last action and whether the clock advances.

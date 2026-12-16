@@ -398,6 +398,15 @@ const char *tezz_net_adapter(void) { return tezz_net_adapter_name(); }
 const char *tezz_net_pci_str(void) { static char b[12]; fmt_pci((uint32_t)tezz_net_info(7), b); return b; }
 int64_t tezz_wifi_present(void) { return tezz_wifi_info(0); }
 extern const char *TEZZ_ABI wireless__wifi_status(void);
+extern int64_t TEZZ_ABI wireless__radio_step(int64_t);
+extern int64_t TEZZ_ABI wireless__radio_prepare(void), TEZZ_ABI wireless__radio_stop(void);
+extern int64_t TEZZ_ABI wireless__radio_phase(void);
+int64_t tezz_wifi_phase(void){ return wireless__radio_phase(); }
+int64_t tezz_wifi_request(int64_t stop){
+    if(tezz_recovery()) return -1;
+    return stop ? wireless__radio_stop() : wireless__radio_prepare();
+}
+int64_t tezz_wifi_step(int64_t now){ return wireless__radio_step(now); }
 const char *tezz_wifi_status(void) { return wireless__wifi_status(); }
 const char *tezz_wifi_adapter(void) { return tezz_wifi_name(); }
 const char *tezz_wifi_pci_str(void) { static char b[12]; fmt_pci((uint32_t)tezz_wifi_info(1), b); return b; }

@@ -1,6 +1,6 @@
 // Report PCI discovery separately from the presence of a usable wireless driver.
 import "pci"
-import "vmem"
+import "iwl8265"
 import "serial"
 
 extern fn tezz_iwl8265_image() -> int
@@ -149,74 +149,25 @@ fn inspect_8265(base:int, size:int) -> int:
     if sections[0] != 2 || sections[1] != 2: ret 0
   ret 1
 
-// Read CSR status only on an explicit request. Never touch an unpowered
-// function, change ownership, start DMA or issue radio commands in a paint.
-static let g_csr:int
-static let g_csr_base:int
-static let g_radio_status:str = ""
 static let g_pci_command:int
 static let g_wifi_id:int
-static let g_revision:int
-static let g_control:int
-static let g_sampled:int
-extern fn tezz_wifi_read32(addr:int) -> int
-
-fn _csr_address(low:int,high:int) -> int:
-  if (low & 7) != 0 && (low & 7) != 4: ret 0
-  addr:int = low & 0xfffffff0
-  if (low & 4) != 0:
-    if high < 0 || high >= 0x100000: ret 0
-    addr = addr | (high << 32)
-  if (addr & 4095) != 0: ret 0
-  ret addr
-
-fn _radio_state(revision:int, control:int) -> str:
-  if revision == 0xffffffff || revision == 0 || control == 0xffffffff: ret "Wireless controller unavailable"
-  if (control & 0x08000000) == 0: ret "Wireless radio blocked by hardware"
-  if (control & 17) != 1: ret "Radio enabled / MAC clock asleep"
-  ret "MAC clock ready / no wireless link"
-
-fn _power_ready() -> int:
-  status:int = wifi_pci_word(6)
-  if status == 65535 || (status & 16) == 0: ret 0
-  offset:int = wifi_pci_word(0x34) & 252
-  limit:int = 48
-  while offset >= 64 && offset <= 248 && limit > 0:
-    cap:int = wifi_pci_word(offset)
-    if (cap & 255) == 1: ret ((wifi_pci_word(offset+4) & 3) == 0) as int
-    offset = (cap >> 8) & 252
-    limit -= 1
-  ret 0
 
 fn radio_check() -> int:
-  g_sampled = 0
   if g_iwl8265 == 0 || g_image_ok == 0: ret -1
-  g_radio_status = "Wireless PCI identity changed"
-  if wifi_pci_word(0) != 0x8086 || wifi_pci_word(2) != 0x24fd: ret -1
-  g_pci_command = wifi_pci_word(4)
-  g_radio_status = "Wi-Fi PCI memory unavailable"
-  if g_pci_command == 65535 || (g_pci_command & 2) == 0: ret -1
-  g_radio_status = "Wi-Fi power state is not D0"
-  if _power_ready() == 0: ret -1
-  low:int = wifi_pci_word(16) | (wifi_pci_word(18) << 16)
-  high:int = wifi_pci_word(20) | (wifi_pci_word(22) << 16)
-  address:int = _csr_address(low,high)
-  g_radio_status = "Wireless BAR unavailable"
-  if address == 0: ret -1
-  if g_csr == 0:
-    g_csr = vmem.map_mmio(address,4096)
-    g_csr_base = address
-  if g_csr == 0 || g_csr_base != address: ret -1
-  g_revision = tezz_wifi_read32(g_csr+0x28)
-  g_control = tezz_wifi_read32(g_csr+0x24)
-  g_sampled = 1
-  g_radio_status = _radio_state(g_revision,g_control)
-  if g_revision == 0xffffffff || g_revision == 0 || g_control == 0xffffffff: ret -1
-  ret 0
+  ret iwl8265.read_only(g_wifi_index)
 
-fn radio_sampled() -> int: ret g_sampled
-fn radio_revision() -> int: ret g_revision
-fn radio_control() -> int: ret g_control
+fn radio_prepare() -> int:
+  if g_iwl8265 == 0 || g_image_ok == 0: ret -1
+  ret iwl8265.request(g_wifi_index)
+
+fn radio_stop() -> int: ret iwl8265.cancel()
+fn radio_step(now:int) -> int: ret iwl8265.step(now)
+fn radio_sampled() -> int: ret iwl8265.sample_valid()
+fn radio_revision() -> int: ret iwl8265.hw_revision()
+fn radio_control() -> int: ret iwl8265.gp_control()
+fn radio_phase() -> int:
+  if g_iwl8265 == 0 || g_image_ok == 0: ret -1
+  ret iwl8265.state()
 fn wifi_pci_id() -> int: ret g_wifi_id
 
 // Read-only preflight. A device that the firmware left powered down
@@ -225,14 +176,14 @@ fn _radio_resources(bar:int, command:int) -> str:
   if bar == 0 || bar == 0xffffffff || (bar & 7) != 4 && (bar & 7) != 0:
     ret "Wi-Fi memory BAR unavailable"
   if command == 65535: ret "Wi-Fi PCI function unavailable"
-  if (command & 2) == 0: ret "Wi-Fi PCI memory decoding disabled"
-  ret "Firmware checked / radio driver unavailable"
+  if (command & 2) == 0: ret "PCI memory off / use wifi prepare"
+  ret "Firmware checked / use wifi prepare"
 
 fn wifi_status() -> str:
   if g_wifi_candidate == 0: ret "No PCI Wi-Fi adapter detected"
   if g_iwl8265 == 0: ret "No matching wireless driver"
   if g_image_ok == 0: ret "Invalid Intel 8265 firmware image"
-  if g_radio_status != "": ret g_radio_status
+  if iwl8265.status() != "": ret iwl8265.status()
   ret _radio_resources(pci.get_bar0(g_wifi_index),g_pci_command)
 
 struct WifiNetwork:
@@ -256,8 +207,6 @@ static let g_wifi_candidate:int
 
 fn init() -> int:
   g_wifi_id = 0
-  g_radio_status = ""
-  g_sampled = 0
   g_wifi_vendor = ""
   g_wifi_candidate = 0
   g_wifi_index = -1

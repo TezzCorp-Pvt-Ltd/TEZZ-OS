@@ -1,0 +1,21 @@
+// Kernel accessors for the Intel 8265. Called only by the network service.
+import "pci"
+import "vmem"
+
+extern fn tezz_wifi_read32(addr:int) -> int
+extern fn tezz_wifi_write32(addr:int,value:int) -> int
+
+fn read_word(id:int, offset:int) -> int:
+  ret pci.read_16(pci.get_bus(id), pci.get_dev(id), pci.get_func(id), offset)
+
+fn write_word(id:int, offset:int, value:int) -> int:
+  ret pci.write_16(pci.get_bus(id), pci.get_dev(id), pci.get_func(id), offset, value)
+
+fn map_csr(address:int) -> int:
+  ret vmem.map_mmio(address,4096)
+
+fn read_csr(base:int, offset:int) -> int:
+  ret tezz_wifi_read32(base+offset)
+
+fn write_csr(base:int, offset:int, value:int) -> int:
+  ret tezz_wifi_write32(base+offset,value)

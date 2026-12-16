@@ -16,6 +16,12 @@ tezz_iwl8265_image:
 tezz_wifi_read32:
     movl (%rcx), %eax
     ret
+.global tezz_wifi_write32
+tezz_wifi_write32:
+    movl %edx, (%rcx)
+    xor %eax, %eax
+    ret
+
 .global tezz_iwl8265_size
 tezz_iwl8265_size:
     movq $(.Liwl8265_end - .Liwl8265), %rax

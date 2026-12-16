@@ -1,0 +1,47 @@
+import "iwl8265"
+import "iwl_io"
+
+fn exercise(command:int, power:int, fault:int) -> int:
+  iwl_io.setup(command,power,fault)
+  if iwl8265.request(5) != 0 || iwl8265.request(5) == 0: ret 1
+  now:int = 0
+  while now < 120 && iwl8265.state() > 0 && iwl8265.state() != 6:
+    iwl8265.step(now)
+    if power != 0 && now < 12 && iwl_io.reads() != 0: ret 2
+    now += 1
+  if fault == 0 && (command & 4) == 0:
+    if iwl8265.state() != 6 || iwl8265.hw_revision() != 0x241: ret 3
+    if iwl_io.cfg(4) != (command | 2) || iwl_io.cfg(0x54) != 0x8100: ret 4
+    if iwl8265.cancel() != 0: ret 5
+  else:
+    if iwl8265.state() != 0: ret 6
+    if fault <= 3 && iwl_io.changed() != 0: ret 7
+  if iwl_io.bad() != 0: ret 8
+  if iwl_io.cfg(4) != command || iwl_io.cfg(0x54) != (0x8100 | power): ret 9
+  if iwl_io.reg(0) != 0x100 || (iwl_io.reg(0x24) & 4) != 0: ret 10
+  ret 0
+
+fn main() -> int:
+  iwl_io.setup(0,0,0)
+  if iwl8265.read_only(5) != -1 || iwl_io.changed() != 0 || iwl_io.reads() != 0: ret 11
+  if exercise(0,3,9) != 0: ret 12
+  if exercise(0,0,0) != 0: ret 13
+  if exercise(0x400,3,0) != 0: ret 14
+  if exercise(2,0,0) != 0: ret 15
+  if exercise(4,0,0) != 0: ret 16
+  fault:int = 1
+  while fault <= 11:
+    if fault != 9:
+      result:int = exercise(0,3,fault)
+      if result != 0:
+        say "Fault ",fault," failed check ",result
+        ret 17
+    fault += 1
+  iwl_io.setup(0,3,0)
+  iwl8265.request(5)
+  iwl8265.step(0)
+  if iwl8265.cancel() != 0 || iwl8265.step(5) != 7: ret 18
+  iwl8265.step(15)
+  if iwl8265.state() != 0 || iwl_io.cfg(0x54) != 0x8103 || iwl_io.reads() != 0: ret 19
+  say "Intel 8265 PCI, power, clock, cancellation and rollback checks passed"
+  ret 0

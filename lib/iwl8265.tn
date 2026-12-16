@@ -1,0 +1,250 @@
+// Intel Wireless-AC 8265 PCI and MAC-clock preparation.
+// Each step returns to the desktop. No bus mastering, IRQ setup or RF traffic.
+// Register reference: Linux v6.12 iwlwifi/iwl-csr.h and iwl-io.c.
+import "iwl_io"
+
+static let device:int = -1
+static let phase:int
+static let target:int
+static let csr:int
+static let mapped:int
+static let pm:int
+static let old_power:int
+static let woke:bool
+static let decoding:bool
+static let owned:bool
+static let init_requested:bool
+static let deadline:int
+static let due:int
+static let turns:int
+static let message:str = ""
+static let revision:int
+static let control:int
+static let sampled:int
+static let active:int
+
+fn state() -> int: ret phase
+fn status() -> str: ret message
+fn hw_revision() -> int: ret revision
+fn gp_control() -> int: ret control
+fn sample_valid() -> int: ret sampled
+
+fn csr_address(low:int,high:int) -> int:
+  if (low & 7) != 0 && (low & 7) != 4: ret 0
+  addr:int = low & 0xfffffff0
+  if (low & 4) != 0:
+    if high < 0 || high >= 0x100000: ret 0
+    addr = addr | (high << 32)
+  if addr < 0x100000 || (addr & 4095) != 0: ret 0
+  ret addr
+
+fn _word(offset:int) -> int:
+  ret iwl_io.read_word(device,offset)
+
+fn _same_device() -> bool:
+  ret device >= 0 && _word(0) == 0x8086 && _word(2) == 0x24fd && _word(10) == 0x0280
+
+fn _address() -> int:
+  low:int = _word(16) | (_word(18) << 16)
+  high:int = _word(20) | (_word(22) << 16)
+  ret csr_address(low,high)
+
+fn _power_control() -> int:
+  flags:int = _word(6)
+  if flags == 65535 || (flags & 16) == 0: ret 0
+  pos:int = _word(0x34) & 252
+  seen:int = 0
+  while pos >= 64 && pos <= 248:
+    bit:int = 1 << (pos / 4)
+    if (seen & bit) != 0: ret 0
+    seen = seen | bit
+    cap:int = _word(pos)
+    if (cap & 255) == 1: ret pos + 4
+    pos = (cap >> 8) & 252
+  ret 0
+
+fn _accessible() -> bool:
+  if !_same_device() || target == 0 || _address() != target: ret false
+  command:int = _word(4)
+  ret pm != 0 && (_word(pm) & 3) == 0 && command != 65535 && (command & 2) != 0
+
+fn _sample() -> bool:
+  sampled = 0
+  if mapped != target || csr == 0 || !_accessible(): ret false
+  revision = iwl_io.read_csr(csr,0x28)
+  if revision == 0 || revision == 0xffffffff: ret false
+  control = iwl_io.read_csr(csr,0x24)
+  if control == 0xffffffff: ret false
+  sampled = 1
+  ret true
+
+fn _map() -> bool:
+  if csr == 0:
+    csr = iwl_io.map_csr(target)
+    mapped = target
+  ret csr != 0 && mapped == target
+
+fn _clear(offset:int,mask:int) -> bool:
+  value:int = iwl_io.read_csr(csr,offset)
+  if value == 0xffffffff: ret false
+  iwl_io.write_csr(csr,offset,value & ~mask)
+  ret (iwl_io.read_csr(csr,offset) & mask) == 0
+
+// Undo only requests we made. Never use a mapping after the function or BAR
+// changes. Bit 15 of PMCSR acknowledges an event when written as one.
+fn _release() -> bool:
+  if !_same_device(): ret false
+  if init_requested || owned:
+    if !_accessible() || csr == 0 || mapped != target: ret false
+    if init_requested && !_clear(0x24,4): ret false
+    init_requested = false
+    if owned && !_clear(0,0x400000): ret false
+    owned = false
+  if decoding:
+    command:int = _word(4)
+    if command == 65535: ret false
+    iwl_io.write_word(device,4,command & ~2)
+    if (_word(4) & 2) != 0: ret false
+    decoding = false
+  if woke:
+    value:int = _word(pm)
+    if value == 65535: ret false
+    iwl_io.write_word(device,pm,(value & 0x7ffc) | old_power)
+    if (_word(pm) & 3) != old_power: ret false
+    woke = false
+  ret true
+
+fn _end(reason:str) -> int:
+  message = reason
+  phase = 0
+  if active != 0 && !_release():
+    message = "Wi-Fi restore failed / restart required"
+    phase = -1
+  active = 0
+  ret -1
+
+fn request(id:int) -> int:
+  if id < 0 || phase != 0: ret -1
+  device = id
+  sampled = 0
+  target = 0
+  pm = 0
+  phase = 1
+  turns = 0
+  due = 0
+  message = "Checking Intel wireless PCI resources"
+  ret 0
+
+fn cancel() -> int:
+  if phase <= 0: ret -1
+  // A wake transition must settle before the original power state is restored.
+  if phase == 2:
+    phase = 7
+    message = "Stopping wireless preparation"
+    ret 0
+  if phase == 7: ret 0
+  _end("Wireless preparation stopped")
+  ret phase
+
+fn step(now:int) -> int:
+  if phase <= 0 || phase == 6: ret phase
+  turns += 1
+  if turns > 100000:
+    if phase == 2 || phase == 7:
+      phase = -1
+      message = "Wi-Fi clock stopped / restart required"
+      ret -1
+    ret _end("Wi-Fi timer stopped")
+  if now < due: ret phase
+  if phase == 7: ret _end("Wireless preparation stopped")
+  if !_same_device(): ret _end("Wireless PCI identity changed")
+  if phase == 1:
+    target = _address()
+    if target == 0: ret _end("No assigned Wi-Fi memory window")
+    if csr != 0 && target != mapped: ret _end("Wi-Fi memory window changed")
+    command:int = _word(4)
+    if command == 65535: ret _end("PCI command unavailable")
+    if (command & 4) != 0: ret _end("Wi-Fi DMA already enabled / skipped")
+    pm = _power_control()
+    if pm == 0: ret _end("PCI power capability unavailable")
+    value:int = _word(pm)
+    if value == 65535: ret _end("PCI power state unavailable")
+    old_power = value & 3
+    active = 1
+    phase = 2
+    message = "Waiting for Wi-Fi power"
+    if old_power != 0:
+      if iwl_io.write_word(device,pm,value & 0x7ffc) != 0: ret _end("Wi-Fi wake rejected")
+      woke = true
+      due = now + 12
+    ret phase
+  if phase == 2:
+    if (_word(pm) & 3) != 0: ret _end("Wi-Fi failed to reach D0")
+    if target != _address(): ret _end("Wi-Fi BAR changed on wake")
+    command:int = _word(4)
+    if command == 65535 || (command & 4) != 0: ret _end("Wi-Fi PCI state changed")
+    if (command & 2) == 0:
+      if iwl_io.write_word(device,4,command | 2) != 0: ret _end("Wi-Fi memory enable failed")
+      decoding = true
+    if !_accessible(): ret _end("PCI memory enable rejected")
+    if !_map(): ret _end("Wi-Fi mapping failed")
+    phase = 3
+    message = "Reading Intel wireless controller"
+    ret phase
+  if !_sample(): ret _end("Wi-Fi controller inaccessible")
+  if phase == 3:
+    config:int = iwl_io.read_csr(csr,0)
+    if config == 0xffffffff: ret _end("Wi-Fi ownership unavailable")
+    if (config & 0x400000) == 0:
+      iwl_io.write_csr(csr,0,config | 0x400000)
+      owned = true
+    phase = 4
+    deadline = now + 25
+    message = "Waiting for Wi-Fi ownership"
+    ret phase
+  if phase == 4:
+    config:int = iwl_io.read_csr(csr,0)
+    if config == 0xffffffff: ret _end("Wi-Fi ownership unavailable")
+    if (config & 0x400000) == 0:
+      if now >= deadline: ret _end("Wi-Fi ownership timed out")
+      due = now + 1
+      ret phase
+    if (control & 4) == 0:
+      iwl_io.write_csr(csr,0x24,control | 4)
+      init_requested = true
+    phase = 5
+    due = now + 2
+    deadline = now + 50
+    message = "Waiting for MAC clock"
+    ret phase
+  if phase == 5:
+    if (control & 21) != 5:
+      if now >= deadline: ret _end("Wi-Fi MAC clock timed out")
+      due = now + 1
+      ret phase
+    if (control & 0x08000000) == 0: ret _end("Wireless radio blocked by hardware")
+    phase = 6
+    message = "MAC ready / firmware not running"
+    ret phase
+  ret _end("Wi-Fi state error")
+
+fn read_only(id:int) -> int:
+  if id < 0 || phase != 0: ret -1
+  device = id
+  sampled = 0
+  if !_same_device(): ret _end("Wireless PCI identity changed")
+  pm = _power_control()
+  target = _address()
+  if target == 0: ret _end("Wi-Fi BAR unavailable")
+  if pm == 0: ret _end("Wi-Fi power capability unavailable")
+  if (_word(pm) & 3) != 0: ret _end("PCI asleep / use wifi prepare")
+  if (_word(4) & 2) == 0: ret _end("PCI memory off / use wifi prepare")
+  if !_accessible() || !_map() || !_sample(): ret _end("Wi-Fi controller inaccessible")
+  message = radio_state(revision,control)
+  ret 0
+
+fn radio_state(rev:int, value:int) -> str:
+  if rev == 0xffffffff || rev == 0 || value == 0xffffffff: ret "Wireless controller unavailable"
+  if (value & 0x08000000) == 0: ret "Wireless radio blocked by hardware"
+  if (value & 17) != 1: ret "Radio enabled / MAC clock asleep"
+  ret "MAC clock ready / no wireless link"

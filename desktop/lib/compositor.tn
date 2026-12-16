@@ -21,6 +21,9 @@ extern fn tezz_net_dns_str() -> str
 extern fn tezz_net_adapter() -> str
 extern fn tezz_net_pci_str() -> str
 extern fn tezz_wifi_present() -> int
+extern fn tezz_wifi_phase() -> int
+extern fn tezz_wifi_request(stop:int) -> int
+extern fn tezz_wifi_step(now:int) -> int
 extern fn tezz_wifi_status() -> str
 extern fn tezz_wifi_adapter() -> str
 extern fn tezz_wifi_pci_str() -> str
@@ -51,6 +54,7 @@ struct Desktop:
     net_popup:bool
     net_choice:int
     wifi_details:bool
+    wifi_phase:int
     mouse_epoch:int
     mouse_attaches:int
     mouse_notice:str
@@ -227,6 +231,7 @@ fn service_network(now:int) -> int:
         if tezz_recovery() != 0:
             snapshot[0] = 4
             ret 0
+        tezz_wifi_step(now)
         want:bool = bare_net.is_enabled()
         stage:int = tezz_nic_step(want as int)
         acquired:int = 0
@@ -243,6 +248,10 @@ fn service_network(now:int) -> int:
 
 fn desktop_tick(desktop:*Desktop, now:int) -> int:
     unsafe:
+        phase:int = tezz_wifi_phase()
+        if desktop[0].wifi_phase != phase:
+            desktop[0].wifi_phase = phase
+            if desktop[0].net_popup && toggle_net_popup(desktop,true) < 0: ret -1
         epoch:int = tezz_mouse_changes()
         if epoch != desktop[0].mouse_epoch:
             desktop[0].mouse_epoch = epoch
@@ -385,6 +394,14 @@ fn _network_action(desktop:*Desktop, choice:int) -> int:
             ret _focus(desktop,4)
         ret toggle_net_popup(desktop,true)
 
+fn _radio_action(desktop:*Desktop) -> int:
+    unsafe:
+        if !desktop[0].wifi_details || tezz_recovery() != 0: ret 0
+        phase:int = tezz_wifi_phase()
+        if phase < 0: ret 0
+        tezz_wifi_request((phase > 0) as int)
+        ret toggle_net_popup(desktop,true)
+
 fn desktop_input(desktop:*Desktop, input:*GuiEvent) -> int:
     unsafe:
         event:GuiEvent = input[0]
@@ -394,6 +411,7 @@ fn desktop_input(desktop:*Desktop, input:*GuiEvent) -> int:
             ret toggle_net_popup(desktop,!desktop[0].net_popup)
         if desktop[0].net_popup:
             if event.kind == TZ_EVENT_KEY:
+                if event.key == 80 && desktop[0].net_choice == 0: ret _radio_action(desktop)
                 if event.key == 13: ret _network_action(desktop,desktop[0].net_choice)
                 if event.key == 9 || event.key == 38 || event.key == 40:
                     step:int = 1
@@ -410,6 +428,7 @@ fn desktop_input(desktop:*Desktop, input:*GuiEvent) -> int:
                 py:int = event.y - pop.y
                 px:int = event.x - pop.x
                 if px >= 12 && px < 332:
+                    if desktop[0].wifi_details && px >= 154 && px < 253 && py >= 46 && py < 73 && tezz_wifi_phase() >= 0: ret _radio_action(desktop)
                     if py >= 42 && py < 134: ret _network_action(desktop,0)
                     if py >= 226 && py < 260 && px >= 22 && px < 180: ret _network_action(desktop,1)
                     if py >= 272 && py < 306: ret _network_action(desktop,2)
@@ -693,6 +712,12 @@ fn desktop_paint(desktop:*Desktop, clip:*TzRect) -> int:
             if desktop[0].wifi_details:
                 if tezz_wifi_present() != 0: radio = tezz_wifi_pci_str()
                 why = tezz_wifi_status()
+                phase:int = tezz_wifi_phase()
+                if phase >= 0 && tezz_recovery() == 0:
+                    option:str = "Prepare (P)"
+                    if phase > 0: option = "Stop (P)"
+                    if _fill(screen,clip,TzRect{x:pop.x+154,y:pop.y+46,w:99,h:27},0x2364C7) < 0: ret -1
+                    if _text_c(screen,clip,pop.x+167,pop.y+52,option,0xF4FAFF,12) < 0: ret -1
             if _text_c(screen,clip,pop.x+22,pop.y+78,radio,0xF4FAFF,13) < 0: ret -1
             if _text_c(screen,clip,pop.x+22,pop.y+102,why,0xFFD0B4,12) < 0: ret -1
             if _fill(screen,clip,TzRect{x:pop.x+12,y:pop.y+142,w:320,h:124},0x1D3048) < 0: ret -1
