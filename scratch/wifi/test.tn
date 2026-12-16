@@ -33,6 +33,10 @@ fn boot_test(fault:int) -> int:
   if fault == 25:
     if iwl_boot.begin(5,csr,0x330018) == 0 || iwl_boot.initial_reset() != 0xffffffff || iwl_io.pinned() != 0: ret 42
     ret iwl8265.cancel()
+  if fault == 37 || fault == 38:
+    if iwl_boot.begin(5,csr,0x330018) == 0 || iwl_io.pinned() != 0: ret 66
+    if iwl_boot.status() != "Wi-Fi PCI interrupt state unsafe": ret 67
+    ret iwl8265.cancel()
   if iwl_boot.begin(5,csr,0x330019) == 0: ret 48
   if iwl_boot.begin(5,csr,0x330018) != 0 || iwl_boot.begin(5,csr,0x330018) == 0: ret 31
   while iwl_boot.state() > 0 && now < 3000:
@@ -46,10 +50,11 @@ fn boot_test(fault:int) -> int:
       else: iwl_boot.finish(now,true)
     if fault == 18 && phase == 4: iwl_boot.cancel()
     now += 1
-  if now >= 3000 || iwl_io.bad() != 0 || iwl_io.cfg(4) != 2: ret 32
+  if now >= 3000 || iwl_io.bad() != 0 || iwl_io.reg(0x0c) != 0: ret 32
   if fault == 17:
-    if iwl_boot.state() != -1 || iwl_io.pinned() != 283: ret 33
+    if iwl_boot.state() != -1 || iwl_io.pinned() != 283 || iwl_io.cfg(4) != 0x402: ret 33
     ret 0
+  if iwl_io.cfg(4) != 2: ret 32
   if iwl_boot.state() != 0 || iwl_io.pinned() != 0 || iwl8265.cancel() != 0: ret 34
   if fault == 22 && iwl_boot.status() != "Intel software reset timed out": ret 43
   if fault == 23 && iwl_boot.status() != "Intel stop-master request stuck": ret 44
@@ -79,6 +84,14 @@ fn boot_test(fault:int) -> int:
   if fault == 33:
     if iwl_boot.completed_rx() != 1 || iwl_boot.status() != "INIT ALIVE received / test complete": ret 60
     if iwl_boot.umac_version() != 11 || iwl_boot.count() != 169: ret 61
+    if iwl_boot.marker() != 0xfffff || (iwl_boot.gp() & 0x1d) != 13: ret 62
+  if fault >= 34 && fault <= 36:
+    if iwl_boot.bus_error() != 0xa5a5a5a2 || iwl_boot.alive_result() != 0: ret 63
+    if fault == 34 && (iwl_boot.count() != 0 || iwl_boot.bus_register() != 0xa02da8): ret 64
+    if fault == 35 && (iwl_boot.count() >= 169 || iwl_boot.bus_register() != 0x1af0): ret 65
+    if fault == 36:
+      if iwl_boot.count() != 169 || iwl_boot.bus_register() != 0xa01e30: ret 68
+      if iwl_boot.section_status() != 0xfffff || iwl_boot.first_cpu() != 0xabc: ret 69
   ret 0
 
 
@@ -127,7 +140,7 @@ fn main() -> int:
   iwl8265.step(15)
   if iwl8265.state() != 0 || iwl_io.cfg(0x54) != 0x8103 || iwl_io.reads() != 0: ret 19
   fault = 12
-  while fault <= 33:
+  while fault <= 38:
     if fault != 17:
       check:int = boot_test(fault)
       if check != 0:

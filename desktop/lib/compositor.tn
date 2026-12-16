@@ -742,6 +742,7 @@ fn desktop_paint(desktop:*Desktop, clip:*TzRect) -> int:
                 if desktop[0].link == 3: link = "Ethernet"
                 if desktop[0].link == 5: link = "Starting..."
                 if desktop[0].link == 6: link = "Unavailable"
+                if desktop[0].phone == 2 && desktop[0].link != 3: link = "USB media"
                 if desktop[0].phone == 1:
                     if !bare_net.is_enabled(): link = "USB ready"
                     else if desktop[0].link == 3: link = "USB online"
@@ -814,7 +815,7 @@ fn desktop_paint(desktop:*Desktop, clip:*TzRect) -> int:
             medium:str = "Ethernet"
             if desktop[0].phone == 1: medium = "USB tether"
             if _text_c(screen,clip,pop.x+22,pop.y+150,medium,0x8CE6CD,14) < 0: ret -1
-            if desktop[0].phone == 0 && _text_c(screen,clip,pop.x+244,pop.y+151,tezz_net_pci_str(),0xBACBDC,12) < 0: ret -1
+            if desktop[0].phone != 1 && _text_c(screen,clip,pop.x+244,pop.y+151,tezz_net_pci_str(),0xBACBDC,12) < 0: ret -1
             if _text_c(screen,clip,pop.x+22,pop.y+174,tezz_net_adapter(),0xF4FAFF,13) < 0: ret -1
             eth_state:str = "Offline"
             action:str = "Disable Ethernet"
@@ -834,6 +835,8 @@ fn desktop_paint(desktop:*Desktop, clip:*TzRect) -> int:
                 if !bare_net.is_enabled():
                     action = "Enable USB"
                     eth_state = "Phone ready"
+            if desktop[0].phone == 2 && !bare_net.is_enabled():
+                eth_state = "USB media ready. Enable tethering on Android."
             if tezz_recovery() != 0: action = "Safe mode"
             if desktop[0].link == 3 && bare_net.is_enabled():
                 if _text_c(screen,clip,pop.x+22,pop.y+196,"IP",0xBACBDC,12) < 0: ret -1

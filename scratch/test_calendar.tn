@@ -27,5 +27,7 @@ fn main() -> int:
     if !matches(calendar.battery(101),"100%") || !matches(calendar.source(51),"At boot"): ret 13
     if !matches(calendar.battery(256+512+5),"5%") || !matches(calendar.source(256+512+5),"Charging"): ret 14
     if !matches(calendar.source(256+1024+57),"Discharging") || calendar.percent(256+110) != -1: ret 15
+    if calendar.percent(128) != -1 || !matches(calendar.battery(128),"BAT --"): ret 16
+    if !matches(calendar.source(128),"Charge unknown"): ret 17
     say "Calendar, rollover and battery display passed"
     ret 0

@@ -1,0 +1,89 @@
+import "../lib/acpi_power.tn"
+
+static let data:[u8;1024]
+static let region:[int;3]
+static let records:[int;1]
+
+fn put(pos:int,value:int,n:int) -> int:
+  i:int = 0
+  while i < n:
+    unsafe: data[pos+i] = ((value >> (8*i)) & 255) as u8
+    i += 1
+  ret pos+n
+
+fn checksum(pos:int,n:int,index:int) -> int:
+  sum:int = 0
+  put(pos+index,0,1)
+  i:int = 0
+  while i < n:
+    unsafe: sum += data[pos+i] as int
+    i += 1
+  ret put(pos+index,0-sum,1)
+
+fn run_probe() -> int:
+  unsafe:
+    ret acpi_power.probe(4096,(&records[0]) as int,1,((&data[0]) as int)-4096)
+
+fn main() -> int:
+  unsafe:
+    records[0] = (&region[0]) as int
+    region[0] = 4096
+    region[1] = 1024
+    region[2] = 2
+  // RSDP -> XSDT -> FADT -> DSDT, all using synthetic physical addresses.
+  put(0,0x2052545020445352,8)
+  put(15,2,1)
+  put(20,36,4)
+  put(24,4096+64,8)
+  checksum(0,20,8)
+  checksum(0,36,32)
+  put(64,0x54445358,4)
+  put(68,44,4)
+  put(100,4096+128,8)
+  checksum(64,44,9)
+  put(128,0x50434146,4)
+  put(132,148,4)
+  put(268,4096+320,8)
+  checksum(128,148,9)
+  put(320,0x54445344,4)
+  put(356,0x825b,2)
+  put(360,0x30544142,4) // BAT0
+  put(364,0x4449485f08,5)
+  put(369,0x0a0cd0410c,5)
+  put(374,0x4154535f08,5)
+  put(379,0x1f0a,2)
+  put(381,0x4649425f08,5)
+  put(386,0x640a640a000d1512,8) // _BIF, last full 100
+  put(394,0,6)
+  put(400,0x000d000d000d000d,8)
+  put(408,0x5453425f0f14,6)
+  put(414,0xa400,2)
+  end:int = put(416,0x00250a0001040712,8) // _BST, remaining 37
+  put(358,0x0442,2) // two-byte PkgLength 66
+  put(324,end-320,4)
+  checksum(320,end-320,9)
+  if run_probe() != 38 || acpi_power.device_count() != 1: ret 1
+  put(380,15,1)
+  checksum(320,end-320,9)
+  if run_probe() != 0 || acpi_power.absent_count() != 1: ret 2
+  put(380,31,1)
+  put(415,0x70,1) // unsupported AML method
+  checksum(320,end-320,9)
+  if run_probe() != 128: ret 3
+  put(415,0xa4,1)
+  if run_probe() != 0 || acpi_power.table_count() != 0: ret 4
+  checksum(320,end-320,9)
+  unsafe: region[2] = 1
+  if run_probe() != 0: ret 5
+  unsafe: region[2] = 3
+  if run_probe() != 38: ret 6
+  put(268,0x100000000,8)
+  checksum(128,148,9)
+  if run_probe() != 0: ret 7
+  put(268,4096+320,8)
+  checksum(128,148,9)
+  put(358,0x0443,2) // oversized device length
+  checksum(320,end-320,9)
+  if run_probe() != 0: ret 8
+  say "ACPI battery tests passed"
+  ret 0

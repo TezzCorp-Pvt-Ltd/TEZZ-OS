@@ -119,6 +119,7 @@ fn percent(sample:int) -> int:
     ret -1
 
 fn battery(sample:int) -> str:
+    if sample == 128: ret "BAT --"
     n:int = percent(sample)
     if n < 0: ret "N/A"
     if n == 100: ret "100%"
@@ -131,6 +132,7 @@ fn battery(sample:int) -> str:
         ret p as str
 
 fn source(sample:int) -> str:
+    if sample == 128: ret "Charge unknown"
     if percent(sample) < 0: ret "Battery unavailable"
     if sample < 256: ret "At boot"
     if (sample & 512) != 0: ret "Charging"

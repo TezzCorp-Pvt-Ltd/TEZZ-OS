@@ -10,6 +10,7 @@ typedef struct {
     uint16_t vendor, product;
     int (*send)(const uint8_t *, unsigned);
     int (*recv)(uint8_t *, unsigned);
+    int ncm;
 } TezzUsbEther;
 
 void tezz_nic_tether(const TezzUsbEther *adapter);

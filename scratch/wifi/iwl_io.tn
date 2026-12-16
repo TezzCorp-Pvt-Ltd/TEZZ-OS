@@ -34,6 +34,7 @@ fn setup(command:int, power:int, fault:int) -> int:
   registers[0x450/4] = 0
   registers[8] = 0
   registers[2] = 0
+  registers[3] = 0
   registers[4] = 0
   registers[0x1c44/4] = 0x1000000
   registers[0x1af0/4] = 0
@@ -52,6 +53,11 @@ fn setup(command:int, power:int, fault:int) -> int:
   words[23] = 0x0050
   words[26] = 0x40
   words[32] = 0x5005
+  words[33] = 0
+  if fault == 37: words[33] = 1
+  if fault == 38:
+    words[32] = 0x5011
+    words[33] = 0x8000
   words[40] = 1
   words[42] = power | 0x8100
   registers[0] = 0x100
@@ -91,6 +97,7 @@ fn write_word(id:int, offset:int, value:int) -> int:
     ret 0
   if offset != 4 || ((value & 4) != 0 && reserved == 0): violation = 4
   if (value & 4) != 0 && (reg(0x20) & 0x280) != 0: violation = 14
+  if (value & 0x400) == 0 && reg(0x0c) != 0: violation = 23
   if fail != 8: words[2] = value
   ret 0
 
@@ -107,6 +114,9 @@ fn read_csr(base:int, offset:int) -> int:
     registers[8] = 0
     ret value
   samples += 1
+  if fail == 34 && offset == 0x450 && reg(0x448) == 0x03002da8: ret 0xa5a5a5a2
+  if fail == 35 && offset == 0x1af0 && reg(offset) == 7: ret 0xa5a5a5a2
+  if fail == 36 && doorbell != 0 && offset >= 0x400: ret 0xa5a5a5a2
   if offset == 0x450:
     if reg(0x448) == 0x03001e30: ret 0xabc
     if reg(0x448) == 0x03001e34: ret 0xdef
@@ -122,7 +132,7 @@ fn _alive() -> int:
   if fail == 32:
     registers[8] = 0x111
     ret 0
-  if fail == 15: ret 0
+  if fail == 15 || fail == 36: ret 0
   arena[256] = 1 as u32
   arena[3072] = 72 as u32
   arena[3073] = 0x80000001 as u32
@@ -165,6 +175,9 @@ fn write_csr(base:int, offset:int, value:int) -> int:
     if fail != 10: registers[0] = value
     ret 0
   if fail >= 12 && offset != 0x24:
+    if offset == 0x0c && value != 0 && (cfg(4) & 0x400) == 0: violation = 24
+    if offset == 0x1af0 && value >= 0xffff && reg(0x0c) != 0xba00008b: violation = 25
+    if offset == 0x1af0 && value < 0xffff && reg(0x0c) != 0x08000000: violation = 26
     if offset == 0x444 || offset == 0x448:
       if (reg(0x24) & 8) == 0: violation = 17
     if offset == 0x44c && reg(0x444) == 0x03002da8 && value == 0x40001:
@@ -196,15 +209,14 @@ fn write_csr(base:int, offset:int, value:int) -> int:
       if fail == 14: registers[2] = 0x20000000
     if offset == 0x1af0 && value == 0xffffffff:
       doorbell = 1
+      registers[8] = 0x11
+      _alive()
     ret 0
   if offset != 0x24: violation = 8
   if restarting && (value & 4) != 0:
     if reg(0x88) != 0x20 || reg(0x3c) != 2 || (reg(0) & 0x80000) == 0: violation = 22
     restarting = false
-  if doorbell == 1 && (value & 8) == 0:
-    doorbell = 2
-    registers[8] = 0x11
-    _alive()
+  if doorbell == 1 && (cfg(4) & 4) != 0 && (value & 8) == 0: violation = 27
   registers[9] = value & ~1
   if (value & 4) != 0 && fail != 11: registers[9] = value | 1
   ret 0

@@ -63,7 +63,7 @@ def run(args, server):
         if args.ethernet:
             check_network("10.0.3.15", "82540EM")
             guest.type("net tether\n")
-            guest.until(lambda: "No RNDIS phone detected" in guest.log(), "missing phone")
+            guest.until(lambda: "No RNDIS or NCM interface" in guest.log(), "missing phone")
             check_network("10.0.3.15", "82540EM")
             attach("phone")
         else:

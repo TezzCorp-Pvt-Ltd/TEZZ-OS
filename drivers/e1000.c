@@ -447,7 +447,7 @@ int tezz_nic_link_up(void) {
     uint32_t status = REG(STATUS);
     return status != UINT32_MAX && (status & 2u) != 0;
 }
-const char *tezz_nic_name(void) { return tether ? "USB tether (RNDIS)" : nic_label; }
+const char *tezz_nic_name(void) { return tether ? (tether->ncm ? "USB tether (NCM)" : "USB tether (RNDIS)") : nic_label; }
 uint16_t tezz_nic_vid(void) { return tether ? tether->vendor : nic_vid; }
 uint16_t tezz_nic_did(void) { return tether ? tether->product : nic_did; }
 

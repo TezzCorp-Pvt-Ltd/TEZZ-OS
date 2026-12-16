@@ -4,14 +4,16 @@
 
 ### Latitude 5480 input and desktop
 
-Use the [single-partition USB image](https://tezznative.org/download/tezzos/0.1.13/tezzos-usb.img) for this test. The UEFI loader contains the same TEZZ KERNAL as the ISO. It does not need to open a separate kernel file on the USB. It prefers the console display, preserves compatible panel modes and tries lower resolutions in recovery. The 0.1.13 images are unsigned.
+Use the [single-partition USB image](https://tezznative.org/download/tezzos/0.1.14/tezzos-usb.img) for this test. The UEFI loader contains the same TEZZ KERNAL as the ISO. It does not need to open a separate kernel file on the USB. It prefers the console display, preserves compatible panel modes and tries lower resolutions in recovery. The 0.1.14 images are unsigned.
 
 ### Android USB tethering
 
-1. Choose **1** at boot. Use a data cable directly in the laptop and keep the boot drive connected. Unlock Android, enable mobile data and turn on **USB tethering** in the phone's hotspot and tethering settings.
-2. Allow time for USB re-enumeration. In **F1** run `usb`. The first number on the USB RNDIS line should be 1. A zero means the phone has no active RNDIS interface. Check the cable, tethering switch and USB port before retrying. This driver handles one direct RNDIS device, without USB hubs, CDC-NCM or iPhone support.
-3. Run `net tether` or use **F6** to enable USB. Then run `net`. Check for **USB tether (RNDIS)**, a leased address, gateway and DNS. If the phone is missing, `net tether` leaves the wired controller alone. `net off` disables the network.
-4. The active interface changes when a supported phone appears. Pending requests and old network addresses are cleared. Unplugging returns to automatic Ethernet where supported. On a Latitude with manual I219 startup use `net connect` for wired Ethernet.
+1. Choose **1** at boot and leave the boot drive connected. Unlock the POCO F7, enable mobile data and use the same data cable and direct USB port that worked under Windows. Press **F1** and run `usb` before and after attaching the phone. Compare the port number and VID/PID.
+2. Look for **phone/media configured** or an active USB network interface. Android can present a media configuration before switching to tethering. TEZZOS selects that configuration without opening files or starting a debugging session. Enable **USB tethering** on the phone. The phone controls this setting.
+3. Wait for the phone to reconnect. Run `usb` again. Look for **USB RNDIS active** or **USB NCM active** with a first counter of 1. Use `net tether` or **F6** to select USB. Run `net` to check the DHCP lease, gateway and DNS. Use `net off` to disconnect.
+4. If Android still greys out tethering, run `usb rescan`, reconnect the phone and compare `usb` again. Stage 2 means the host failed to allocate a slot before it could read the device ID. A zero ID alone cannot identify the phone. A quarantined slot has no confirmed release. Check **Command recoveries** and the timeout count. Stages 12 and 13 report media configuration success and failure respectively. Stages 14 and 15 indicate failed NCM and RNDIS negotiation.
+
+One directly attached USB network device is supported. External hubs and iPhone tethering are outside this driver. CDC NCM uses 16-bit transfer blocks without CRC. The controller tests exercise media-to-network transitions, timeout recovery and data transfer. A physical POCO F7 test is still required. See [Android USB configuration](https://android.googlesource.com/platform/frameworks/base/+/refs/heads/main/services/usb/java/com/android/server/usb/UsbDeviceManager.java), [NCM gadget handling](https://github.com/torvalds/linux/blob/v6.12/drivers/usb/gadget/function/f_ncm.c) and [xHCI command recovery](https://github.com/torvalds/linux/blob/v6.12/drivers/usb/host/xhci-ring.c).
 
 Use `python scratch/test_tether_vm.py build/tezzos.iso --out build/phone` and repeat with `--ethernet` in another output directory. QEMU verifies RNDIS removal and reattachment, manual stop and start, DHCP, local HTTP and Ethernet fallback. That test cannot establish mobile internet access on the phone.
 
@@ -19,9 +21,11 @@ Use `python scratch/test_tether_vm.py build/tezzos.iso --out build/phone` and re
 
 Click the taskbar time or battery, or press **F2**. Click Clock to switch between 24 hours and AM/PM. Both display seconds. Region cycles through ISO, United States, United Kingdom and India date formats. Adjust the display in 15-minute increments relative to the machine clock. The center button resets the offset. Region does not apply a time zone or daylight saving rules. The hardware clock stays unchanged. Settings reads older TZ1 records and writes TZ2 on mounted TEZZFS storage. RAM-only preferences last for the session.
 
-Power information uses optional [EFI battery status](https://learn.microsoft.com/en-us/windows-hardware/drivers/bringup/efi-battery-charging-protocol) at startup and bounded Smart Battery reads on selected enabled [Intel SMBus controllers](https://github.com/torvalds/linux/blob/v6.12/drivers/i2c/busses/i2c-i801.c). Live polling runs at 30-second intervals. **At boot** identifies a snapshot. **N/A** means no supported reading. Laptops exposing battery status only via ACPI control methods still need an ACPI battery driver.
+Power information uses optional [EFI battery status](https://learn.microsoft.com/en-us/windows-hardware/drivers/bringup/efi-battery-charging-protocol) at startup and bounded Smart Battery reads on selected enabled [Intel SMBus controllers](https://github.com/torvalds/linux/blob/v6.12/drivers/i2c/busses/i2c-i801.c). Live polling runs at 30-second intervals. **At boot** identifies a snapshot. **N/A** means no supported reading.
 
-### 0.1.13 network retest
+Run `battery` in Terminal for ACPI table and battery counts, SMBIOS design capacity when available, and charge source. UEFI startup checks [ACPI battery objects](https://uefi.org/specs/ACPI/6.6/10_Power_Source_and_Power_Meter_Devices.html) in the DSDT and SSDTs. Only constant status and information packages can supply an ACPI charge snapshot. Systems with dynamic embedded-controller methods can show **BAT --**. Design capacity alone gives no charge estimate. QEMU fixtures supplied a 37% ACPI snapshot and a separate 42,000 mWh SMBIOS inventory record with unknown charge.
+
+### 0.1.14 network retest
 
 The Latitude froze when the old Connect button was pressed without a
 network cable. Both the pointer and the blue activity dot stopped until
@@ -121,7 +125,7 @@ the existing request and reports its state.
    A timeout, rejected image or hardware error is a failed test. If the
    result requests a reboot, restart before attempting another test.
 
-The 0.1.12 Latitude test reached 169 INIT blocks with CSR_RESET 0x111 and zero IRQ and FH values. ALIVE timed out. Version 0.1.13 configures the adapter using the firmware PHY data, programs the inactive TX queues, releases MAC access while waiting, and checks multiple completed RX descriptors and packets. On the next test, record the CPU, Load, RX, Closed, Header and ALIVE fields before running another command. An ALIVE success only confirms boot of the initialization firmware.
+On the Latitude 5480, the 0.1.13 test sent 169 INIT blocks. The CPU, Load and RX reads returned `0xA5A5A5A2` and ALIVE timed out. That repeated value indicates an invalid bus read. Version 0.1.14 keeps MAC access requested through the wait, checks each section marker and retains the last valid snapshot on a bus timeout. It uses polling with the PCI interrupt line masked and declines inherited MSI or MSI-X delivery. Record the final status, IRQ, FH, CPU, Load, RX and Closed fields before starting a new test. A successful ALIVE reply only verifies initialization firmware startup. The [runtime firmware sequence](https://github.com/torvalds/linux/blob/v6.12/drivers/net/wireless/intel/iwlwifi/mvm/fw.c), calibration, scanning and joining remain open.
 
 In 0.1.11 the Latitude returned "Wi-Fi controller in reset" before the
 first transfer. That message used a common mask for three different
@@ -149,7 +153,7 @@ and a simulated reply. Physical firmware startup has yet to be verified.
 
 - `mouse` shows the keyboard scanning acknowledgement, i8042 interrupt count, errors, keyboard bytes and auxiliary bytes. A zero interrupt count is normal in polled recovery. Increasing byte counts with poor response point to a problem after capture. The display counters show the number of pixels written and requested by desktop repaint operations, excluding cursor overlays.
 - `usb` shows root ports, detected VID/PID pairs and the number of mouse reports. An active device with an increasing report count is sending data. A keyboard or pad on the built-in PS/2 controller does not contribute to USB counts.
-- `storage parked` means the unused drive keeps its USB address and the controller has disabled its data endpoints. A USB drive hosting a mounted TEZZFS volume should remain active. `slot quarantined` means the controller failed to confirm a slot release. The driver keeps its memory reserved until reboot.
+- `storage parked` means the unused drive keeps its USB address and the controller has disabled its data endpoints. A USB drive hosting a mounted TEZZFS volume should remain active. `slot quarantined` means the controller failed to confirm a slot release. The driver keeps its memory reserved until release is confirmed or the system reboots.
 - `USB poll max ms` and `>=8 ms` report the longest foreground USB poll and the number taking at least eight milliseconds. These exclude the initial scan and explicit disk operations. Rising port events while the hardware is still suggest a noisy port. Timeouts include boot and runtime waits. Hub slices count resumptions of the port worker.
 - The mouse report count on each port starts over when that mouse reconnects. The total at the top is cumulative. A nonzero last error is the last xHCI transfer or stop error seen on that port. Code 255 indicates a missing stop reply.
 - `usb rescan` asks the background port worker to restart mouse endpoints and retry devices whose identification failed. It leaves active keyboards and mounted or parked storage alone. It does not reset the controller. `mouse reset` is for the PS/2 pointing device.
@@ -223,7 +227,7 @@ The following QEMU measurements include capture overhead. Each set uses 24 keyst
 | 0.1.5 | 15.74 / 26.52 ms | 16.00 / 32.02 ms |
 | 0.1.6 | 15.55 / 28.42 ms | 15.79 / 28.42 ms |
 
-The [release record](https://tezznative.org/download/tezzos/0.1.13/release.json) separates the x64 ISO and USB checks. QEMU emulates the display and network interface. A successful run does not establish that the Latitude panel, firmware, I219 or Intel 8265 works. The current desktop still composites in software, and all built-in apps share kernel privileges.
+The [release record](https://tezznative.org/download/tezzos/0.1.14/release.json) separates the x64 ISO and USB checks. QEMU emulates the display and network interface. A successful run does not establish that the Latitude panel, firmware, I219 or Intel 8265 works. The current desktop still composites in software, and all built-in apps share kernel privileges.
 
 With QEMU VGA requesting 1366 × 768, OVMF reported a pitch of 5464 bytes but the captured display was 1360 pixels wide. That combination produced diagonal bands. The loader now prefers an aligned alternative when available. The same QEMU test selected 1280 × 800 and showed readable Terminal output with COM1 disabled. This is one reproducible display fault. The cause of the original physical black screen remains unconfirmed.
 

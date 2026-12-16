@@ -43,6 +43,7 @@ typedef EfiStatus (*AllocatePages)(uint32_t, uint32_t, size_t, uint64_t *);
 typedef EfiStatus (*FreePages)(uint64_t, size_t);
 static EfiHandle image;
 static EfiBootServices *boot;
+static const EfiSystemTable *firmware;
 static EfiTextOut *console;
 static EfiTextIn *keyboard;
 static EfiHandle output_handle;
@@ -234,6 +235,45 @@ int64_t efi_leave(int64_t key) {
     return status ? -1 : 0;
 }
 
+/* ACPI 6.6 §5.2.5.2. Return only the physical address of the published
+   root. The kernel validates the memory type, lengths and checksums. */
+int64_t efi_rsdp(void) {
+    static const EfiGuid ids[] = {
+        {0x8868e871,0xe4f1,0x11d3,{0xbc,0x22,0x00,0x80,0xc7,0x3c,0x88,0x81}},
+        {0xeb9d2d30,0x2d88,0x11d3,{0x9a,0x16,0x00,0x90,0x27,0x3f,0xc1,0x4d}}
+    };
+    if (!firmware->tables || firmware->table_count > 4096) return 0;
+    for (size_t k = 0; k < 2; ++k) {
+        for (size_t i = 0; i < firmware->table_count; ++i) {
+            const EfiConfigEntry *e = &firmware->tables[i];
+            size_t j = 0;
+            while (j < sizeof(EfiGuid) &&
+                   ((const uint8_t *)&e->guid)[j] == ((const uint8_t *)&ids[k])[j]) ++j;
+            if (j == sizeof(EfiGuid) && e->table) return (int64_t)(uintptr_t)e->table;
+        }
+    }
+    return 0;
+}
+
+/* PI SMBIOS GetNext, filtered by Portable Battery (type 22).
+   Consume this record before ExitBootServices. Never pass it to the kernel. */
+int64_t efi_portable_battery(void) {
+    static const EfiGuid guid = {0x03583ff6,0xcb36,0x4940,{0x94,0x7e,0xb9,0xb3,0x9f,0x4a,0xfa,0xf7}};
+    typedef struct Smbios Smbios;
+    struct Smbios {
+        EfiReserved add, update, remove;
+        EfiStatus (*next)(Smbios *, uint16_t *, uint8_t *, const uint8_t **, EfiHandle *);
+    };
+    Smbios *s = 0;
+    uint16_t handle = 0xfffe;
+    uint8_t type = 22;
+    const uint8_t *record = 0;
+    if (!boot->locate_protocol || boot->locate_protocol(&guid,0,(void **)&s) ||
+        !s || !s->next || s->next(s,&handle,&type,&record,0) ||
+        !record || record[0] != 22 || record[1] < 16) return 0;
+    return (int64_t)(uintptr_t)record;
+}
+
 /* Optional EFI_BATTERY_CHARGING_PROTOCOL. Copy only the state of
    charge, never a firmware pointer, across ExitBootServices. */
 int64_t efi_battery(void) {
@@ -267,6 +307,7 @@ EfiStatus tezz_efi_entry(EfiHandle handle, EfiSystemTable *system) {
     __asm__ volatile("mov %%cr4, %0" : "=r"(cr4));
     if (cr4 & (1u << 12)) return EFI_UNSUPPORTED;
     image = handle;
+    firmware = system;
     boot = system->boot;
     console = system->output;
     keyboard = system->input;

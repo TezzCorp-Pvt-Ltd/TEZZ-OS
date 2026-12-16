@@ -3,6 +3,8 @@
 // scanning, charger writes, forced ownership or busy-waiting.
 import "sys"
 import "pci"
+import "vga"
+import "acpi_power"
 
 static let port:int
 static let initial:int
@@ -10,9 +12,22 @@ static let live:int
 static let due:int
 static let pending:int
 static let charge:int
+static let inventory:int
+static let acpi_sample:int
+static let has_root:int
+static let bus_failed:int
 
-fn startup(boot_sample:int) -> int:
-  if boot_sample >= 1 && boot_sample <= 101: initial = boot_sample
+fn startup(boot_sample:int,rsdp:int,map:int,count:int,direct:int) -> int:
+  if rsdp != 0: has_root = 1
+  acpi_sample = acpi_power.probe(rsdp,map,count,direct)
+  initial = acpi_sample
+  if (boot_sample & 65535) == 128:
+    inventory = boot_sample
+    if initial == 0 && acpi_power.device_count() == 0: initial = 128
+  if boot_sample >= 1 && boot_sample <= 101:
+    initial = boot_sample
+    acpi_sample = 0
+  live = initial
   i:int = 0
   while i < pci.get_count():
     id:int = pci.get_device_id(i)
@@ -29,12 +44,13 @@ fn startup(boot_sample:int) -> int:
   ret 0
 
 fn _fail() -> int:
+  bus_failed = 1
   port = 0
   live = 0
   pending = 0
   ret initial
 
-// 1..101 = at boot, 256+ = live, bit 9 charging, bit 10 discharging.
+// 1..101 = at boot, 128 = inventory, 256+ = live, bit 9 charging, bit 10 discharging.
 fn poll(now:int) -> int:
   if port == 0: ret initial
   if pending == 0 && now < due: ret live
@@ -69,3 +85,43 @@ fn poll(now:int) -> int:
   sys.sys_outb(port+2,0x4c)
   due = now + 100
   ret live
+
+// Never trigger an SMBus transaction or execute firmware methods from the shell.
+fn print_status() -> int:
+  if has_root == 0:
+    vga.print("ACPI root unavailable in this startup mode.\n")
+  else:
+    vga.print("ACPI AML tables checked: ")
+    vga.print_int(acpi_power.table_count())
+    vga.print("  Battery devices: ")
+    vga.print_int(acpi_power.device_count())
+    vga.print("  Reported empty: ")
+    vga.print_int(acpi_power.absent_count())
+    vga.print("\n")
+  if inventory != 0:
+    vga.print("SMBIOS portable battery")
+    if (inventory >> 16) > 0:
+      vga.print("  Design capacity: ")
+      vga.print_int(inventory >> 16)
+      vga.print(" mWh")
+    vga.print("\n")
+  if bus_failed != 0: vga.print("Smart Battery read failed. Polling stopped.\n")
+  else if port == 0: vga.print("No available Smart Battery bus.\n")
+  else if pending != 0: vga.print("Smart Battery read pending.\n")
+  if live >= 256:
+    vga.print("Smart Battery: ")
+    vga.print_int(live & 255)
+    vga.print("%")
+    if (live & 512) != 0: vga.print(" charging")
+    if (live & 1024) != 0: vga.print(" discharging")
+    ret vga.print("\n")
+  if initial >= 1 && initial <= 101:
+    if initial == acpi_sample: vga.print("ACPI")
+    else: vga.print("UEFI")
+    vga.print(" charge at boot: ")
+    vga.print_int(initial-1)
+    ret vga.print("%\n")
+  if initial == 128:
+    if acpi_sample == 128: ret vga.print("Battery declared. Charge unknown. Dynamic ACPI methods unsupported.\n")
+    ret vga.print("Battery inventory only. Charge unavailable.\n")
+  ret vga.print("No battery data available.\n")

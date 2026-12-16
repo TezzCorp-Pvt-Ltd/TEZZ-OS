@@ -2,6 +2,7 @@
 #include <stdint.h>
 #include "usb_ether.h"
 #include "usb_rndis.h"
+#include "usb_ncm.h"
 
 #define TEZZ_ABI __attribute__((ms_abi))
 extern int64_t TEZZ_ABI pci__get_count(void);
@@ -24,7 +25,7 @@ extern void *memset(void *, int, size_t);
 enum { MMIO_SIZE = 65536, PAGE = 4096, RING_SIZE = 64, DEVICES = 12, SCRATCH_LIMIT = 64,
        MSC_DMA_PAGES = 8, MSC_CHUNK_SECTORS = 64 };
 enum { CYCLE = 1, TYPE_SHIFT = 10, IOC = 32, IDT = 64 };
-enum { RNDIS = 0x51, TETHER_QUEUE = 8, TETHER_PAGES = 1 + TETHER_QUEUE/2 };
+enum { RNDIS = 0x51, MEDIA_DEVICE = 0x52, NCM = 0x53, TETHER_QUEUE = 8, TETHER_PAGES = 1 + TETHER_QUEUE/2 };
 enum { NORMAL = 1, SETUP = 2, DATA = 3, STATUS = 4, LINK = 6, ENABLE_SLOT = 9,
        DISABLE_SLOT = 10, ADDRESS_DEVICE = 11, CONFIGURE_EP = 12, EVALUATE = 13, STOP_EP = 15,
        TRANSFER_EVENT = 32, COMMAND_EVENT = 33, PORT_EVENT = 34 };
@@ -58,12 +59,17 @@ typedef struct {
     uint8_t keyboard[8];
     int buttons;
     int active, quarantined, stopping, parked;
+    UsbNcm ncm;
     uint64_t net_phys;
     uint8_t *net_dma;
     uint64_t net_tx[TETHER_QUEUE];
     unsigned reports;
     int64_t first_check;
 } Device;
+
+static int usb_network(const Device *dev){
+    return dev->protocol == RNDIS || dev->protocol == NCM;
+}
 
 static uint8_t *registers, *operational, *interrupter, *doorbells;
 static Dma *dma;
@@ -89,6 +95,13 @@ static uintptr_t hub_sp, caller_sp;
 static int in_hub, hub_pending;
 static int64_t next_scan_allowed, wake_at, peak_poll_ms;
 static unsigned port_events, timeouts, slow_polls, ignored_reports, poll_slices;
+static unsigned ring_recoveries;
+static struct {
+    uint64_t command;
+    int stopped;
+    Trb late;
+} aborting;
+static struct { uint64_t setup, data, status; } ep0;
 static struct {
     unsigned type;
     uint64_t parameter;
@@ -197,6 +210,17 @@ static int event(Trb *out){
     return 1;
 }
 
+static int matches_completion(const Trb *event, unsigned type, uint64_t parameter){
+    if(((event->control >> TYPE_SHIFT) & 63) != type) return 0;
+    if(event->parameter == parameter) return 1;
+    /* A failed control transfer can terminate at setup or data without
+       generating a status TRB completion. Short reads still need status. */
+    unsigned cc = event->status >> 24;
+    return type == TRANSFER_EVENT && ep0.status && ep0.status == parameter &&
+           cc != SUCCESS && cc != SHORT_PACKET &&
+           (ep0.setup == event->parameter || (ep0.data && ep0.data == event->parameter));
+}
+
 static int completion_ms(unsigned type, uint64_t parameter, Trb *result, int timeout_ms){
     int64_t deadline = pit__uptime_ms() + timeout_ms;
     if(in_hub){
@@ -216,7 +240,7 @@ static int completion_ms(unsigned type, uint64_t parameter, Trb *result, int tim
     do {
         Trb entry;
         if(event(&entry)){
-            if(((entry.control >> TYPE_SHIFT) & 63) == type && entry.parameter == parameter){
+            if(matches_completion(&entry,type,parameter)){
                 if(result) *result = entry;
                 return entry.status >> 24;
             }
@@ -228,10 +252,55 @@ static int completion_ms(unsigned type, uint64_t parameter, Trb *result, int tim
     return 0;
 }
 
-static int command(unsigned type, unsigned slot, uint64_t parameter, Trb *result){
-    uint64_t trb = enqueue(&commands,parameter,0,(type << TYPE_SHIFT) | (slot << 24));
+/* xHCI 4.6.1.2. There is one command producer and at most one command
+   outstanding. Abort only the command ring on timeout. Wait for both the
+   hardware stop and its event before reusing command TRBs. Live endpoints
+   (in particular boot input and mounted media) keep their rings. */
+static int restart_commands(void){
+    if(!aborting.stopped || (read32(operational,0x18) & 8)) return 0;
+    reset_ring(&commands,dma->commands);
+    __atomic_thread_fence(__ATOMIC_SEQ_CST);
+    write64(operational,0x18,physical(dma->commands) | CYCLE);
+    aborting.command = 0;
+    ++ring_recoveries;
+    return 1;
+}
+
+static int submit_command(unsigned control, uint64_t parameter, Trb *result){
+    if(aborting.command && !restart_commands()) return 0;
+    uint64_t trb = enqueue(&commands,parameter,0,control);
     ring_doorbell(0,0);
-    return completion_ms(COMMAND_EVENT,trb,result,600) == SUCCESS;
+    int code = completion_ms(COMMAND_EVENT,trb,result,600);
+    if(code) return code;
+    uint32_t crcr = read32(operational,0x18);
+    if(crcr == UINT32_MAX || !(crcr & 8)) return 0;
+    aborting.command = trb;
+    aborting.stopped = 0;
+    aborting.late = (Trb){0};
+    write64(operational,0x18,physical(&commands.trbs[commands.index]) | 4);
+    int64_t limit = pit__uptime_ms() + (in_hub ? 5000 : 250);
+    unsigned budget = 250u * 50000u;
+    do {
+        if(restart_commands()) break;
+        if(in_hub) hub_yield(pit__uptime_ms() + 1);
+        else {
+            Trb reply;
+            if(event(&reply)) dispatch_event(&reply);
+            __asm__ volatile("pause");
+        }
+    } while(--budget && pit__uptime_ms() < limit);
+    if(aborting.command) return 0;
+    if(result) *result = aborting.late;
+    return aborting.late.status >> 24;
+}
+
+static int command(unsigned type, unsigned slot, uint64_t parameter, Trb *result){
+    int code = submit_command((type << TYPE_SHIFT) | (slot << 24),parameter,result);
+    if(code == SUCCESS || (type == DISABLE_SLOT && code == 11)) return 1;
+    for(unsigned i = 0; slot && i < DEVICES; ++i){
+        if(devices[i].slot == slot) last_error[devices[i].port] = code ? code : 255;
+    }
+    return 0;
 }
 
 static int control(Device *dev, unsigned type, unsigned request, unsigned value,
@@ -240,17 +309,62 @@ static int control(Device *dev, unsigned type, unsigned request, unsigned value,
     unsigned read = length && (type & 0x80);
     uint64_t packet = type | (request << 8) | (value << 16) |
                       ((uint64_t)index << 32) | ((uint64_t)length << 48);
-    enqueue(&dev->command,packet,8,(SETUP << TYPE_SHIFT) | IDT | ((read ? 3u : length ? 2u : 0u) << 16));
+    ep0.setup = enqueue(&dev->command,packet,8,(SETUP << TYPE_SHIFT) | IDT | ((read ? 3u : length ? 2u : 0u) << 16));
+    ep0.data = 0;
     if(length){
         if(read) memset(dev->memory->descriptor,0,sizeof(dev->memory->descriptor));
-        enqueue(&dev->command,physical(dev->memory->descriptor),length,(DATA << TYPE_SHIFT) | (read << 16));
+        ep0.data = enqueue(&dev->command,physical(dev->memory->descriptor),length,(DATA << TYPE_SHIFT) | (read << 16));
     }
-    uint64_t status = enqueue(&dev->command,0,0,(STATUS << TYPE_SHIFT) | IOC | (read ? 0 : (1u << 16)));
+    ep0.status = enqueue(&dev->command,0,0,(STATUS << TYPE_SHIFT) | IOC | (read ? 0 : (1u << 16)));
     ring_doorbell(dev->slot,1);
-    return completion_ms(TRANSFER_EVENT,status,0,600) == SUCCESS;
+    int code = completion_ms(TRANSFER_EVENT,ep0.status,0,600);
+    ep0.status = 0;
+    if(code != SUCCESS) last_error[dev->port] = code ? code : 255;
+    return code == SUCCESS;
 }
 
 static unsigned word(const uint8_t *ptr){ return ptr[0] | (unsigned)ptr[1] << 8; }
+
+/* Android usually presents MTP/PTP, ADB or a vendor charging interface
+   before the user switches to tethering. Select a configuration so the
+   gadget sees a data host. Leave its data endpoints entirely untouched. */
+static int media_configuration(const uint8_t *bytes, unsigned length, unsigned vendor){
+    if(length < 9 || bytes[0] != 9 || bytes[1] != 2 || word(bytes + 2) != length ||
+       !bytes[4] || !bytes[5]) return 0;
+    int media = 0;
+    unsigned interfaces = 0;
+    for(unsigned pos = 9; pos < length;){
+        const uint8_t *p = bytes + pos;
+        if(length - pos < 2 || p[0] < 2 || p[0] > length - pos) return 0;
+        if(p[1] == 4){
+            if(p[0] < 9) return 0;
+            if(!p[3]){
+                ++interfaces;
+                if(p[5] == 8 || p[5] == 9) return 0; /* storage or hub */
+                if((p[5] == 6 && p[6] == 1 && p[7] == 1) ||
+                   (p[5] == 0xff && ((p[6] == 0x42 && p[7] == 1) ||
+                                      vendor == 0x2717 || vendor == 0x18d1)))
+                    media = 1;
+            }
+        }
+        pos += p[0];
+    }
+    return media && interfaces == bytes[4];
+}
+
+static int configure_media(Device *dev, unsigned length){
+    const uint8_t *bytes = dev->memory->descriptor;
+    if(hid_only || !media_configuration(bytes,length,device_ids[dev->port] >> 16)) return 0;
+    dev->protocol = MEDIA_DEVICE;
+    probe_stage[dev->port] = 13;
+    if(!control(dev,0,9,bytes[5],0,0)) return 0;
+    /* Keep the USB address across polls. Android changes its USB identity
+       by a logical disconnect and reconnect, handled by reconcile_ports. */
+    dev->parked = 1;
+    probe_stage[dev->port] = 12;
+    serial__log("USB","Phone/media device configured");
+    return 1;
+}
 
 static int find_endpoint(Device *dev, unsigned length){
     const uint8_t *bytes = dev->memory->descriptor;
@@ -261,13 +375,15 @@ static int find_endpoint(Device *dev, unsigned length){
     dev->bulk_out_ep = 0;
     dev->boot_proto = 0;
     RndisEndpoints net;
-    if(!hid_only && rndis_endpoints(bytes,length,&net)){
+    dev->ncm = (UsbNcm){0};
+    if(!hid_only && (rndis_endpoints(bytes,length,&net) ||
+                     ncm_endpoints(bytes,length,&net,&dev->ncm))){
         dev->interface = net.control;
         dev->endpoint = net.in;
         dev->packet = net.in_size;
         dev->bulk_out_ep = net.out;
         dev->bulk_out_packet = net.out_size;
-        dev->protocol = RNDIS;
+        dev->protocol = dev->ncm.mac_index ? NCM : RNDIS;
         return 1;
     }
     for(unsigned pos = 0; pos + 2 <= length;){
@@ -352,16 +468,22 @@ static int tether_send(const uint8_t *frame, unsigned length){
         if(phone->net_tx[i]) continue;
         unsigned offset = PAGE + i * 2048;
         uint8_t *buf = phone->net_dma + offset;
-        unsigned size = length + 44;
-        memset(buf,0,44);
-        rndis_put(buf,1);
-        rndis_put(buf+8,36);
-        rndis_put(buf+12,length);
-        memcpy(buf+44,frame,length);
-        /* Include optional USB padding in MessageLength only. Leaving the
-         * trailing byte unaccounted for can desynchronize the next message. */
-        if(!(size % phone->bulk_out_packet)) buf[size++] = 0;
-        rndis_put(buf+4,size);
+        unsigned size;
+        if(phone->protocol == NCM){
+            size = ncm_encode(&phone->ncm,buf,phone->bulk_out_packet,frame,length);
+            if(!size) return -1;
+        }else{
+            size = length + 44;
+            memset(buf,0,44);
+            rndis_put(buf,1);
+            rndis_put(buf+8,36);
+            rndis_put(buf+12,length);
+            memcpy(buf+44,frame,length);
+            /* Include optional USB padding in MessageLength only. Leaving the
+             * trailing byte unaccounted for can desynchronize the next message. */
+            if(!(size % phone->bulk_out_packet)) buf[size++] = 0;
+            rndis_put(buf+4,size);
+        }
         phone->net_tx[i] = enqueue(&phone->bulk_out,phone->net_phys + offset,
                                    size,(NORMAL << TYPE_SHIFT) | IOC);
         ring_doorbell(phone->slot,phone->bulk_out_ep);
@@ -382,16 +504,29 @@ static int tether_recv(uint8_t *out, unsigned capacity){
     return (int)n;
 }
 
+static void queue_frame(const uint8_t *frame, unsigned length){
+    if(net_count == TETHER_QUEUE){ ++net_drops; return; }
+    unsigned i = (net_read+net_count)%TETHER_QUEUE;
+    memcpy(frames[i].data,frame,length);
+    frames[i].len = length;
+    ++net_count;
+    ++net_rx;
+}
+
 static void tether_receive(const uint8_t *p, unsigned n){
+    if(!n) return;
+    if(phone && phone->protocol == NCM){
+        NcmSpan packet[64];
+        unsigned count = ncm_decode(p,n,packet,64);
+        if(!count) ++net_drops;
+        for(unsigned i=0; i<count; ++i) queue_frame(p+packet[i].start,packet[i].len);
+        return;
+    }
     while(n >= 44){
         unsigned start, length;
         unsigned span = rndis_packet(p,n,&start,&length);
-        if(!span || net_count == TETHER_QUEUE){ ++net_drops; break; }
-        unsigned i = (net_read+net_count)%TETHER_QUEUE;
-        memcpy(frames[i].data,p+start,length);
-        frames[i].len = length;
-        ++net_count;
-        ++net_rx;
+        if(!span){ ++net_drops; break; }
+        queue_frame(p+start,length);
         p += span;
         n -= span;
     }
@@ -416,7 +551,23 @@ static int rndis_request(Device *dev, unsigned type, unsigned id, unsigned lengt
     return 0;
 }
 
-static int init_tether(Device *dev){
+static int init_ncm(Device *dev){
+    UsbNcm *mode = &dev->ncm;
+    uint8_t *p = dev->memory->descriptor;
+    unsigned iface = dev->interface;
+    if(!control(dev,0x80,6,0x300,0,4) || p[0]<4 || p[1]!=3) return 0;
+    unsigned lang = word(p+2);
+    if(!control(dev,0x80,6,0x300+mode->mac_index,lang,26) || !ncm_address(p,tether.mac)) return 0;
+    if(!control(dev,0xa1,0x80,0,iface,28) || !ncm_parameters(mode,p)) return 0;
+    if((p[2]&2) && !control(dev,0x21,0x84,0,iface,0)) return 0;
+    if((mode->capabilities&16) && !control(dev,0x21,0x8a,0,iface,0)) return 0;
+    rndis_put(p,mode->rx_size);
+    if(!control(dev,0x21,0x86,0,iface,4) ||
+       !control(dev,1,11,mode->alt,mode->data,0)) return 0;
+    return !(mode->capabilities&1) || control(dev,0x21,0x43,14,iface,0);
+}
+
+static int init_rndis(Device *dev){
     uint8_t *p = dev->memory->descriptor;
     memset(p,0,24);
     rndis_put(p+12,1); /* Remote NDIS 1.0 */
@@ -439,6 +590,15 @@ static int init_tether(Device *dev){
     rndis_put(p+20,20);
     rndis_put(p+28,13); /* directed, all multicast and broadcast */
     if(!rndis_request(dev,5,3,32,16)) return 0;
+    return 1;
+}
+
+static int init_tether(Device *dev){
+    tether.ncm = dev->protocol == NCM;
+    if(!(tether.ncm ? init_ncm(dev) : init_rndis(dev))){
+        probe_stage[dev->port] = tether.ncm ? 14 : 15;
+        return 0;
+    }
     int64_t base = pmem__alloc_n(TETHER_PAGES);
     if(base <= 0) return 0;
     dev->net_phys = base;
@@ -453,10 +613,14 @@ static int init_tether(Device *dev){
     return 1;
 }
 
+static unsigned receive_limit(Device *dev){
+    return dev->protocol == NCM ? dev->ncm.rx_size : PAGE;
+}
+
 static void arm_report(Device *dev){
     if(dev->protocol == 0x50) return;
-    if(dev->protocol == RNDIS){
-        dev->transfer = enqueue(&dev->interrupt,dev->net_phys,PAGE,(NORMAL << TYPE_SHIFT) | IOC | 4);
+    if(usb_network(dev)){
+        dev->transfer = enqueue(&dev->interrupt,dev->net_phys,receive_limit(dev),(NORMAL << TYPE_SHIFT) | IOC | 4);
         ring_doorbell(dev->slot,dev->endpoint);
         return;
     }
@@ -579,12 +743,12 @@ static int attach(Device *dev){
     if(length < 9 || length > sizeof(memory->descriptor) ||
        !control(dev,0x80,6,0x200,0,length)) return 0;
     probe_stage[dev->port] = 6;
-    if(!find_endpoint(dev,length)) return 0;
-    if(dev->protocol == RNDIS && (boot_scan || phone)) return 0;
+    if(!find_endpoint(dev,length)) return configure_media(dev,length);
+    if(usb_network(dev) && (boot_scan || phone)) return 0;
     probe_stage[dev->port] = 7;
     unsigned configuration = memory->descriptor[5];
     memset(input,0,sizeof(memory->input));
-    if(dev->protocol == 0x50 || dev->protocol == RNDIS){
+    if(dev->protocol == 0x50 || usb_network(dev)){
         unsigned max_ep = dev->endpoint > dev->bulk_out_ep ? dev->endpoint : dev->bulk_out_ep;
         input[1] = 1u | (1u << dev->endpoint) | (1u << dev->bulk_out_ep);
         slot[0] = (dev->speed << 20) | (max_ep << 27);
@@ -593,7 +757,7 @@ static int attach(Device *dev){
         endpoint_context(context(input,dev->bulk_out_ep + 1),&dev->bulk_out,2,dev->bulk_out_packet,0);
         if(!command(CONFIGURE_EP,dev->slot,physical(input),0) ||
            !control(dev,0,9,configuration,0,0)) return 0;
-        if(dev->protocol == RNDIS ? !init_tether(dev) : !init_msc(dev)) return 0;
+        if(usb_network(dev) ? !init_tether(dev) : !init_msc(dev)) return 0;
         dev->active = 1;
         return 1;
     }
@@ -705,12 +869,12 @@ static void release_input(Device *dev){
     if(!dev->active) return;
     unsigned buttons = mouse_buttons();
     dev->active = 0;
-    if(dev->protocol == RNDIS){
+    if(usb_network(dev)){
         if(phone == dev){
             phone = NULL;
             net_count = 0;
             tezz_nic_tether(NULL);
-            serial__log("USB","RNDIS tether detached");
+            serial__log("USB",dev->protocol == NCM ? "NCM tether detached" : "RNDIS tether detached");
         }
         return;
     }
@@ -731,15 +895,19 @@ static void release_input(Device *dev){
     serial__log("USB","xHCI boot input detached");
 }
 
+static void retire_slot(Device *dev){
+    dma->dcbaa[dev->slot] = 0;
+    if(dev->net_phys) pmem__free_n(dev->net_phys,TETHER_PAGES);
+    *dev = (Device){0};
+}
+
 static void detach(Device *dev, int mark_dirty){
     if(dev->quarantined) return;
     int was_active = dev->active;
     release_input(dev);
     /* A slot can still own DMA after a failed Disable Slot command. */
     if(command(DISABLE_SLOT,dev->slot,0,0)){
-        dma->dcbaa[dev->slot] = 0;
-        if(dev->net_phys) pmem__free_n(dev->net_phys,TETHER_PAGES);
-        *dev = (Device){0};
+        retire_slot(dev);
         if(mark_dirty && was_active) ports_dirty = 1;
     }else{
         /* Never retry a wedged slot from every input poll or reuse its DMA. */
@@ -753,10 +921,8 @@ static void detach(Device *dev, int mark_dirty){
 static int stop_mouse(Device *dev){
     if(!dev->transfer) return 1;
     dev->stopping = 1;
-    uint64_t trb = enqueue(&commands,0,0,(STOP_EP << TYPE_SHIFT) |
-                           (dev->endpoint << 16) | (dev->slot << 24));
-    ring_doorbell(0,0);
-    int code = completion_ms(COMMAND_EVENT,trb,0,600);
+    int code = submit_command((STOP_EP << TYPE_SHIFT) |
+                            (dev->endpoint << 16) | (dev->slot << 24),0,0);
     unsigned state = *(volatile uint32_t *)context(dev->memory->output,dev->endpoint) & 7;
     if(code == SUCCESS || (code == 19 && (state == 2 || state == 3))) return 1;
     last_error[dev->port] = code ? code : 255;
@@ -776,14 +942,19 @@ static void retry_mouse(unsigned port){
     if(next_port_check > settle_until[port]) next_port_check = settle_until[port];
 }
 
+static int retryable_stage(unsigned stage){
+    return (stage >= 1 && stage <= 5) || (stage >= 13 && stage <= 15);
+}
+
 static void probe_port(unsigned port, unsigned index, uint32_t state){
     unsigned offset = root_port(port);
     int parked = probe_stage[port] == 10;
     attempted_port[port] = 1;
+    last_error[port] = 0;
     probe_stage[port] = 1;
     device_ids[port] = 0;
     unsigned speed = (state >> 10) & 15;
-    if(speed < 4 || !(state & PORT_ENABLED) || parked){
+    if(speed < 4 || !(state & PORT_ENABLED) || parked || retries[port]){
         write32(operational,offset,(state & PORT_WRITABLE) | PORT_RESET);
         if(!wait_bits(operational,offset,PORT_RESET | PORT_ENABLED,PORT_ENABLED,250)) return;
         settle(12);
@@ -800,24 +971,45 @@ static void probe_port(unsigned port, unsigned index, uint32_t state){
     if(speed < 1 || speed > 5) return;
     probe_stage[port] = 2;
     Trb result;
-    if(!command(ENABLE_SLOT,0,0,&result)) return;
+    int code = submit_command(ENABLE_SLOT << TYPE_SHIFT,0,&result);
+    if(code != SUCCESS){
+        last_error[port] = code ? code : 255;
+        return;
+    }
     unsigned slot = result.control >> 24;
     if(slot == 0 || slot > slot_count) return;
+    /* If Disable Slot completed after the timeout, Enable Slot can be
+       the first proof this slot ID has been released. Drop the old owner
+       now so a later port change cannot disable the new device. */
+    for(unsigned i = 0; i < DEVICES; ++i){
+        if(devices[i].slot != slot) continue;
+        if(!devices[i].quarantined) return;
+        unsigned old = devices[i].port;
+        retire_slot(&devices[i]);
+        probe_stage[old] = 0;
+        attempted_port[old] = 0;
+        ports_dirty = 1;
+    }
     Device *dev = &devices[index];
     *dev = (Device){.memory = &dma->device[index],.port = port,.slot = slot,.speed = speed};
     memset(dev->memory,0,sizeof(*dev->memory));
     if(!attach(dev)){
         if(dev->protocol == 2) mouse_port[port] = 1;
-        if(dev->protocol == RNDIS && boot_scan) attempted_port[port] = 0;
+        if(usb_network(dev)){
+            if(boot_scan) attempted_port[port] = 0;
+            else if(probe_stage[port] == 7) probe_stage[port] = dev->protocol == NCM ? 14 : 15;
+        }
         detach(dev, 0);
         return;
     }
+    if(dev->parked) return;
     probe_stage[port] = 8;
     if(dev->protocol == 2) mouse_port[port] = 1;
     if(!boot_scan) arm_report(dev);
     if(dev->protocol == 2){ ++mouse_changes; ++mouse_attaches; last_mouse_port = dev->port; }
     serial__log("USB",dev->protocol == 1 ? "xHCI boot keyboard attached" :
                       dev->protocol == 2 ? "xHCI boot mouse attached" :
+                      dev->protocol == NCM ? "NCM tether attached" :
                       dev->protocol == RNDIS ? "RNDIS tether attached" :
                                            "xHCI mass storage attached");
 }
@@ -853,6 +1045,18 @@ static void reconcile_ports(int initial){
         for(unsigned index = 0; index < DEVICES; ++index){
             if(devices[index].slot && devices[index].port == port){ existing = &devices[index]; break; }
         }
+        if(existing && existing->quarantined && (changed || rescan)){
+            /* Retry Disable Slot once per physical change or explicit
+               rescan. Keep the old DMA pinned on any uncertain result. */
+            existing->quarantined = 0;
+            detach(existing,0);
+            if(!existing->slot){
+                probe_stage[port] = attempted_port[port] = 0;
+                settle_until[port] = pit__uptime_ms() + 100;
+                ports_dirty = 1;
+            }
+            continue;
+        }
         if(connected && !changed && existing && existing->active && existing->protocol == 2){
             if(rescan || !(state & PORT_ENABLED)){
                 if(rescan) recoveries[port] = 0;
@@ -872,11 +1076,12 @@ static void reconcile_ports(int initial){
             detach(existing, 1);
             if(existing->slot) probe_stage[port] = 11;
             else if(connected && !changed && mouse_port[port]) retry_mouse(port);
+            else if(connected && changed) ports_dirty = 1;
             /* Never probe from a PORTSC snapshot taken before a wait. */
             continue;
         }
         if(rescan && !existing && connected && !changed &&
-           (mouse_port[port] || (probe_stage[port] >= 1 && probe_stage[port] <= 5))){
+           (mouse_port[port] || retryable_stage(probe_stage[port]))){
             attempted_port[port] = retries[port] = recoveries[port] = 0;
         }
         if(existing || !connected || attempted_port[port] || ((state >> 10) & 15) > 5) continue;
@@ -891,11 +1096,11 @@ static void reconcile_ports(int initial){
         for(unsigned index = 0; index < DEVICES; ++index){
             if(devices[index].slot) continue;
             probe_port(port,index,state);
-            // One deferred retry for a slow port or descriptor. Never retry
+            // One deferred retry for a slow port, descriptor or phone. Never retry
             // unsupported interfaces, live DMA slots or storage commands.
             if(!devices[index].slot && mouse_port[port]){
                 retry_mouse(port);
-            }else if(!devices[index].slot && probe_stage[port] <= 5 && !retries[port]){
+            }else if(!devices[index].slot && retryable_stage(probe_stage[port]) && !retries[port]){
                 retries[port] = 1;
                 attempted_port[port] = 0;
                 settle_until[port] = pit__uptime_ms() + 250;
@@ -929,10 +1134,10 @@ int64_t TEZZ_ABI tezz_usb_finish_boot(int64_t keep_home){
            (PORT_CONNECTED|PORT_ENABLED)) continue;
         if(msc_active_dev == (int)i) msc_active_dev = -1;
         dev->active = 0;
-        uint64_t trb = enqueue(&commands,0,0,(CONFIGURE_EP << TYPE_SHIFT) |
-                              (1u << 9) | (dev->slot << 24));
-        ring_doorbell(0,0);
-        if(completion_ms(COMMAND_EVENT,trb,0,600) == SUCCESS && control(dev,0,9,0,0,0)){
+        int code = submit_command((CONFIGURE_EP << TYPE_SHIFT) | (1u << 9) |
+                                  (dev->slot << 24),0,0);
+        if(code != SUCCESS) last_error[port] = code ? code : 255;
+        if(code == SUCCESS && control(dev,0,9,0,0,0)){
             dev->parked = 1;
             probe_stage[port] = 10;
             attempted_port[port] = 1;
@@ -1073,7 +1278,12 @@ static void keyboard(Device *dev, const uint8_t *report){
 
 static void dispatch_event(const Trb *message){
     unsigned type = (message->control >> TYPE_SHIFT) & 63;
-    if(pending.type && pending.type == type && pending.parameter == message->parameter){
+    if(aborting.command && type == COMMAND_EVENT){
+        if((message->status >> 24) == 24) aborting.stopped = 1;
+        else if(message->parameter == aborting.command) aborting.late = *message;
+        return;
+    }
+    if(pending.type && matches_completion(message,pending.type,pending.parameter)){
         pending.reply = *message;
         pending.ready = 1;
         return;
@@ -1087,14 +1297,15 @@ static void dispatch_event(const Trb *message){
     unsigned residue = message->status & 0xffffff;
     for(unsigned index = 0; index < DEVICES; ++index){
         Device *dev = &devices[index];
-        if(dev->active && dev->protocol == RNDIS && dev->slot == slot){
+        if(dev->active && usb_network(dev) && dev->slot == slot){
             if(code != SUCCESS && code != SHORT_PACKET){
                 last_error[dev->port] = code;
                 probe_stage[dev->port] = 9;
                 release_input(dev);
                 ports_dirty = 1;
             }else if(dev->transfer == message->parameter){
-                if(residue <= PAGE) tether_receive(dev->net_dma,PAGE-residue);
+                unsigned limit = receive_limit(dev);
+                if(residue <= limit) tether_receive(dev->net_dma,limit-residue);
                 arm_report(dev);
             }else{
                 for(unsigned i = 0; i < TETHER_QUEUE; ++i)
@@ -1177,6 +1388,14 @@ int64_t TEZZ_ABI tezz_usb_info(int64_t field){
     if(field == 15) return net_rx;
     if(field == 16) return net_tx;
     if(field == 17) return net_drops;
+    if(field == 20) return phone && phone->active && phone->protocol == NCM;
+    if(field == 19) return ring_recoveries;
+    if(field == 18){
+        unsigned count = 0;
+        for(unsigned i = 0; i < DEVICES; ++i)
+            if(devices[i].parked && !devices[i].quarantined && devices[i].protocol == MEDIA_DEVICE) ++count;
+        return count;
+    }
     if(field > 256 && field <= 256 + port_count) return probe_stage[field - 256];
     if(field > 512 && field <= 512 + port_count) return device_ids[field - 512];
     if(field > 768 && field <= 768 + port_count) return last_error[field - 768];

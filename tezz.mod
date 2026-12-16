@@ -1,5 +1,5 @@
 name = tezzos
-version = 0.1.13
+version = 0.1.14
 module_root = lib
 dep.sys = 0.1.0
 dep.serial = 0.1.0
@@ -19,6 +19,7 @@ dep.panic = 0.1.0
 dep.shell = 0.1.0
 dep.fb = 0.1.0
 dep.battery = 0.1.0
+dep.acpi_power = 0.1.0
 dep.rtc = 0.1.0
 dep.vfs = 0.1.0
 dep.hw = 0.1.0

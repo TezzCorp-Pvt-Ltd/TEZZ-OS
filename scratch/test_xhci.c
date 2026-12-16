@@ -10,7 +10,10 @@
 extern void __attribute__((sysv_abi)) tezz_usb_switch(uintptr_t *, uintptr_t);
 #include "../drivers/xhci.c"
 
-void tezz_nic_tether(const TezzUsbEther *adapter){ assert(!adapter); }
+static const TezzUsbEther *attached;
+void tezz_nic_tether(const TezzUsbEther *adapter){ attached = adapter; }
+static _Alignas(PAGE) uint8_t network_dma[TETHER_PAGES*PAGE];
+static unsigned network_allocations;
 static Dma mock;
 static uint32_t mmio[1024], db[256], intr[16];
 static int64_t now;
@@ -28,8 +31,18 @@ int64_t TEZZ_ABI pci__read_32(int64_t a,int64_t b,int64_t c,int64_t d){ return 0
 int64_t TEZZ_ABI pci__write_32(int64_t a,int64_t b,int64_t c,int64_t d,int64_t e){ return 0; }
 int64_t TEZZ_ABI vmem__map_mmio(int64_t a,int64_t b){ return 0; }
 int64_t TEZZ_ABI vmem__phys_to_virt(int64_t p){ return p; }
-int64_t TEZZ_ABI pmem__alloc_n(int64_t n){ return 0; }
-int64_t TEZZ_ABI pmem__free_n(int64_t p,int64_t n){ return 0; }
+int64_t TEZZ_ABI pmem__alloc_n(int64_t n){
+    if(n != TETHER_PAGES) return 0;
+    assert(!network_allocations);
+    ++network_allocations;
+    return (uintptr_t)network_dma;
+}
+int64_t TEZZ_ABI pmem__free_n(int64_t p,int64_t n){
+    assert(p == (int64_t)(uintptr_t)network_dma && n == TETHER_PAGES);
+    assert(!attached && network_allocations == 1);
+    --network_allocations;
+    return 0;
+}
 int64_t TEZZ_ABI serial__log(const char *a,const char *b){ return 0; }
 int64_t TEZZ_ABI keyboard__inject_scan(int64_t scan){ return 0; }
 int64_t TEZZ_ABI mouse__inject_relative(int64_t x,int64_t y,int64_t buttons,int64_t wheel){
@@ -48,7 +61,250 @@ static void report(int dx, int buttons){
     mouse->memory->report[0] = buttons;
     mouse->memory->report[1] = dx;
     mock.events[event_index] = (Trb){mouse->transfer, SUCCESS << 24,
-        (TRANSFER_EVENT << TYPE_SHIFT) | (2u << 24) | event_cycle};
+        (TRANSFER_EVENT << TYPE_SHIFT) | (mouse->slot << 24) | event_cycle};
+}
+
+static void test_media(void){
+    Device *media = &devices[1];
+    *media = (Device){.port=2,.slot=2,.memory=&mock.device[1]};
+    uint8_t *config = media->memory->descriptor;
+    const uint8_t mtp[] = {9,2,18,0,1,3,0,0x80,50,9,4,0,0,0,6,1,1,0};
+    assert(media_configuration(mtp,sizeof(mtp),0));
+    assert(!media_configuration(mtp,sizeof(mtp)-1,0));
+    memcpy(config,mtp,sizeof(mtp));
+    config[14] = 0xff;
+    assert(!media_configuration(config,sizeof(mtp),0x9876));
+    config[15] = 0x42;
+    assert(media_configuration(config,sizeof(mtp),0x9876));
+    config[15] = 0xff;
+    config[16] = 0;
+    device_ids[2] = 0x2717ff40;
+    reset_ring(&media->command,media->memory->command);
+    hid_only = 1;
+    assert(!configure_media(media,sizeof(mtp)) && !media->command.index);
+    hid_only = 0;
+    /* A setup-stage STALL has no status event. Return its code immediately. */
+    mock.events[event_index] = (Trb){physical(media->command.trbs),6u << 24,
+        (TRANSFER_EVENT << TYPE_SHIFT) | event_cycle};
+    assert(!configure_media(media,sizeof(mtp)) && probe_stage[2] == 13 && last_error[2] == 6);
+    assert(!tezz_usb_info(18) && !media->parked);
+    reset_ring(&media->command,media->memory->command);
+    mock.events[event_index] = (Trb){physical(media->command.trbs+1),SUCCESS << 24,
+        (TRANSFER_EVENT << TYPE_SHIFT) | event_cycle};
+    assert(configure_media(media,sizeof(mtp)));
+    assert(media->command.trbs[0].parameter == 0x030900);
+    assert(media->parked && !media->active && probe_stage[2] == 12);
+    assert(tezz_usb_info(18) == 1 && !tezz_usb_info(14));
+    mmio[root_port(2)/4] = PORT_CONNECTED | PORT_ENABLED;
+    ports_dirty = 1;
+    poll_at(1600);
+    assert(!hub_pending && media->parked);
+    /* A gadget mode switch can disconnect and reconnect between polls. */
+    mmio[root_port(2)/4] |= PORT_CONNECT_CHANGE;
+    ports_dirty = 1;
+    poll_at(1700);
+    assert(pending.type == COMMAND_EVENT);
+    mock.events[event_index] = (Trb){pending.parameter,SUCCESS << 24,
+        (COMMAND_EVENT << TYPE_SHIFT) | event_cycle};
+    poll_at(1701);
+    assert(!media->slot && !attempted_port[2] && !tezz_usb_info(18));
+}
+
+static void test_abort(void){
+    /* Retry a quarantined slot. Simulate a blocked command ring. */
+    assert(devices[0].quarantined);
+    mmio[root_port(1)/4] = PORT_CONNECT_CHANGE;
+    mmio[root_port(2)/4] = 0;
+    mmio[0x18/4] = 8;
+    ports_dirty = 1;
+    poll_at(1800);
+    assert(pending.type == COMMAND_EVENT);
+    uint64_t blocked = pending.parameter;
+    poll_at(2400);
+    assert(aborting.command == blocked && (mmio[0x18/4] & 4));
+    /* Command Aborted alone cannot authorize DMA reuse. */
+    mock.events[event_index] = (Trb){blocked,25u << 24,(COMMAND_EVENT << TYPE_SHIFT) | event_cycle};
+    poll_at(2401);
+    assert(devices[0].slot && !tezz_usb_info(19));
+    mock.events[event_index] = (Trb){blocked+16,24u << 24,(COMMAND_EVENT << TYPE_SHIFT) | event_cycle};
+    mmio[0x18/4] = 0;
+    poll_at(2402);
+    assert(devices[0].quarantined && !commands.index && tezz_usb_info(19) == 1);
+    assert(!hub_pending && !aborting.command && devices[2].parked);
+    tezz_usb_rescan();
+    poll_at(2500);
+    assert(pending.type == COMMAND_EVENT);
+    mock.events[event_index] = (Trb){pending.parameter,11u << 24,
+        (COMMAND_EVENT << TYPE_SHIFT) | event_cycle};
+    poll_at(2501);
+    assert(!devices[0].slot && devices[2].parked);
+}
+
+/* Accept only the expected sequence, including the default language,
+   NTB16/no CRC, alternate data interface and packet filter requests. */
+static void ncm_response(unsigned step, uint64_t setup, uint8_t *buf){
+    static const uint16_t expected[][4] = {
+        {0x0680,0x300,0,4}, {0x0680,0x304,0x409,26}, {0x80a1,0,0,28},
+        {0x8421,0,0,0}, {0x8a21,0,0,0}, {0x8621,0,0,4},
+        {0x0b01,1,1,0}, {0x4321,14,0,0}
+    };
+    assert(step < sizeof(expected)/sizeof(expected[0]));
+    for(unsigned i=0;i<4;++i) assert(((setup >> (16*i)) & 65535) == expected[step][i]);
+    if(!step){
+        memcpy(buf,"\x04\x03\x09\x04",4);
+    }else if(step == 1){
+        buf[0] = 26;
+        buf[1] = 3;
+        for(unsigned i=0;i<12;++i) buf[2+i*2] = "0200000000aB"[i];
+    }else if(step == 2){
+        /* Gadget advertises 16 KiB buffers, both NTB formats and 4-byte alignment. */
+        static const uint8_t params[] = {28,0,3,0,0,64,0,0,4,0,0,0,4,0,0,0,
+                                         0,64,0,0,4,0,0,0,4,0,8,0};
+        memcpy(buf,params,sizeof(params));
+    }else if(step == 5) assert(rndis_get(buf) == PAGE);
+}
+
+/* Drive the actual cooperative port worker through Android USB identities.
+   A synthetic gadget returns descriptors and RNDIS or NCM replies. */
+static void enumerate_phone(unsigned mode){
+    const uint8_t desc[] = {18,1,0,2,0,0,0,64,0x17,0x27,0x40,0xff,0,1,1,2,3,1};
+    const uint8_t media[] = {9,2,18,0,1,3,0,0x80,50,9,4,0,0,0,6,1,1,0};
+    const uint8_t net[] = {9,2,41,0,2,4,0,0x80,50,9,4,0,0,0,0xe0,1,3,0,
+                           9,4,1,0,2,10,0,0,0,7,5,0x81,2,0,2,0,7,5,2,2,0,2,0};
+    const uint8_t ncm[] = {9,2,81,0,2,5,0,0x80,50,9,4,0,0,1,2,13,0,0,
+        5,0x24,6,0,1,13,0x24,15,4,0,0,0,0,0xea,5,0,0,0,
+        6,0x24,26,0,1,17,7,5,0x83,3,16,0,8,
+        9,4,1,0,0,10,0,1,0,9,4,1,1,2,10,0,1,0,7,5,0x81,2,0,2,0,7,5,2,2,0,2,0};
+    const uint8_t *config = mode == NCM ? ncm : mode == RNDIS ? net : media;
+    unsigned size = mode == NCM ? sizeof(ncm) : mode == RNDIS ? sizeof(net) : sizeof(media);
+    assert(size == word(config+2));
+    uint32_t connected = PORT_CONNECTED | PORT_ENABLED | (3 << 10);
+    uint32_t *port = &mmio[root_port(2)/4];
+    *port = connected | PORT_CONNECT_CHANGE;
+    ports_dirty = 1;
+    unsigned configured = 0, request = 0, id = 0;
+    for(int elapsed=0; elapsed < 500; ++elapsed){
+        poll_at(now+1);
+        /* Keep CSC latched until the worker acknowledges PORTSC. */
+        if(!(*port & PORT_CONNECTED)) *port = connected;
+        if(pending.type == COMMAND_EVENT){
+            mock.events[event_index] = (Trb){pending.parameter,SUCCESS << 24,
+                (COMMAND_EVENT << TYPE_SHIFT) | (2u<<24) | event_cycle};
+        }else if(pending.type == TRANSFER_EVENT){
+            assert(ep0.status && pending.parameter == ep0.status);
+            uint64_t setup = ((Trb *)(uintptr_t)ep0.setup)->parameter;
+            unsigned code = setup & 65535, length = setup >> 48, value = setup >> 16 & 65535;
+            uint8_t *buf = mock.device[0].descriptor;
+            if(mode == NCM && configured){
+                ncm_response(request++,setup,buf);
+            }else if(code == 0x680){
+                if(value == 0x100){
+                    assert(length <= sizeof(desc));
+                    memcpy(buf,desc,length);
+                }else{
+                    assert(value == 0x200 && length <= size);
+                    memcpy(buf,config,length);
+                }
+            }else if(code == 0x900){
+                assert(!configured && value == config[5]);
+                configured = value;
+            }else if(code == 0x21){
+                assert(mode == RNDIS && configured == 4);
+                request = rndis_get(buf);
+                id = rndis_get(buf+8);
+            }else{
+                assert(code == 0x1a1 && request);
+                rndis_put(buf,request|0x80000000u);
+                rndis_put(buf+4,52);
+                rndis_put(buf+8,id);
+                if(request == 2) rndis_put(buf+36,PAGE);
+                else if(request == 4){
+                    rndis_put(buf+16,6);
+                    rndis_put(buf+20,16);
+                    buf[24] = 2;
+                    buf[29] = 1;
+                }else assert(request == 5);
+            }
+            mock.events[event_index] = (Trb){pending.parameter,SUCCESS << 24,
+                (TRANSFER_EVENT << TYPE_SHIFT) | (2u << 24) | event_cycle};
+        }
+        if(configured && !hub_pending) break;
+    }
+    assert(configured && devices[2].parked && !hub_pending);
+    if(mode == MEDIA_DEVICE){
+        assert(tezz_usb_info(18) == 1 && !attached && probe_stage[2] == 12);
+        assert(!network_allocations);
+    }else{
+        assert(!tezz_usb_info(18) && tezz_usb_info(14) && probe_stage[2] == 8);
+        assert(attached && attached->vendor == 0x2717 && attached->mac[0] == 2);
+        assert(phone->transfer && phone->port == 2);
+        assert(phone->protocol == mode && network_allocations == 1);
+        assert(attached->ncm == (mode == NCM) && tezz_usb_info(20) == (mode == NCM));
+        if(mode == NCM) assert(request == 8 && attached->mac[5] == 0xab);
+    }
+}
+
+static void test_ncm(void){
+    /* A second interface on another port must stay live throughout the
+       mode switch, DMA transfers and Disable Slot on phone disconnect. */
+    Device *mouse = &devices[1];
+    *mouse = (Device){.port=1,.slot=1,.active=1,.protocol=2,.packet=4,
+                      .memory=&mock.device[1],.endpoint=3};
+    mmio[root_port(1)/4] = PORT_CONNECTED | PORT_ENABLED;
+    reset_ring(&mouse->interrupt,mouse->memory->interrupt);
+    arm_report(mouse);
+    uint64_t held = mouse->transfer;
+    enumerate_phone(MEDIA_DEVICE);
+    enumerate_phone(NCM);
+    assert(mouse->active && mouse->transfer == held);
+
+    /* Inject a hand-built NTB16 into the posted DMA page. A short packet
+       must rearm IN and leave an independent copy in the receive queue. */
+    const uint8_t header[] = {'N','C','M','H',12,0,42,0,90,0,12,0,
+                              'N','C','M','0',16,0,0,0,30,0,60,0,0,0,0,0,0,0};
+    uint8_t frame[60] = {2,0,0,0,0,0xab,2,0,0,0,0,7,8,0};
+    for(unsigned i=14;i<sizeof(frame);++i) frame[i] = i;
+    Trb *rx = (Trb *)(uintptr_t)phone->transfer;
+    assert(rx->parameter == (uintptr_t)network_dma && rx->status == PAGE);
+    memcpy(network_dma,header,sizeof(header));
+    memcpy(network_dma+sizeof(header),frame,sizeof(frame));
+    mock.events[event_index] = (Trb){phone->transfer,(SHORT_PACKET << 24) | (PAGE-90),
+        (TRANSFER_EVENT << TYPE_SHIFT) | (2u<<24) | (3u<<16) | event_cycle};
+    poll_at(now+1);
+    assert(phone->transfer != (uintptr_t)rx && db[2] == 3 && tezz_usb_info(15) == 1);
+    memset(network_dma,0,PAGE);
+    uint8_t copy[60];
+    assert(attached->recv(copy,sizeof(copy)) == 60 && !memcmp(copy,frame,60));
+    assert(attached->recv(copy,sizeof(copy)) == 0);
+
+    assert(!attached->send(frame,sizeof(frame)));
+    Trb *tx = (Trb *)(uintptr_t)phone->net_tx[0];
+    assert(tx && tx->parameter == (uintptr_t)network_dma+PAGE && tx->status == 90);
+    assert(db[2] == 4 && tezz_usb_info(16) == 1 && !tezz_usb_info(17));
+    uint8_t *out = network_dma+PAGE;
+    assert(!memcmp(out,header,6) && !word(out+6) && !memcmp(out+8,header+8,sizeof(header)-8));
+    assert(!memcmp(out+sizeof(header),frame,sizeof(frame)));
+    mock.events[event_index] = (Trb){phone->net_tx[0],SUCCESS << 24,
+        (TRANSFER_EVENT << TYPE_SHIFT) | (2u<<24) | (4u<<16) | event_cycle};
+    poll_at(now+1);
+    assert(!phone->net_tx[0]);
+
+    /* Keep an OUT transfer in flight. Unpublish the NIC immediately but
+       don't release its DMA pages before Disable Slot completes. */
+    assert(!attached->send(frame,sizeof(frame)) && phone->net_tx[0]);
+    mmio[root_port(2)/4] = PORT_CONNECT_CHANGE;
+    ports_dirty = 1;
+    poll_at(now+30);
+    assert(!attached && !phone && network_allocations && pending.type == COMMAND_EVENT);
+    assert((((Trb *)(uintptr_t)pending.parameter)->control >> TYPE_SHIFT & 63) == DISABLE_SLOT);
+    report(2,0);
+    poll_at(now+1);
+    assert(mouse->active && mouse->reports == 1 && mouse->transfer != held);
+    mock.events[event_index] = (Trb){pending.parameter,SUCCESS << 24,
+        (COMMAND_EVENT << TYPE_SHIFT) | (2u<<24) | event_cycle};
+    poll_at(now+1);
+    assert(!network_allocations && !devices[0].slot && !tezz_usb_info(14) && !tezz_usb_info(20));
+    assert(devices[2].parked && mouse->active && mouse->transfer);
 }
 int main(void){
     dma = &mock;
@@ -153,6 +409,12 @@ int main(void){
     assert(!mouse->slot && !attempted_port[2] && recoveries[2] == 1);
     assert(disk->parked && disk->slot == 3 && probe_stage[3] == 10);
     assert(settle_until[2] > now && !hub_pending);
-    puts("PASS: bounded waits, interleaved IO, parked boot storage, mouse recovery without disconnect");
+    test_media();
+    test_abort();
+    entry_size = 8;
+    enumerate_phone(MEDIA_DEVICE);
+    enumerate_phone(RNDIS);
+    test_ncm();
+    puts("PASS: bounded waits, interleaved IO, parked storage, mouse recovery, Android media/RNDIS/NCM, NCM RX/TX and detach, slot recovery");
     return 0;
 }

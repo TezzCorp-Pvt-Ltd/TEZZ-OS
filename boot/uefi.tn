@@ -10,6 +10,8 @@ extern fn efi_framebuffer(out:*int, recovery:int) -> int
 extern fn efi_memory_map(address:int, capacity:int, out:*int) -> int
 extern fn efi_leave(key:int) -> int
 extern fn efi_battery() -> int
+extern fn efi_rsdp() -> int
+extern fn efi_portable_battery() -> int
 extern fn efi_trampoline() -> int
 extern fn efi_enter(trampoline:int, root:int, entry:int, info:int) -> int
 
@@ -172,7 +174,10 @@ fn prepare_memory_map(raw:int, pointers:int, records:int, count:int, stride:int)
             if base < 0 || pages < 0 || base > 0x10000000000000: ret -1
             if pages > (0x10000000000000 - base) / PAGE: ret -1
             kind:int = 1
-            if read_le(descriptor, 4) == 7 && base < DIRECT_LIMIT:
+            memory_type:int = read_le(descriptor, 4)
+            if memory_type == 9: kind = 2
+            if memory_type == 10: kind = 3
+            if memory_type == 7 && base < DIRECT_LIMIT:
                 kind = 0
                 if pages > (DIRECT_LIMIT - base) / PAGE: pages = (DIRECT_LIMIT - base) / PAGE
             entries[index] = records + index * 24
@@ -183,7 +188,7 @@ fn prepare_memory_map(raw:int, pointers:int, records:int, count:int, stride:int)
     ret 0
 
 fn choose_mode() -> int:
-    efi_message("TEZZOS 0.1.13    Choose a startup mode")
+    efi_message("TEZZOS 0.1.14    Choose a startup mode")
     efi_message("  1  Desktop (default in 3 seconds)")
     efi_message("  2  Safe desktop      /  PS/2 and USB input, RAM only, offline")
     efi_message("  3  Recovery terminal /  PS/2 and USB input, type desktop for GUI")
@@ -246,7 +251,18 @@ fn main() -> int:
         info[0].fb_format = framebuffer[4]
         info[0].boot_mode = mode
         info[0].loader = 1
-        if mode == 0: info[0].battery_sample = efi_battery()
+        if mode == 0:
+            info[0].rsdp_addr = efi_rsdp()
+            sample:int = efi_battery()
+            if sample == 0:
+                // SMBIOS 7.23. Design capacity identifies the pack but is NOT charge.
+                record:int = efi_portable_battery()
+                if record != 0:
+                    design:int = read_le(record + 10, 2)
+                    if read_le(record + 1, 1) >= 22:
+                        design *= read_le(record + 21, 1)
+                    sample = 128 | (design << 16)
+            info[0].battery_sample = sample
         efi_message("TEZZOS: switching to TEZZ KERNAL")
         meta:[int;3]
         attempt:int = 0

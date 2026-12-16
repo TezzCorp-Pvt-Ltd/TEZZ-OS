@@ -436,7 +436,7 @@ int64_t tezz_fs_remove(const char *p){ return vfs__vfs_remove(p); }
 int64_t tezz_fs_sync(void){ return vfs__sync(); }
 
 extern int64_t TEZZ_ABI tezz_usb_info(int64_t field);
-int64_t tezz_phone(void){ return tezz_usb_info(14)==1; }
+int64_t tezz_phone(void){ return tezz_usb_info(14)==1 ? 1 : tezz_usb_info(18)>0 ? 2 : 0; }
 int64_t tezz_calendar(void){ return rtc__snapshot(); }
 int64_t tezz_battery(int64_t now){ return battery__poll(now); }
 int64_t TEZZ_ABI tezz_glyph(uintptr_t address,int64_t pitch,const uint8_t *mask,

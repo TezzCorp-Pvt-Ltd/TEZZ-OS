@@ -427,6 +427,18 @@ fn print_wifi() -> int:
     vga.print("   FH ")
     vga.print_hex(wireless.last_flow(),8)
     vga.print("\n")
+    if wireless.boot_control() != 0:
+      vga.print("Boot control ")
+      vga.print_hex(wireless.boot_control(),8)
+      vga.print("   Section readback ")
+      vga.print_hex(wireless.boot_marker(),8)
+      vga.print("\n")
+    if wireless.bus_error() != 0:
+      vga.print("HBUS timeout at ")
+      vga.print_hex(wireless.bus_register(),8)
+      vga.print("   Read ")
+      vga.print_hex(wireless.bus_error(),8)
+      vga.print("   Last valid values below\n")
     if wireless.completed_blocks() > 0:
       vga.print("CPU1 ")
       vga.print_hex(wireless.cpu_one(),8)

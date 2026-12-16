@@ -73,13 +73,18 @@ fn _accessible() -> bool:
   command:int = _word(4)
   ret pm != 0 && (_word(pm) & 3) == 0 && command != 65535 && (command & 2) != 0
 
+// The 0xa5 prefix denotes an inaccessible Intel host bus, not register
+// contents. Do not write a value derived from a failed read back to the NIC.
+fn _bad_csr(value:int) -> bool:
+  ret value == 0xffffffff || (value & 0xfffffff0) == 0xa5a5a5a0
+
 fn _sample() -> bool:
   sampled = 0
   if mapped != target || csr == 0 || !_accessible(): ret false
   revision = iwl_io.read_csr(csr,0x28)
-  if revision == 0 || revision == 0xffffffff: ret false
+  if revision == 0 || _bad_csr(revision): ret false
   control = iwl_io.read_csr(csr,0x24)
-  if control == 0xffffffff: ret false
+  if _bad_csr(control): ret false
   sampled = 1
   ret true
 
@@ -91,9 +96,10 @@ fn _map() -> bool:
 
 fn _clear(offset:int,mask:int) -> bool:
   value:int = iwl_io.read_csr(csr,offset)
-  if value == 0xffffffff: ret false
+  if _bad_csr(value): ret false
   iwl_io.write_csr(csr,offset,value & ~mask)
-  ret (iwl_io.read_csr(csr,offset) & mask) == 0
+  value = iwl_io.read_csr(csr,offset)
+  ret !_bad_csr(value) && (value & mask) == 0
 
 // Undo only requests we made. Never use a mapping after the function or BAR
 // changes. Bit 15 of PMCSR acknowledges an event when written as one.
@@ -200,7 +206,7 @@ fn step(now:int) -> int:
   if !_sample(): ret _end("Wi-Fi controller inaccessible")
   if phase == 3:
     config:int = iwl_io.read_csr(csr,0)
-    if config == 0xffffffff: ret _end("Wi-Fi ownership unavailable")
+    if _bad_csr(config): ret _end("Wi-Fi ownership unavailable")
     if (config & 0x400000) == 0:
       iwl_io.write_csr(csr,0,config | 0x400000)
       owned = true
@@ -210,7 +216,7 @@ fn step(now:int) -> int:
     ret phase
   if phase == 4:
     config:int = iwl_io.read_csr(csr,0)
-    if config == 0xffffffff: ret _end("Wi-Fi ownership unavailable")
+    if _bad_csr(config): ret _end("Wi-Fi ownership unavailable")
     if (config & 0x400000) == 0:
       if now >= deadline: ret _end("Wi-Fi ownership timed out")
       due = now + 1
@@ -250,7 +256,7 @@ fn read_only(id:int) -> int:
   ret 0
 
 fn radio_state(rev:int, value:int) -> str:
-  if rev == 0xffffffff || rev == 0 || value == 0xffffffff: ret "Wireless controller unavailable"
+  if _bad_csr(rev) || rev == 0 || _bad_csr(value): ret "Wireless controller unavailable"
   if (value & 0x08000000) == 0: ret "Wireless radio blocked by hardware"
   if (value & 17) != 1: ret "Radio enabled / MAC clock asleep"
   ret "MAC clock ready / no wireless link"
