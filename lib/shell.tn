@@ -47,6 +47,7 @@ import "fb"
 extern fn tezz_desktop_run() -> int
 extern fn sys_outw(port:int, value:int) -> int
 extern fn tezz_reset() -> int
+extern fn tezz_net_request(action:int) -> int
 extern fn tezz_net_info(field:int) -> int
 extern fn tezz_net_adapter_name() -> str
 extern fn tezz_wifi_info(field:int) -> int
@@ -388,7 +389,7 @@ fn _cmd_help() -> int:
   vga.set_color(g_fg, g_bg)
   vga.print("Show this help message\n")
   vga.print("  desktop     Return to the desktop (F1 opens Terminal)\n")
-  vga.print("  net         Ethernet, DHCP, gateway, DNS and link status\n")
+  vga.print("  net         Ethernet status. Use net connect or net off\n")
   vga.set_color(COLOR_WHITE, COLOR_BLACK)
   vga.print("  clear       ")
   vga.set_color(g_fg, g_bg)
@@ -625,12 +626,12 @@ fn _cmd_version() -> int:
   vga.set_color(COLOR_WHITE, COLOR_BLACK)
   vga.print(" version ")
   vga.set_color(COLOR_LIGHT_GREEN, COLOR_BLACK)
-  vga.print("0.1.11")
+  vga.print("0.1.12")
   vga.print("\n")
   vga.set_color(g_fg, g_bg)
   vga.print("  Architecture : x86_64\n")
   vga.print("  Built with   : TezzNative v1.0.0\n")
-  vga.print("  Kernel       : TEZZ KERNAL v0.1.11\n")
+  vga.print("  Kernel       : TEZZ KERNAL v0.1.12\n")
   vga.print("  Boot         : ")
   vga.print(boot_status.name())
   vga.print("\n")
@@ -784,14 +785,14 @@ fn _cmd_neofetch() -> int:
   vga.set_color(COLOR_WHITE, COLOR_BLACK)
   vga.print("   OS: ")
   vga.set_color(COLOR_LIGHT_GREEN, COLOR_BLACK)
-  vga.print("TEZZOS 0.1.11\n")
+  vga.print("TEZZOS 0.1.12\n")
 
   vga.set_color(COLOR_LIGHT_CYAN, COLOR_BLACK)
   vga.print("  ╚══██╔══╝██╔════╝╚══███╔╝╚══███╔╝")
   vga.set_color(COLOR_WHITE, COLOR_BLACK)
   vga.print("   Kernel: ")
   vga.set_color(COLOR_LIGHT_GREEN, COLOR_BLACK)
-  vga.print("TEZZ KERNAL v0.1.11\n")
+  vga.print("TEZZ KERNAL v0.1.12\n")
 
   vga.set_color(COLOR_LIGHT_CYAN, COLOR_BLACK)
   vga.print("     ██║   █████╗    ███╔╝   ███╔╝ ")
@@ -1846,7 +1847,7 @@ fn _cmd_wifi(command:str, argument:str) -> int:
   if _str_eq(command, "off") != 0: ret hw.prepare_wifi(true)
   if _str_len(command) == 0 || _str_eq(command, "status") != 0: ret hw.print_wifi()
   hw.print_wifi()
-  vga.print("Scanning and association are unavailable. Use a wired connection.\n")
+  vga.print("Wi-Fi scan and join unavailable. Plug in Ethernet and run net connect.\n")
   ret 1
 
 fn _cmd_bt(command:str, argument:str) -> int:
@@ -1943,7 +1944,7 @@ fn _ipv4(value:int) -> int:
 fn _network() -> int:
   state:int = tezz_net_info(0)
   if state == 4:
-    vga.print("Ethernet disabled. Press F6 and select Enable Ethernet.\n")
+    vga.print("Ethernet disabled. Plug in a cable and run net connect.\n")
     if tezz_wifi_info(0) != 0: hw.print_wifi()
     ret 0
   if state == 5:
@@ -2032,6 +2033,21 @@ fn _dispatch(line:str) -> int:
     ret _cmd_help()
 
   if _str_eq(cmd, "net") != 0 || _str_eq(cmd, "ipconfig") != 0:
+    if has_arg != 0:
+      action:int = 0
+      unsafe:
+        arg:str = (&g_word1[0]) as str
+        if _str_eq(arg,"connect") != 0: action = 1
+        if _str_eq(arg,"off") != 0: action = 2
+      if action == 0 || has_arg2 != 0:
+        vga.print("Use net, net connect or net off.\n")
+        ret 1
+      if g_windowed == 0 || tezz_net_request(action) != 0:
+        vga.print("Use Terminal in normal desktop mode for Ethernet.\n")
+        ret 1
+      if action == 1: vga.print("Ethernet requested. Connect the cable and run net for DHCP status.\n")
+      else: vga.print("Ethernet stop requested.\n")
+      ret 0
     ret _network()
   if g_windowed != 0 && (_str_eq(cmd, "desktop") != 0 || _str_eq(cmd, "exit") != 0): ret 101
   if _str_eq(cmd, "desktop") != 0:
@@ -2316,8 +2332,7 @@ fn window_key(kc:int, mods:int, slide:int) -> int:
   row:int = fb.cursor_row()
   if handle_key(kc,mods) != 0: ret 2
   if !line || row != fb.cursor_row() || fb.get_scroll_offset() != 0: ret 1
-  height:int = 16 * fb.scale()
-  ret ((row * height) << 8) | height
+  ret fb.terminal_row(row)
 
 fn handle_key(kc:int, mods:int) -> int:
     if vga.get_scroll_offset() > 0 && kc != KEY_PGUP && kc != KEY_PGDN:

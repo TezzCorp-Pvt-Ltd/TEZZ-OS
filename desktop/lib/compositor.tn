@@ -9,9 +9,10 @@ extern fn tezz_desktop_free(physical:int, width:int, height:int) -> void
 
 extern fn tezz_terminal_bind(addr:int, width:int, height:int, initial:int) -> int
 extern fn tezz_terminal_input(event:int) -> int
-extern fn tezz_terminal_tick() -> int
+extern fn tezz_terminal_tick(focused:int) -> int
 extern fn tezz_desktop_restart() -> int
 extern fn tezz_clock() -> str
+extern fn tezz_take_wired_request() -> int
 extern fn tezz_link() -> int
 extern fn tezz_wallpaper(x:int,y:int,width:int,height:int) -> int
 extern fn tezz_recovery() -> int
@@ -227,12 +228,20 @@ fn toggle_net_popup(desktop:*Desktop, show:bool) -> int:
 fn _notice_box(width:int,height:int) -> TzRect:
     ret TzRect{x:width-244,y:height-100,w:232,h:44}
 
+fn _wired_enable(enable:bool) -> int:
+    if enable && tezz_link() == 6:
+        tezz_nic_step(0)
+    else if enable == bare_net.is_enabled(): ret 0
+    ret bare_net.connect(enable)
+
 fn service_network(now:int) -> int:
     unsafe:
         snapshot:*int = tezz_network_snapshot()
         if tezz_recovery() != 0:
             snapshot[0] = 4
             ret 0
+        action:int = tezz_take_wired_request()
+        if action != 0: _wired_enable(action == 1)
         tezz_wifi_step(now)
         want:bool = bare_net.is_enabled()
         stage:int = tezz_nic_step(want as int)
@@ -247,6 +256,18 @@ fn service_network(now:int) -> int:
         if want && stage < 0: snapshot[0] = 6
         if acquired > 0: tezz_network_log("DHCP lease acquired")
         ret 0
+
+fn _terminal_damage(desktop:*Desktop, change:int) -> int:
+    if change == 0: ret 0
+    unsafe:
+        area:TzRect = desktop[0].views[2].bounds
+        if change > 2:
+            area.y += (change >> 8) & 65535
+            area.h = change & 255
+            if (change >> 24) != 0:
+                area.x += change >> 24
+                area.w = area.h / 2
+        ret _mark(desktop,area)
 
 fn desktop_tick(desktop:*Desktop, now:int) -> int:
     unsafe:
@@ -266,8 +287,9 @@ fn desktop_tick(desktop:*Desktop, now:int) -> int:
         else if desktop[0].notice_until > 0 && now >= desktop[0].notice_until:
             desktop[0].notice_until = 0
             if _mark(desktop,_notice_box(desktop[0].screen.width,desktop[0].screen.height)) < 0: ret -1
-        if desktop[0].views[2].visible && tezz_terminal_tick() > 0:
-            if _mark(desktop,desktop[0].views[2].bounds) < 0: ret -1
+        if desktop[0].views[2].visible:
+            focused:bool = desktop[0].active == 2 && desktop[0].menu == 0 && !desktop[0].net_popup
+            if _terminal_damage(desktop,tezz_terminal_tick(focused as int)) < 0: ret -1
         link:int = tezz_link()
         if now >= desktop[0].update_at || desktop[0].link != link:
             changed:bool = desktop[0].link != link
@@ -290,13 +312,7 @@ fn _route(desktop:*Desktop, index:int, input:GuiEvent) -> int:
         if index == 2:
             change:int = tezz_terminal_input((&input) as int)
             if change == 2: ret _hide(desktop,2,false)
-            if change > 2:
-                line:TzRect = view[0].bounds
-                line.y += change >> 8
-                line.h = change & 255
-                ret _mark(desktop,line)
-            if change > 0: ret _mark(desktop,view[0].bounds)
-            ret 0
+            ret _terminal_damage(desktop,change)
         ret tzgui.app.app_send_event(view[0].window, &input)
 
 fn _set_bounds(desktop:*Desktop, index:int, size:TzRect) -> int:
@@ -390,10 +406,7 @@ fn _network_action(desktop:*Desktop, choice:int) -> int:
             desktop[0].wifi_details = !desktop[0].wifi_details
         else if choice == 1:
             if tezz_recovery() == 0:
-                if tezz_link() == 6:
-                    tezz_nic_step(0)
-                    bare_net.connect(true)
-                else: bare_net.connect(!bare_net.is_enabled())
+                _wired_enable(tezz_link() == 6 || !bare_net.is_enabled())
                 if _task_damage(desktop) < 0: ret -1
         else:
             toggle_net_popup(desktop,false)

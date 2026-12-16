@@ -175,6 +175,8 @@ fn radio_init_test() -> int:
 
 fn firmware_status() -> str: ret iwl_boot.status()
 fn completed_blocks() -> int: ret iwl_boot.count()
+fn reset_before() -> int: ret iwl_boot.initial_reset()
+fn reset_after() -> int: ret iwl_boot.current_reset()
 fn last_irq() -> int: ret iwl_boot.irq()
 fn last_flow() -> int: ret iwl_boot.fh()
 

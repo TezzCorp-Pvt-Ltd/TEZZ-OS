@@ -416,7 +416,11 @@ fn print_wifi() -> int:
     vga.print_hex(wireless.radio_control(),8)
     vga.print("\n")
   if wireless.firmware_status() != "":
-    vga.print("INIT blocks ")
+    vga.print("CSR_RESET before ")
+    vga.print_hex(wireless.reset_before(),8)
+    vga.print("   last ")
+    vga.print_hex(wireless.reset_after(),8)
+    vga.print("\nINIT blocks ")
     vga.print_int(wireless.completed_blocks())
     vga.print("   IRQ ")
     vga.print_hex(wireless.last_irq(),8)

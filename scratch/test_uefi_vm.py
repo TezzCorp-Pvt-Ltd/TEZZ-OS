@@ -260,7 +260,30 @@ def verify(guest, usb, empty_usb, loader):
     guest.until(lambda: guest.log().count("tezz:/home$") > prompts + 1, "second clear")
     assert guest.log().count("tezz:/home$") == prompts + 2
     content = (0, 0, width, height - 44)
-    assert region(cleared, *content) == region(guest.capture(), *content), "clear did not restore the same frame"
+    def wait_frame(frame, area, label):
+        expected = region(frame, *area)
+        guest.until(lambda: region(guest.capture(), *area) == expected, label)
+    wait_frame(cleared, content, "clear restores the same frame")
+    # Detect two phases without assuming the guest clock runs at host speed.
+    baseline = region(cleared, *content)
+    alternate = baseline
+    def changed_frame():
+        nonlocal alternate
+        alternate = region(guest.capture("terminal-blink"), *content)
+        return alternate != baseline
+    guest.until(changed_frame, "idle Terminal caret toggles")
+    changed = [i//3 for i, (a,b) in enumerate(zip(baseline, alternate)) if a != b]
+    assert changed, "no visible blink"
+    x, y = changed[0] % width, changed[0] // width
+    scale = 2 if len(set(changed)) == 96 else 1
+    assert set(changed) == {(y+j)*width + x+i for j in range(3*scale) for i in range(8*scale)}, "blink damaged neighboring pixels"
+    wait_frame(cleared, content, "idle caret returns")
+    guest.type("g")
+    moved_caret = (x+8*scale, y, 8*scale, 3*scale)
+    guest.until(lambda: region(guest.capture(), *moved_caret) != region(cleared, *moved_caret),
+                "caret follows typed glyph on padded row")
+    guest.key("backspace")
+    wait_frame(cleared, content, "backspace restores caret and descender")
     assert "Returned to shell" not in guest.log() and "Session failed" not in guest.log()
     guest.type("echo desktop-ok\n")
     guest.until(lambda: "\ndesktop-ok\n" in guest.log().replace("\r", ""), "responsive restored shell")
@@ -279,16 +302,17 @@ def verify(guest, usb, empty_usb, loader):
         wheel("wheel-up")
         assert region(guest.capture("scroll-up"), *text_rect) != region(live, *text_rect), "PS/2 wheel up"
         wheel("wheel-down")
-        assert region(guest.capture("scroll-down"), *text_rect) == region(live, *text_rect), "PS/2 wheel return"
+        wait_frame(live, text_rect, "PS/2 wheel return")
+        guest.capture("scroll-down")
     guest.key("pgup")
     sleep(0.25)
     assert region(guest.capture(), *text_rect) != region(live, *text_rect), "Page Up"
     guest.key("pgdn")
     sleep(0.25)
-    assert region(guest.capture(), *text_rect) == region(live, *text_rect), "Page Down"
+    wait_frame(live, text_rect, "Page Down")
     guest.type("version\n")
     guest.until(lambda: "TezzNative v1.0.0" in guest.log(), "current compiler version")
-    guest.until(lambda: "Kernel       : TEZZ KERNAL v0.1.11" in guest.log(), "kernel name")
+    guest.until(lambda: "Kernel       : TEZZ KERNAL v0.1.12" in guest.log(), "kernel name")
     guest.type("cat /boot/kernel.info\n")
     guest.until(lambda: "Image        : /boot/tezz-kernal.elf" in guest.log(), "kernel image path")
     guest.until(lambda: f"Bootloader   : {loader}" in guest.log(), "boot metadata")
@@ -308,7 +332,7 @@ def verify_recovery(guest, choice, usb):
         guest.until(lambda: "Recovery Terminal ready" in guest.log(), "recovery terminal")
         sleep(0.4)
         guest.type("version\n")
-        guest.until(lambda: "TEZZOS version 0.1.11" in guest.log(), "version")
+        guest.until(lambda: "TEZZOS version 0.1.12" in guest.log(), "version")
         before = guest.capture("shell")
         if choice == 4:
             assert "Minimal keyboard recovery" in guest.log() and "[USB]" not in guest.log()
@@ -515,6 +539,17 @@ def main():
                         guest.until(lambda: guest.log().count("DHCP lease acquired") > leases, "explicit reconnect")
                         guest.type("net\n")
                         guest.until(lambda: "IPv4      10.0.2.15" in guest.log(), "assigned address")
+                        guest.type("net off\n")
+                        guest.until(lambda: "Ethernet stop requested." in guest.log(), "Terminal disconnect")
+                        disabled = guest.log().count("Ethernet disabled")
+                        guest.type("net\n")
+                        guest.until(lambda: guest.log().count("Ethernet disabled") > disabled, "wired stop")
+                        leases = guest.log().count("DHCP lease acquired")
+                        guest.type("net connect\n")
+                        guest.until(lambda: guest.log().count("DHCP lease acquired") > leases, "Terminal DHCP")
+                        guest.type("net connect\n")
+                        guest.type("net\n")
+                        assert guest.log().count("DHCP lease acquired") == leases + 1, "duplicate DHCP restart"
                         guest.call("set_link", name="wired", up=False)
                         sleep(0.5)
                         leases = guest.log().count("DHCP lease acquired")
@@ -570,10 +605,10 @@ def main():
                                  "overlap", "focus isolation", "Alt+Tab", "taskbar", "window drag, cancellation and close",
                                  "resize outline, cancellation, and preserved text",
                                  "minimize, maximize, taskbar restore, and preserved editor contents",
-                                 "VFS save and read", "F1 Terminal", "repeated clear", "desktop return",
+                                 "VFS save and read", "F1 Terminal", "caret blink and movement", "repeated clear", "desktop return",
                                  "SDK and framebuffer reporting", "TEZZ KERNAL name and image path", "package failure status"] +
                                 (["keyboard scroll"] if settings.usb else ["keyboard and PS/2 wheel scroll"]) +
-                                (["Wi-Fi details preserve Ethernet", "heartbeat after Wi-Fi click with Ethernet off", "radio check without hardware", "Ethernet toggle", "DHCP reconnect"] if settings.ethernet else []) +
+                                (["Wi-Fi details preserve Ethernet", "heartbeat after Wi-Fi click with Ethernet off", "radio check without hardware", "Ethernet toggle", "Terminal connect and stop", "DHCP reconnect"] if settings.ethernet else []) +
                                 (["unbound Ethernet PCI IDs"] if settings.inventory else []) +
                                 (["Start menu restart confirmation"] if settings.menu_restart else []) +
                                 (["guest reboot to desktop"] if settings.restart or settings.menu_restart else []) +

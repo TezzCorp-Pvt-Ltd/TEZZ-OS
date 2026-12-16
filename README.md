@@ -1,16 +1,16 @@
-# TEZZOS 0.1.11
+# TEZZOS 0.1.12
 
 TEZZOS is a freestanding x86-64 operating system written in TezzNative. The TEZZOS UEFI loader prepares page tables and hands the memory map and framebuffer to TEZZ KERNAL. The hybrid boot images also support legacy BIOS through Limine.
 
-The [0.1.11 desktop](https://tezznative.org/download/tezzos/0.1.11/desktop.png) has framed windows, separate taskbar buttons, a larger pointer and padding around Terminal text. The [network panel](https://tezznative.org/download/tezzos/0.1.11/network.png) separates Wi-Fi diagnostics from Ethernet. Both screenshots show QEMU.
+The [0.1.12 desktop](https://tezznative.org/download/tezzos/0.1.12/desktop.png) has framed windows, separate taskbar buttons, a larger pointer and padding around Terminal text. The input caret blinks every half second while Terminal has focus. The [network panel](https://tezznative.org/download/tezzos/0.1.12/network.png) separates Wi-Fi diagnostics from Ethernet. Both screenshots show QEMU.
 
 ## Run TEZZOS
 
-- Recommended for the Dell Latitude 5480 retest. [UEFI USB image, 48 MiB](https://tezznative.org/download/tezzos/0.1.11/tezzos-usb.img) · [SHA-256](https://tezznative.org/download/tezzos/0.1.11/tezzos-usb.img.sha256). One FAT32 partition with a self-contained unsigned EFI loader.
-- Desktop test image 0.1.11, unsigned. [x64 ISO](https://tezznative.org/download/tezzos/0.1.11/tezzos-x64.iso) · [SHA-256](https://tezznative.org/download/tezzos/0.1.11/tezzos-x64.iso.sha256)
+- Recommended for the Dell Latitude 5480 retest. [UEFI USB image, 48 MiB](https://tezznative.org/download/tezzos/0.1.12/tezzos-usb.img) · [SHA-256](https://tezznative.org/download/tezzos/0.1.12/tezzos-usb.img.sha256). One FAT32 partition with a self-contained unsigned EFI loader.
+- Desktop test image 0.1.12, unsigned. [x64 ISO](https://tezznative.org/download/tezzos/0.1.12/tezzos-x64.iso) · [SHA-256](https://tezznative.org/download/tezzos/0.1.12/tezzos-x64.iso.sha256)
 - Previous 0.1.0 signed image for owner-managed UEFI Secure Boot. [x64 ISO](https://tezznative.org/download/tezzos/0.1.0/tezzos-x64-secure.iso) · [SHA-256](https://tezznative.org/download/tezzos/0.1.0/tezzos-x64-secure.iso.sha256) · [Public UEFI certificate](https://tezznative.org/download/tezzos/0.1.0/tezzos-uefi-db.cer)
 
-Write the raw image to a spare USB with an imaging tool. Writing replaces the contents of the selected USB. Select the UEFI USB entry via the one-time boot menu. The 0.1.11 test images require firmware that accepts unsigned EFI applications. The signed 0.1.0 image is a separate release.
+Write the raw image to a spare USB with an imaging tool. Writing replaces the contents of the selected USB. Select the UEFI USB entry via the one-time boot menu. The 0.1.12 test images require firmware that accepts unsigned EFI applications. The signed 0.1.0 image is a separate release.
 
 For the Latitude 5480 retest, choose **1** and leave the pendrive connected. Press **F6** and click Wi-Fi or press **Enter** to see details. Check the pointer and blue dot beside the clock, press **Esc**, then type in Notes. **2** provides an offline fallback. The [USB mouse issue](docs/usb_mouse_latitude_5480.md) is deferred.
 
@@ -24,7 +24,7 @@ Browser is a TezzNative text reader for small HTTP pages. Press **Ctrl+L**, ente
 
 Press **Ctrl+S** or select **Save note** to store a note at `/home/desktop-note.txt`. Attach a dedicated TEZZFS volume to keep it across boots. Settings also saves wallpaper, activity light and dragging preferences in `/home/.tezz-settings` on a mounted volume. The boot USB alone provides no persistent storage. Run `lsblk` to check the home volume.
 
-Run `net` for Ethernet and DHCP status. The emulated Intel 82540EM passed DHCP and reconnect tests. For Intel I219, select **Enable Ethernet** explicitly with **F6**, **Tab**, **Enter**. Without a wired link the driver waits before resetting the adapter. The I219-LM (8086:15D7) driver needs a physical test. Run `wifi` for inventory or `wifi check` for an optional read-only radio diagnostic. On an Intel 8265 with disabled PCI memory decoding, run `wifi prepare`, wait a second, then run `wifi` to see the controller result. Use `wifi off` to release the hardware. Repeating preparation preserves a ready controller. The optional [wifi init test](docs/tezz_desktop.md#intel-8265-initialization-test) attempts to load and start the bundled Intel initialization firmware on the reported Latitude card and then stops it. Only simulated firmware responses have been tested. Wireless scanning, authentication and association remain unavailable. See the [hardware retest guide](docs/tezz_desktop.md#laptop-retest).
+Run `net` for Ethernet and DHCP status. The emulated Intel 82540EM passed DHCP and reconnect tests. For Intel I219, plug in a cable and run `net connect` in **F1** Terminal or select **Enable Ethernet** with **F6**, **Tab**, **Enter**. Run `net` to check the lease and `net off` to disconnect. Without a wired link the driver waits before resetting the adapter. The I219-LM (8086:15D7) driver needs a physical test. Run `wifi` for inventory or `wifi check` for an optional read-only radio diagnostic. On an Intel 8265 with disabled PCI memory decoding, run `wifi prepare`, wait a second, then run `wifi` to see the controller result. Use `wifi off` to release the hardware. Repeating preparation preserves a ready controller. The optional [wifi init test](docs/tezz_desktop.md#intel-8265-initialization-test) attempts to load and start the bundled Intel initialization firmware on the reported Latitude card and then stops it. The test now handles a stopped controller and reports `CSR_RESET` before and after recovery. Only simulated firmware responses have been tested. Wireless scanning, authentication and association remain unavailable. See the [hardware retest guide](docs/tezz_desktop.md#laptop-retest).
 
 ```sh
 qemu-system-x86_64 -machine q35 -m 512M -cdrom build/tezzos.iso -boot d -serial stdio -vga std -netdev user,id=lan,restrict=on -device e1000,netdev=lan
@@ -66,7 +66,7 @@ TEZZ_OS_BUILD_DIR=build/signed \
 
 The verifier accepts `--secure-boot` with Secure Boot-capable OVMF firmware and a writable vars template already provisioned with a platform key and the signing certificate in `db`. It checks for Secure Boot in the guest and supports rejection cases.
 
-For a physical x64 boot, copy the ISO to a spare USB drive as a disk image, then select the corresponding UEFI USB entry from the machine's one-time boot menu. On the signed path, keep Secure Boot enabled and look for `TEZZOS: UEFI Secure Boot active` in the boot output. Check `version`, `gpuinfo`, and desktop input before recording a hardware pass. The previous 0.1.0 image reached the desktop via UEFI on an i5-6300U laptop with a 1366 by 768 framebuffer and PS/2 input. Restart failed there. The 0.1.11 image needs a physical retest.
+For a physical x64 boot, copy the ISO to a spare USB drive as a disk image, then select the corresponding UEFI USB entry from the machine's one-time boot menu. On the signed path, keep Secure Boot enabled and look for `TEZZOS: UEFI Secure Boot active` in the boot output. Check `version`, `gpuinfo`, and desktop input before recording a hardware pass. The previous 0.1.0 image reached the desktop via UEFI on an i5-6300U laptop with a 1366 by 768 framebuffer and PS/2 input. Restart failed there. The 0.1.12 image needs a physical retest.
 
 ## Persistent home directory
 
@@ -94,7 +94,7 @@ For the signed image, pass `--firmware` and `--vars` with a matching Secure Boot
 
 ## Verify the desktop
 
-The [0.1.11 verification record](https://tezznative.org/download/tezzos/0.1.11/release.json) lists the tested paths. The desktop suite checks GUI startup, the timer, editor input, drag and resize, window switching, VFS save and readback, repeated clear, scrolling and display reporting. Add `--ethernet --restart` for DHCP link recovery and a complete guest reboot or `--inventory --menu-restart` for an unsupported PCI device and the two-click menu command.
+The [0.1.12 verification record](https://tezznative.org/download/tezzos/0.1.12/release.json) lists the tested paths. The desktop suite checks GUI startup, the timer, editor input, drag and resize, window switching, VFS save and readback, repeated clear, scrolling and display reporting. Add `--ethernet --restart` for DHCP link recovery and a complete guest reboot or `--inventory --menu-restart` for an unsupported PCI device and the two-click menu command.
 
 ```sh
 python scratch/test_uefi_vm.py build/tezzos.iso --out build/verify-bios

@@ -20,6 +20,15 @@ static let part:int
 static let end_section:bool
 static let cpu:int
 static let stopping:bool
+static let reset_before:int
+static let reset_after:int
+static let settle:int
+static let SW_RESET:int = 0x80
+static let MASTER_DISABLED:int = 0x100
+static let STOP_MASTER:int = 0x200
+
+fn initial_reset() -> int: ret reset_before
+fn current_reset() -> int: ret reset_after
 
 fn state() -> int: ret phase
 fn status() -> str: ret report
@@ -57,12 +66,14 @@ fn _stop(now:int,reason:str) -> int:
   ret phase
 
 fn cancel() -> int:
-  if phase > 0 && phase < 8: stopping = true
+  if phase > 0 && phase != 8 && phase != 9: stopping = true
   ret phase
 
 fn clear_result() -> int:
   if phase != 0: ret -1
   report = ""
+  reset_before = 0
+  reset_after = 0
   blocks = 0
   cause = 0
   flow = 0
@@ -85,7 +96,9 @@ fn begin(id:int,csr:int) -> int:
   if (original & 6) != 2: ret _refuse("PCI state changed")
   if _read(0x0c) != 0: ret _refuse("Wi-Fi interrupts already enabled")
   if (_read(0x24) & 0x0800001d) != 0x08000005: ret _refuse("Wi-Fi clock or radio unavailable")
-  if (_read(0x20) & 0x380) != 0: ret _refuse("Wi-Fi controller in reset")
+  reset_before = _read(0x20)
+  reset_after = reset_before
+  if reset_before == 0xffffffff: ret _refuse("Wi-Fi RESET register unreadable")
   last_time = -1
   ticks = 0
   stopping = false
@@ -93,7 +106,68 @@ fn begin(id:int,csr:int) -> int:
   cpu = 0
   phase = 1
   report = "Waiting for NIC access"
+  // MASTER_DISABLED is a status bit. A previous owner may have stopped
+  // the master. Recover with PCI bus mastering still off, never by
+  // pretending STOP_MASTER and SW_RESET are writable status flags.
+  if (reset_before & (SW_RESET | STOP_MASTER | MASTER_DISABLED)) != 0:
+    phase = 10
+    report = "Restoring Intel wireless controller"
   ret 0
+
+fn _abort_start(reason:str) -> int:
+  // Only used before touching queues or enabling PCI bus mastering.
+  phase = 0
+  report = reason
+  ret 0
+
+fn _recover(now:int) -> int:
+  if phase == 11 && now < settle: ret phase
+  if stopping: ret _abort_start("Firmware startup cancelled")
+  if iwl_io.read_word(nic,4) != original || _read(0x0c) != 0: ret _abort_start("Wi-Fi PCI state changed")
+  reset_after = _read(0x20)
+  if reset_after == 0xffffffff: ret _abort_start("Wi-Fi RESET register unreadable")
+  if phase == 10:
+    // Do not retrigger a reset in progress. Wait well beyond 5 ms
+    // before reading device registers again.
+    if (reset_after & SW_RESET) == 0:
+      _write(0x20,reset_after | SW_RESET)
+    settle = now + 10
+    limit = now + 100
+    phase = 11
+    ret phase
+  if (reset_after & (SW_RESET | STOP_MASTER)) != 0:
+    if now < limit: ret phase
+    if (reset_after & SW_RESET) != 0: ret _abort_start("Intel software reset timed out")
+    ret _abort_start("Intel stop-master request stuck")
+  config:int = _read(0)
+  if config == 0xffffffff: ret _abort_start("Wi-Fi ownership unreadable")
+  if phase == 11:
+    _write(0,config | 0x400000)
+    phase = 12
+    limit = now + 50
+    report = "Restoring Intel MAC clock"
+    ret phase
+  if (config & 0x400000) == 0:
+    if now >= limit: ret _abort_start("Intel ownership timed out")
+    ret phase
+  control:int = _read(0x24)
+  if control == 0xffffffff: ret _abort_start("Intel clock unreadable")
+  if phase == 12:
+    _write(0x88,0x20)
+    _write(0x24,control | 4)
+    settle = now + 2
+    limit = now + 50
+    phase = 13
+    ret phase
+  if now < settle: ret phase
+  if (control & 0x1d) != 5:
+    if now >= limit: ret _abort_start("Intel MAC clock timed out")
+    ret phase
+  if (control & 0x08000000) == 0: ret _abort_start("Wireless radio blocked by hardware")
+  if _read(0x28) != 0x230: ret _abort_start("Intel revision changed")
+  phase = 1
+  report = "Waiting for NIC access"
+  ret phase
 
 // Page 0 holds 32 receive descriptors and their writeback at +1024.
 // Page 1 is the upload buffer, page 2 is keep-warm, pages 3..34 are RX.
@@ -106,6 +180,8 @@ fn _ring() -> int:
     while i < 32:
       table[i] = ((dma+(3+i)*4096) >> 8) as u32
       i += 1
+  _write(0x1c08,0)
+  _write(0x1c10,0)
   _write(0x1bcc,0)
   _write(0x1bc8,0)
   _write(0x1bc4,dma >> 8)
@@ -191,6 +267,7 @@ fn step(now:int,csr:int) -> int:
     last_time = now
   ticks += 1
   if ticks > 100000: ret _quarantine()
+  if phase >= 10: ret _recover(now)
   if phase == 9:
     if now < limit: ret phase
     if iwl_io.read_word(nic,4) != original: ret _quarantine()
@@ -239,6 +316,9 @@ fn step(now:int,csr:int) -> int:
     if (idle & 0x1000000) == 0:
       if now >= limit: ret _stop(now,"Wi-Fi receive queue busy")
       ret phase
+    reset_after = _read(0x20)
+    if (reset_after & (SW_RESET | STOP_MASTER)) != 0: ret _abort_start("Intel reset before DMA")
+    if iwl_io.read_word(nic,4) != original: ret _quarantine()
     if _ring() != 0: ret _stop(now,"Cannot start Wi-Fi DMA")
     report = "Loading Intel INIT firmware"
     phase = 4

@@ -4,14 +4,21 @@
 
 ### Latitude 5480 input and desktop
 
-Use the [single-partition USB image](https://tezznative.org/download/tezzos/0.1.11/tezzos-usb.img) for this test. The UEFI loader contains the same TEZZ KERNAL as the ISO. It does not need to open a separate kernel file on the USB. It prefers the console display, preserves compatible panel modes and tries lower resolutions in recovery. The 0.1.11 images are unsigned.
+Use the [single-partition USB image](https://tezznative.org/download/tezzos/0.1.12/tezzos-usb.img) for this test. The UEFI loader contains the same TEZZ KERNAL as the ISO. It does not need to open a separate kernel file on the USB. It prefers the console display, preserves compatible panel modes and tries lower resolutions in recovery. The 0.1.12 images are unsigned.
 
-### 0.1.11 network retest
+### 0.1.12 network retest
 
 The Latitude froze when the old Connect button was pressed without a
 network cable. Both the pointer and the blue activity dot stopped until
 reboot. That button started the I219 Ethernet controller. Wi-Fi now has a
 separate card. Opening the details view leaves hardware unchanged.
+
+To get online over Ethernet in normal desktop mode, plug the Ethernet
+cable into a router that offers DHCP, press **F1**, then run `net connect`.
+The command queues the same wired request as the network panel. Run
+`net` to check IPv4, gateway and DNS. Repeating the command keeps an
+active lease. Use `net off` to disconnect. The Intel I219-LM still needs a
+physical test. An IPv4 address alone does not prove internet access.
 
 1. Choose **1** at the UEFI startup menu. Leave Ethernet unplugged and the
    boot drive connected. Use the built-in keyboard and trackpad.
@@ -22,6 +29,9 @@ separate card. Opening the details view leaves hardware unchanged.
    Optional `wifi check` reads the Intel 8265 revision and radio control
    registers only if the device is powered, mapped and matches the driver.
    Record the output or the reported reason for skipping the check.
+   Type a few letters without pressing Enter. The caret should follow
+   the input and blink every 500 ms while idle. Check the lower halves
+   of letters such as g and p, then press Backspace to erase them.
    To run the experimental PCI preparation, follow the steps below.
 4. For a separate wired test, select **Enable Ethernet** with **F6**, **Tab**,
    **Enter**. With no cable the I219 should report no wired link without
@@ -95,6 +105,16 @@ the existing request and reports its state.
    successful firmware startup notification. No network connection follows.
    A timeout, rejected image or hardware error is a failed test. If the
    result requests a reboot, restart before attempting another test.
+
+In 0.1.11 the Latitude returned "Wi-Fi controller in reset" before the
+first transfer. That message used a common mask for three different
+[CSR_RESET bits](https://github.com/torvalds/linux/blob/v6.12/drivers/net/wireless/intel/iwlwifi/iwl-csr.h#L228-L233).
+The photo does not identify which bits were set. Record the new
+`CSR_RESET before` and `last` readings with the block count. A stopped
+master triggers one software reset with PCI bus mastering disabled.
+An existing software reset gets time to settle. The driver checks
+ownership, MAC clock and hardware radio state again before setting up
+the receive ring. A stuck command or unreadable register stops startup.
 
 Only the reported Intel subsystem `8086:0050` with PCI revision `78` and
 controller revision `0230` can run the test. The [TezzNative transport](../lib/iwl_boot.tn)
@@ -186,7 +206,7 @@ The following QEMU measurements include capture overhead. Each set uses 24 keyst
 | 0.1.5 | 15.74 / 26.52 ms | 16.00 / 32.02 ms |
 | 0.1.6 | 15.55 / 28.42 ms | 15.79 / 28.42 ms |
 
-The [release record](https://tezznative.org/download/tezzos/0.1.11/release.json) separates the x64 ISO and USB checks. QEMU emulates the display and network interface. A successful run does not establish that the Latitude panel, firmware, I219 or Intel 8265 works. The current desktop still composites in software, and all built-in apps share kernel privileges.
+The [release record](https://tezznative.org/download/tezzos/0.1.12/release.json) separates the x64 ISO and USB checks. QEMU emulates the display and network interface. A successful run does not establish that the Latitude panel, firmware, I219 or Intel 8265 works. The current desktop still composites in software, and all built-in apps share kernel privileges.
 
 With QEMU VGA requesting 1366 × 768, OVMF reported a pitch of 5464 bytes but the captured display was 1360 pixels wide. That combination produced diagonal bands. The loader now prefers an aligned alternative when available. The same QEMU test selected 1280 × 800 and showed readable Terminal output with COM1 disabled. This is one reproducible display fault. The cause of the original physical black screen remains unconfirmed.
 

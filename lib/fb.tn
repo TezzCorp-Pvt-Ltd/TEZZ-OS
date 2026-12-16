@@ -3,6 +3,7 @@
 // ═══════════════════════════════════════════════════════════════
 
 import "serial"
+import "pit"
 
 extern fn tezz_glyph(line:int, pitch:int, glyph:int, fg:int, bg:int, scale:int) -> int
 extern fn get_font_glyph(ascii:int) -> int
@@ -43,7 +44,7 @@ static let g_cur_col:int   = 0
 static let g_cur_row:int   = 0
 static let g_cur_drawn:int = 0
 static let g_cur_vis:int   = 1
-static let g_cur_ticks:int = 0
+static let g_blink_at:int = 0
 
 // ─── Scrollback Buffer & Graphical Scrollbar State ───────────────
 let HIST_ROWS:int  = 256
@@ -575,7 +576,7 @@ fn cursor_set(row:int, col:int) -> int:
     _draw_cursor_at(g_cur_col, g_cur_row)
     g_cur_drawn = 1
 
-  g_cur_ticks = 0
+  g_blink_at = pit.uptime_ms() + 500
   ret 0
 
 fn cursor_show() -> int:
@@ -591,17 +592,34 @@ fn cursor_hide() -> int:
   ret 0
 
 fn cursor_update() -> int:
-  if g_fb_addr == 0 || g_cur_vis == 0: ret 0
-  g_cur_ticks = g_cur_ticks + 1
-  if g_cur_ticks >= 30:
-    g_cur_ticks = 0
-    if g_cur_drawn != 0:
-      _render_cell(g_cur_col, g_cur_row)
-      g_cur_drawn = 0
-    else:
-      _draw_cursor_at(g_cur_col, g_cur_row)
-      g_cur_drawn = 1
-  ret 0
+  if g_fb_addr == 0 || g_cur_vis == 0 || g_scroll_offset != 0: ret 0
+  now:int = pit.uptime_ms()
+  if now < g_blink_at: ret 0
+  g_blink_at = now + 500
+  if g_cur_drawn != 0:
+    _render_cell(g_cur_col, g_cur_row)
+    g_cur_drawn = 0
+  else:
+    _draw_cursor_at(g_cur_col, g_cur_row)
+    g_cur_drawn = 1
+  ret 1
+
+// Damage is relative to the padded terminal surface. A blink only changes
+// one cell. Edits invalidate the row because characters can shift sideways.
+fn terminal_row(row:int) -> int:
+  height:int = 16 * g_scale
+  ret ((8 + row * height) << 8) | height
+
+fn terminal_tick(focused:int) -> int:
+  if g_fb_addr == 0 || g_scroll_offset != 0: ret 0
+  if focused == 0:
+    drawn:int = g_cur_drawn
+    cursor_hide()
+    if drawn == 0: ret 0
+  else if g_cur_vis == 0:
+    cursor_show()
+  else if cursor_update() == 0: ret 0
+  ret ((8 + g_cur_col * 8 * g_scale) << 24) | terminal_row(g_cur_row)
 
 // ─── Text Output Formatting ──────────────────────────────────────
 

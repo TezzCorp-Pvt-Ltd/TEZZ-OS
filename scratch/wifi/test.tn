@@ -10,9 +10,13 @@ fn boot_test(fault:int) -> int:
     iwl8265.step(now)
     now += 1
   csr:int = iwl8265.transport_base()
+  if fault == 25:
+    if iwl_boot.begin(5,csr) == 0 || iwl_boot.initial_reset() != 0xffffffff || iwl_io.pinned() != 0: ret 42
+    ret iwl8265.cancel()
   if iwl_boot.begin(5,csr) != 0 || iwl_boot.begin(5,csr) == 0: ret 31
   while iwl_boot.state() > 0 && now < 3000:
     phase:int = iwl_boot.step(now,csr)
+    if fault == 24 && phase == 11: iwl_boot.cancel()
     if phase == 4:
       n:int = iwl_boot.count()
       if n < 5: iwl_boot.submit(now,1,0x40000,4096,0,n,true)
@@ -25,7 +29,12 @@ fn boot_test(fault:int) -> int:
     if iwl_boot.state() != -1 || iwl_io.pinned() != 35: ret 33
     ret 0
   if iwl_boot.state() != 0 || iwl_io.pinned() != 0 || iwl8265.cancel() != 0: ret 34
-  if fault == 12 && (iwl_boot.status() != "INIT ALIVE received / test complete" || iwl_boot.count() != 9): ret 35
+  if fault == 22 && iwl_boot.status() != "Intel software reset timed out": ret 43
+  if fault == 23 && iwl_boot.status() != "Intel stop-master request stuck": ret 44
+  if fault == 24 && iwl_boot.status() != "Firmware startup cancelled": ret 45
+  if fault >= 22 && fault <= 24 && iwl_boot.count() != 0: ret 46
+  if fault >= 19 && iwl_boot.initial_reset() == 0: ret 47
+  if (fault == 12 || (fault >= 19 && fault <= 21) || fault == 26) && (iwl_boot.status() != "INIT ALIVE received / test complete" || iwl_boot.count() != 9): ret 35
   if fault == 13 && iwl_boot.status() != "Firmware transfer timed out": ret 36
   if fault == 14 && iwl_boot.status() != "Intel firmware device error": ret 37
   if fault == 15 && iwl_boot.status() != "INIT ALIVE timed out": ret 38
@@ -79,7 +88,7 @@ fn main() -> int:
   iwl8265.step(15)
   if iwl8265.state() != 0 || iwl_io.cfg(0x54) != 0x8103 || iwl_io.reads() != 0: ret 19
   fault = 12
-  while fault <= 18:
+  while fault <= 26:
     if fault != 17:
       check:int = boot_test(fault)
       if check != 0:
@@ -87,6 +96,6 @@ fn main() -> int:
         ret check
     fault += 1
   if boot_test(17) != 0: ret 41
-  say "Intel INIT upload, ALIVE, cancellation, timeout and quarantine checks passed"
+  say "Intel reset recovery, INIT upload, ALIVE, cancellation, timeout and quarantine checks passed"
   say "Intel 8265 PCI, power, clock, cancellation and rollback checks passed"
   ret 0

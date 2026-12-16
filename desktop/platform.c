@@ -364,6 +364,19 @@ int64_t tezz_write_preferences(const char *data){
     return vfs__vfs_write_file("/home/.tezz-settings", data);
 }
 int64_t tezz_storage(void){ return vfs__volume_status(); }
+/* The shell uses the kernel ABI. Consume its request in the desktop's
+   network service, alongside the panel, without polling the NIC on a key. */
+static int wired_request;
+int64_t TEZZ_ABI tezz_net_request(int64_t action){
+    if(tezz_recovery() || (action != 1 && action != 2)) return -1;
+    wired_request = (int)action;
+    return 0;
+}
+int64_t tezz_take_wired_request(void){
+    int action = wired_request;
+    wired_request = 0;
+    return action;
+}
 int64_t tezz_link(void){ return tezz_net_info(0); }
 
 static void fmt_ip(uint32_t v, char *out) {
@@ -499,9 +512,10 @@ int64_t tezz_terminal_input(const Event *e){
 static inline void copy_pixels(uint32_t *dst,const uint32_t *src,size_t n){
     __asm__ volatile("rep movsl":"+D"(dst),"+S"(src),"+c"(n)::"memory");
 }
-int64_t tezz_terminal_tick(void){
+extern int64_t TEZZ_ABI fb__terminal_tick(int64_t);
+int64_t tezz_terminal_tick(int64_t focused){
     int delta=scroll_target-fb__get_scroll_offset();
-    if(!remaining && !delta)return 0;
+    if(!remaining && !delta)return fb__terminal_tick(focused);
     int64_t now=pit__uptime_ms();
     if(now<next_scroll)return 0;
     next_scroll=now+8;
