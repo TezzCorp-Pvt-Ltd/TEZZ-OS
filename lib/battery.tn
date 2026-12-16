@@ -7,6 +7,7 @@ import "vga"
 import "acpi_power"
 
 extern fn power_ec_start(table:int,bytes:int,lock:int) -> int
+extern fn power_ec_status() -> int
 extern fn power_ec_read(index:int) -> int
 
 static let port:int
@@ -171,6 +172,8 @@ fn print_status() -> int:
       vga.print_int(ec_error)
       vga.print(" at sample byte ")
       vga.print_int(ec_stage)
+      vga.print(" EC status (decimal) ")
+      vga.print_int(power_ec_status())
     else: vga.print(" (read pending)")
     vga.print("\n")
   if bus_failed != 0:

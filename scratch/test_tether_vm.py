@@ -17,7 +17,7 @@ class Page(BaseHTTPRequestHandler):
         if self.path != "/tezz":
             self.send_error(404)
             return
-        body = b"<p>USB tether test</p>" * 125
+        body = b" " * 80000 + b"<p>USB tether test</p>" * 125
         self.send_response(200)
         self.send_header("Content-Type", "text/html")
         self.send_header("Content-Length", str(len(body)))

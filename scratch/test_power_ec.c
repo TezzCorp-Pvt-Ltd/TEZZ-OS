@@ -67,9 +67,17 @@ int main(int argc, char **argv) {
     assert(!lock && signal_count == 1);
     assert(power_ec_read(6) == 91 && requested == 0x1e);
     assert(!lock && signal_count == 2);
+    clock_ticks = 0;
     stall = 1;
     assert(power_ec_read(0) == -4 && !lock && command_count == 3);
     assert(clock_ticks < 2200000);
+    assert(power_ec_status() == 2);
+    clock_ticks = 0;
+    assert(power_ec_read(0) == -3 && command_count == 3 && !lock);
+    stall = 0;
+    state = 2;
+    clock_ticks = 0;
+    assert(power_ec_read(0) == 91 && command_count == 4 && requested == 6 && !lock);
     puts("Dell EC transaction tests passed");
     return 0;
 }

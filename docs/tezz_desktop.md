@@ -4,7 +4,7 @@
 
 ### Latitude 5480 input and desktop
 
-Use the [single-partition USB image](https://tezznative.org/download/tezzos/0.1.16/tezzos-usb.img) for this test. The UEFI loader contains the same TEZZ KERNAL as the ISO. It does not need to open a separate kernel file on the USB. It prefers the console display, preserves compatible panel modes and tries lower resolutions in recovery. The 0.1.16 images are unsigned.
+Use the [single-partition USB image](https://tezznative.org/download/tezzos/0.1.17/tezzos-usb.img) for this test. The UEFI loader contains the same TEZZ KERNAL as the ISO. It does not need to open a separate kernel file on the USB. It prefers the console display, preserves compatible panel modes and tries lower resolutions in recovery. The 0.1.17 images are unsigned.
 
 ### Android USB tethering
 
@@ -17,7 +17,7 @@ On 0.1.14 the Latitude detected the POCO F7 as `2717:FF40` on port 2. The phone 
 
 If the POCO switch turns itself off, run `usb` before unplugging. **Last USB network** records the last network interface attempted even if the phone has returned to media mode. Match the port and VID/PID. A previously attached device may have left this record. Probe 8 means enumeration succeeded. RNDIS stages 1 through 5 indicate initialization, permanent MAC query, current MAC fallback, packet filter and completion respectively. Response `FFFFFFFF` means no matching response was recorded. The host consumes [RNDIS notifications](https://github.com/torvalds/linux/blob/v6.12/drivers/net/usb/rndis_host.c) during negotiation. Seeing only media mode on a fresh boot means the host has yet to recognize a tether interface.
 
-One directly attached USB network device is supported. External hubs and iPhone tethering are outside this driver. CDC NCM uses 16-bit transfer blocks without CRC. The controller tests exercise media-to-network transitions, timeout recovery and data transfer. A physical POCO F7 lease is still unverified. See [Android USB configuration](https://android.googlesource.com/platform/frameworks/base/+/refs/heads/main/services/usb/java/com/android/server/usb/UsbDeviceManager.java), [NCM gadget handling](https://github.com/torvalds/linux/blob/v6.12/drivers/usb/gadget/function/f_ncm.c) and [xHCI command recovery](https://github.com/torvalds/linux/blob/v6.12/drivers/usb/host/xhci-ring.c).
+One directly attached USB network device is supported. External hubs and iPhone tethering are outside this driver. CDC NCM uses 16-bit transfer blocks without CRC. The controller tests exercise media-to-network transitions, timeout recovery and data transfer. On the Latitude 5480, the POCO F7 switched to `2717:FF80`, reached RNDIS stage 5 and obtained a DHCP lease with the USB mouse active. See [Android USB configuration](https://android.googlesource.com/platform/frameworks/base/+/refs/heads/main/services/usb/java/com/android/server/usb/UsbDeviceManager.java), [NCM gadget handling](https://github.com/torvalds/linux/blob/v6.12/drivers/usb/gadget/function/f_ncm.c) and [xHCI command recovery](https://github.com/torvalds/linux/blob/v6.12/drivers/usb/host/xhci-ring.c).
 
 Use `python scratch/test_tether_vm.py build/tezzos.iso --out build/phone` and repeat with `--ethernet` in another output directory. QEMU verifies RNDIS removal and reattachment, manual stop and start, DHCP, local HTTP and Ethernet fallback. That test cannot establish mobile internet access on the phone.
 
@@ -31,7 +31,11 @@ Run `battery` in Terminal for ACPI table and battery counts, SMBIOS design capac
 
 On matching Latitude firmware, TEZZOS checks seven features of the [Dell ACPI table](https://github.com/linuxhw/ACPI/blob/master/Notebook/Dell/Latitude/Latitude%205480/3A39526FD3E9#L39497) before enabling bounded, read-only primary pack samples. This is a model-specific alternative to evaluating arbitrary AML. A full match gives layout mask `7F`. The driver checks the ACPI global lock, pack selector, presence, state and capacity readings. It leaves an unknown value if checks fail. Run `battery` again after 30 seconds and record any retry code and sample byte.
 
-### 0.1.16 network retest
+The Latitude reported layout mask 0x7F and code -3 on byte zero. Version 0.1.17 waits for the controller to become idle under the firmware lock and drains at most one stale reply before starting a new sample. Record the EC status byte on failure. The driver leaves the pack selector unchanged.
+
+### 0.1.17 network retest
+
+Run `wifi scan` in normal mode and check `wifi` after the scan. The previous Latitude run reached INIT ALIVE, answered paging (0x14F), then failed at the stage 2 regulatory read (0x88). This build uses the [long command group](https://codebrowser.dev/linux/linux/drivers/net/wireless/intel/iwlwifi/iwl-trans.c.html#319) and [2 KiB NVM requests](https://codebrowser.dev/linux/linux/drivers/net/wireless/intel/iwlwifi/mvm/nvm.c.html). On failure, record the command IRQ and FH values, scan stage, TX, RX and calibration count before retrying. This is a passive scan. No password is required or accepted.
 
 The Latitude froze when the old Connect button was pressed without a
 network cable. Both the pointer and the blue activity dot stopped until
@@ -218,7 +222,7 @@ In one QEMU q35 software-display comparison, the host injected 24 keys per app t
 | Terminal | 28.80 / 31.24 ms | 15.74 / 29.27 ms |
 | Notes | 16.04 / 29.45 ms | 15.56 / 17.35 ms |
 
-The [freestanding network modules](https://github.com/TezzCorp-Pvt-Ltd/TezzNative/blob/c81be82623787feefbd811c77a02ef443f72e48b/docs/FREESTANDING_NETWORK.md) use kernel Ethernet frames and monotonic milliseconds. Only one HTTP exchange runs at a time. The 64 KiB limit includes the headers. The browser lays out basic HTML as text with printable ASCII glyphs. It supports a limited set of type, class, ID and inline CSS rules for text, whitespace, visibility and alignment. Scripts stay inert. There is no TLS, general CSS layout or process isolation. The transport has four TCP channels and link-local IPv6. Browser uses channel zero. Use test pages without private data.
+The [freestanding network modules](https://github.com/TezzCorp-Pvt-Ltd/TezzNative/blob/06bf8aef39c4ba7c31ba97332a2fac3f44e760c9/docs/FREESTANDING_NETWORK.md) use kernel Ethernet frames and monotonic milliseconds. Only one HTTP exchange runs at a time. The 1 MiB browser limit includes headers and framing. The other three channels retain their 64 KiB limits. The browser lays out basic HTML as text with printable ASCII glyphs. It supports a limited set of type, class, ID and inline CSS rules for text, whitespace, visibility and alignment. Scripts stay inert. There is no TLS, general CSS layout or process isolation. The transport has four TCP channels and link-local IPv6. Browser uses channel zero. Use test pages without private data.
 
 Run `tezzc run scratch/test_native_network.tn --bc` from the TEZZOS checkout to exercise parsing without a NIC. For a QEMU end-to-end test, use an e1000 adapter and user networking on a test machine. The restricted network in the README allows DHCP but blocks external browsing. With a local HTTP test server on the host loopback interface at port 18089 and unrestricted QEMU user networking, open `http://10.0.2.2:18089/`. Check that a redirect to a chunked HTML page loads, follow a link, then start a four-second delayed response. Press F1 and run `version` before the page completes.
 
@@ -247,7 +251,7 @@ The following QEMU measurements include capture overhead. Each set uses 24 keyst
 | 0.1.5 | 15.74 / 26.52 ms | 16.00 / 32.02 ms |
 | 0.1.6 | 15.55 / 28.42 ms | 15.79 / 28.42 ms |
 
-The [release record](https://tezznative.org/download/tezzos/0.1.16/release.json) separates the x64 ISO and USB checks. QEMU emulates the display and network interface. A successful run does not establish that the Latitude panel, firmware, I219 or Intel 8265 works. The current desktop still composites in software, and all built-in apps share kernel privileges.
+The [release record](https://tezznative.org/download/tezzos/0.1.17/release.json) separates the x64 ISO and USB checks. QEMU emulates the display and network interface. A successful run does not establish that the Latitude panel, firmware, I219 or Intel 8265 works. The current desktop still composites in software, and all built-in apps share kernel privileges.
 
 With QEMU VGA requesting 1366 × 768, OVMF reported a pitch of 5464 bytes but the captured display was 1360 pixels wide. That combination produced diagonal bands. The loader now prefers an aligned alternative when available. The same QEMU test selected 1280 × 800 and showed readable Terminal output with COM1 disabled. This is one reproducible display fault. The cause of the original physical black screen remains unconfirmed.
 

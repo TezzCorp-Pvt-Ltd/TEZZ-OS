@@ -488,6 +488,10 @@ fn print_wifi() -> int:
     vga.print_hex(wireless.scan_reply(),4)
     vga.print("   Calibration records ")
     vga.print_int(wireless.scan_groups())
+    vga.print("\nCommand IRQ ")
+    vga.print_hex(wireless.scan_irq(),8)
+    vga.print("   FH ")
+    vga.print_hex(wireless.scan_fh(),8)
     vga.print("\n")
   if wireless.scan_complete() || wireless.scan_count() > 0:
     vga.print("Access points: ")

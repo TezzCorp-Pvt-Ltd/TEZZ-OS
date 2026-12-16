@@ -78,8 +78,9 @@ fn _check() -> int:
   flow = _read(16)
   if _lost(cause) || _lost(flow): ret _fail("Intel cause registers unavailable")
   if (cause & 0x40) != 0: ret _fail("Intel radio above thermal limit")
-  if (cause & 0x22000000) != 0 || (flow & 0x80000000) != 0:
-    ret _fail("Intel firmware or DMA error")
+  if (flow & 0x80000000) != 0: ret _fail("Intel DMA transfer failed")
+  if (cause & 0x20000000) != 0: ret _fail("Intel hardware error")
+  if (cause & 0x02000000) != 0: ret _fail("Intel firmware command error")
   if flow != 0: _write(16,flow & 0x40030003)
   if cause != 0: _write(8,cause & 0xbe00008b)
   ret 0

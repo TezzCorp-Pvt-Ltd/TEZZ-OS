@@ -23,6 +23,8 @@ static let context:int
 static let bar:int
 
 fn status() -> str: ret note
+fn command_irq() -> int: ret iwl_transport.irq()
+fn command_fh() -> int: ret iwl_transport.fh()
 fn step_number() -> int: ret stage_code
 fn sent() -> int: ret last_cmd
 fn received() -> int: ret last_rx
@@ -90,6 +92,9 @@ fn _save(addr:int,len:int) -> int:
 
 fn _send(now:int,cmd:int,ptr:int,size:int) -> int:
   stage_code = stage
+  // The bundled 8265 API 36 image advertises wide command headers.
+  // Map legacy opcodes into LONG_GROUP even for the first NVM read.
+  if cmd < 256: cmd = cmd | 0x100
   last_cmd = cmd
   if size <= 0 || iwl_transport.send(now,cmd,ptr,size) != 0: ret _error(iwl_transport.status())
   ret 0
@@ -135,12 +140,12 @@ fn _issue(now:int) -> int:
   if stage == 2:
     note = "Reading Intel channel permissions"
     iwl_scan.set16(p+2,3)
-    iwl_scan.set16(p+6,102)
+    iwl_scan.set16(p+6,2048)
     ret _send(now,0x88,p,8)
   if stage == 6:
     note = "Reading Intel station address"
     iwl_scan.set16(p+2,11)
-    iwl_scan.set16(p+6,8)
+    iwl_scan.set16(p+6,2048)
     ret _send(now,0x88,p,8)
   if stage == 3 || stage == 11:
     note = "Configuring antenna chains"
@@ -198,7 +203,7 @@ fn _issue(now:int) -> int:
 
 fn _reply(now:int,ptr:int,bytes:int) -> int:
   if stage == 2:
-    if bytes < 110 || iwl_scan.word(ptr) != 0 || iwl_scan.word(ptr+2) != 102 || iwl_scan.word(ptr+4) != 3 || iwl_scan.word(ptr+6) != 0:
+    if bytes < 110 || iwl_scan.word(ptr) != 0 || iwl_scan.word(ptr+2) < 102 || iwl_scan.word(ptr+2) > 2048 || iwl_scan.word(ptr+2) > bytes-8 || iwl_scan.word(ptr+4) != 3 || iwl_scan.word(ptr+6) != 0:
       ret _error("Intel regulatory read failed")
     if iwl_scan.regulatory(ptr+8,102) != 0: ret _error("No enabled Wi-Fi channels")
     stage = 6
@@ -206,7 +211,7 @@ fn _reply(now:int,ptr:int,bytes:int) -> int:
   if stage == 6:
     // Some boards have no override. The caller uses the WFMP registers
     // if this optional read is absent or the stored address is reserved.
-    if bytes >= 16 && iwl_scan.word(ptr) == 0 && iwl_scan.word(ptr+2) == 8 && iwl_scan.word(ptr+4) == 11 && iwl_scan.word(ptr+6) == 0:
+    if bytes >= 16 && iwl_scan.word(ptr) == 0 && iwl_scan.word(ptr+2) >= 8 && iwl_scan.word(ptr+2) <= 2048 && iwl_scan.word(ptr+2) <= bytes-8 && iwl_scan.word(ptr+4) == 11 && iwl_scan.word(ptr+6) == 0:
       iwl_scan.override_address(ptr+8,8)
     stage = 3
     ret _issue(now)

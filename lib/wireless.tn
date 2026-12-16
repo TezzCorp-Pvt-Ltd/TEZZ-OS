@@ -177,6 +177,8 @@ static let scan_done:bool
 fn scan_command() -> int: ret iwl_service.sent()
 fn scan_reply() -> int: ret iwl_service.received()
 fn scan_groups() -> int: ret iwl_service.groups()
+fn scan_irq() -> int: ret iwl_service.command_irq()
+fn scan_fh() -> int: ret iwl_service.command_fh()
 fn scan_step() -> int: ret iwl_service.step_number()
 fn scan_count() -> int: ret iwl_scan.count()
 fn scan_complete() -> bool: ret scan_done

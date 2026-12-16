@@ -24,7 +24,11 @@ fn begin(runtime:bool) -> int:
   ret 0
 
 fn reply(id:int) -> int:
-  if iwl_transport.pending() != 1 || iwl_io.word(291,0) != ((idx << 16)|id): ret -1
+  wire:int = id
+  if wire < 256: wire = wire | 0x100
+  if id == 0x88:
+    if iwl_io.word(291,1) != 8 || iwl_io.word(291,3) != (2048 << 16): ret -1
+  if iwl_transport.pending() != 1 || iwl_io.word(291,0) != ((idx << 16)|wire): ret -1
   if id == 0x88 && iwl_service.step_number() == 6:
     iwl_io.emit(rx,0,20,(idx<<16)|id,8<<16)
     data:int = iwl_io.cpu_ptr(0x100000+(3+rx)*4096)+8
@@ -55,8 +59,8 @@ fn run() -> int:
   if !iwl_io.idle() || !iwl_scan.has_address(): ret 6
   if begin(true) != 0: ret 7
   if reply(0x14f) != 0 || reply(0x98) != 0: ret 8
-  if iwl_io.word(291,1) != 0x40001 || reply(0x6c) != 0: ret 9
-  if iwl_io.word(291,1) != 0x40002 || reply(0x6c) != 0: ret 10
+  if iwl_io.word(291,2) != 0x40001 || reply(0x6c) != 0: ret 9
+  if iwl_io.word(291,2) != 0x40002 || reply(0x6c) != 0: ret 10
   if reply(0x6a) != 0 || reply(0x9b) != 0 || reply(0x500) != 0: ret 11
   if reply(0x1d) != 0 || reply(0x18) != 0: ret 12
   if reply(8) != 0 || reply(8) != 0 || reply(8) != 0: ret 13

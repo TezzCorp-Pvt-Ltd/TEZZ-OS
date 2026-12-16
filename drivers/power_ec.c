@@ -78,9 +78,12 @@ static void unlock(void) {
     }
 }
 
+static unsigned last_status;
+int64_t ABI power_ec_status(void) { return last_status; }
+
 static int wait_status(unsigned expected, uint64_t start) {
     for (unsigned i = 0; i < 4096; ++i) {
-        unsigned status = sys_inb(COMMAND);
+        unsigned status = last_status = sys_inb(COMMAND);
         if (status == 0xff) return 0;
         if ((status & 3u) == expected) return 1;
         if ((uint64_t)sys_rdtsc() - start >= 2000000) break;
@@ -91,9 +94,23 @@ static int wait_status(unsigned expected, uint64_t start) {
     return 0;
 }
 
+/* Allow a previous command to finish. At a new sample boundary only,
+ * discard one persistently pending reply under the firmware lock. Never
+ * drain while input is busy, in burst mode or during a firmware event. */
+static int idle(int64_t slot, uint64_t start) {
+    for (unsigned i = 0; i < 64; ++i) {
+        last_status = sys_inb(COMMAND);
+        if (last_status == 0xff) return 0;
+        if (!(last_status & 3u)) return 1;
+        if (slot || (last_status & 0x73u) != 1u) return wait_status(0,start);
+        if ((uint64_t)sys_rdtsc() - start >= 1000000) return 0;
+    }
+    (void)sys_inb(DATA);
+    return wait_status(0,start);
+}
+
 /* One bounded RD_EC transaction per poll. The slot is a sample index,
- * never a caller-supplied EC offset. All offsets are checked above.
- * Never consume OBF from an unrelated transaction. */
+ * never a caller-supplied EC offset. All offsets are checked above. */
 int64_t ABI power_ec_read(int64_t slot) {
     static const uint8_t offsets[] = {
         6, 3, 0x10, 0x17, 0x16, 0x17, 0x1e, 0x1f,
@@ -104,8 +121,8 @@ int64_t ABI power_ec_read(int64_t slot) {
     if ((old & 3u) || !__atomic_compare_exchange_n(global_lock, &old, old | 2,
             0, __ATOMIC_ACQUIRE, __ATOMIC_RELAXED)) return -2;
     int result = -3;
-    if ((sys_inb(COMMAND) & 3) == 0) {
-        uint64_t start = sys_rdtsc();
+    uint64_t start = sys_rdtsc();
+    if (idle(slot,start)) {
         sys_outb(COMMAND,0x80);
         result = -4;
         if (wait_status(0,start)) {

@@ -401,7 +401,7 @@ fn layout(p:*u8,n:int,html:bool,width:int) -> int:
         depth = 0
         rules = 0
         stack[0] = WebBox{}
-        if p == 0 || n <= 0 || n > 65536: ret 0
+        if p == 0 || n <= 0 || n > 1048576: ret 0
         if !html: stack[0].style.white = 2
         i:int = 0
         while i < n && row < 511:
