@@ -1,0 +1,119 @@
+/* Dell Latitude 5480 / CBX3 ACPI EC. Read-only battery telemetry.
+ * ACPI 6.6 sections 5.2.10 and 12. No EC writes, query events, burst
+ * toggles, SMI calls or changes to the firmware's pack selector.
+ * Layout reference: linuxhw/ACPI, Latitude 5480, 3A39526FD3E9.
+ */
+#include <stdint.h>
+#include <stddef.h>
+
+#define ABI __attribute__((ms_abi))
+extern int64_t ABI sys_inb(int64_t), ABI sys_inw(int64_t), ABI sys_rdtsc(void);
+extern int64_t ABI sys_outb(int64_t, int64_t), ABI sys_outw(int64_t, int64_t);
+
+static volatile uint32_t *global_lock;
+enum { DATA = 0x930, COMMAND = 0x934, PM1_CNT = 0x1804 };
+
+static int same(const uint8_t *p, const char *s, size_t length) {
+    for (size_t i = 0; i < length; ++i)
+        if (p[i] != (uint8_t)s[i]) return 0;
+    return 1;
+}
+
+/* Require the actual AML register layout, not just the laptop model.
+ * These are checks for opcodes/operands, never executed as AML. Verify
+ * the EC resources, ByteAcc/Lock fields, primary pack methods and each
+ * capacity offset before allowing any port access. */
+#define MATCH(pos, bytes) same(p+(pos), bytes, sizeof(bytes)-1)
+static int compatible(const uint8_t *table, size_t n) {
+    const uint8_t *p = table;
+    if (n < 256 || n > 524288 || !MATCH(0,"DSDT") ||
+        !MATCH(10,"DELL  CBX3")) return 0;
+    unsigned found = 0;
+    for (size_t i = 40; i + 150 <= n; ++i) {
+        p = table+i;
+        if (*p == 'B' && MATCH(0,"BAT0\x08_HID\x0c\x41\xd0\x0c\x0a")
+            && MATCH(34,"_STA\x00\x70" "ECG5\x60\x7b\x60\x0a\x02")
+            && MATCH(61,"_BIF") && MATCH(74,"ECG9\x01" "BIF0")
+            && MATCH(90,"_BST") && MATCH(103,"ECG6\x01" "BST0"))
+            found |= 1;
+        if (*p != 'E' || p[1] != 'C') continue;
+        if (MATCH(0,"ECDV\x08_HID\x0c\x41\xd0\x0c\x09")
+            && MATCH(60,"_CRS") && MATCH(109,"\x70\x0b\x30\x09\x60\x70\x60" "DMIN")
+            && MATCH(126,"\x70\x0b\x34\x09\x60\x70\x60" "CMIN"))
+            found |= 2;
+        if (MATCH(-2,"\x5b\x80" "ECOR\x03\x00\x0a\xff\x5b\x81")
+            && MATCH(12,"ECOR\x11" "EC00\x08" "EC01\x08"))
+            found |= 4;
+        if (MATCH(0,"ECRB\x01\xa4\x5c\x2f\x05_SB_PCI0LPCBECDVECR1\x68")
+            && MATCH(32,"ECRW\x01\xa4\x5c\x2f\x05_SB_PCI0LPCBECDVECR2\x68"))
+            found |= 8;
+        if (MATCH(0,"ECG5\x00\x70" "ECRB\x0a\x06")) found |= 16;
+        if (MATCH(0,"ECG6\x02") && MATCH(19,"ECWB\x0a\x03\x68")
+            && MATCH(27,"ECRB\x0a\x10") && MATCH(103,"ECRW\x0a\x16")
+            && MATCH(118,"ECRW\x0a\x14"))
+            found |= 32;
+        if (MATCH(0,"ECG9\x02") && MATCH(13,"ECWB\x0a\x03\x68")
+            && MATCH(27,"ECRW\x0a\x20") && MATCH(41,"ECRW\x0a\x1e")
+            && MATCH(63,"ECRW\x0a\x22"))
+            found |= 64;
+    }
+    return found;
+}
+
+int64_t ABI power_ec_start(const uint8_t *table, int64_t bytes, volatile uint32_t *lock) {
+    global_lock = NULL;
+    if (!lock || ((uintptr_t)lock & 3) || !table) return 0;
+    int match = compatible(table, bytes);
+    if (match == 127) global_lock = lock;
+    return match;
+}
+
+/* Nonblocking global-lock try-acquire. Never contend for firmware's
+ * pending bit. If firmware requests ownership, signal it on release. */
+static void unlock(void) {
+    uint32_t old = __atomic_fetch_and(global_lock, ~3u, __ATOMIC_RELEASE);
+    if (old & 1u) {
+        uint16_t pm1 = (uint16_t)sys_inw(PM1_CNT);
+        if (pm1 != 0xffff) sys_outw(PM1_CNT,(pm1 & ~0x2000u) | 4u);
+    }
+}
+
+static int wait_status(unsigned expected, uint64_t start) {
+    for (unsigned i = 0; i < 4096; ++i) {
+        unsigned status = sys_inb(COMMAND);
+        if (status == 0xff) return 0;
+        if ((status & 3u) == expected) return 1;
+        if ((uint64_t)sys_rdtsc() - start >= 2000000) break;
+#if defined(__x86_64__)
+        __asm__ volatile("pause");
+#endif
+    }
+    return 0;
+}
+
+/* One bounded RD_EC transaction per poll. The slot is a sample index,
+ * never a caller-supplied EC offset. All offsets are checked above.
+ * Never consume OBF from an unrelated transaction. */
+int64_t ABI power_ec_read(int64_t slot) {
+    static const uint8_t offsets[] = {
+        6, 3, 0x10, 0x17, 0x16, 0x17, 0x1e, 0x1f,
+        0x20, 0x21, 0x22, 0x23, 0x15, 0x10, 3, 6
+    };
+    if (!global_lock || (uint64_t)slot >= sizeof(offsets)) return -1;
+    uint32_t old = __atomic_load_n(global_lock, __ATOMIC_RELAXED);
+    if ((old & 3u) || !__atomic_compare_exchange_n(global_lock, &old, old | 2,
+            0, __ATOMIC_ACQUIRE, __ATOMIC_RELAXED)) return -2;
+    int result = -3;
+    if ((sys_inb(COMMAND) & 3) == 0) {
+        uint64_t start = sys_rdtsc();
+        sys_outb(COMMAND,0x80);
+        result = -4;
+        if (wait_status(0,start)) {
+            sys_outb(DATA, offsets[slot]);
+            result = -5;
+            if (wait_status(1,start)) result = sys_inb(DATA) & 255;
+        }
+    }
+    unlock();
+    return result;
+}

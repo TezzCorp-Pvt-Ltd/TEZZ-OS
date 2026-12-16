@@ -4,16 +4,18 @@
 
 ### Latitude 5480 input and desktop
 
-Use the [single-partition USB image](https://tezznative.org/download/tezzos/0.1.15/tezzos-usb.img) for this test. The UEFI loader contains the same TEZZ KERNAL as the ISO. It does not need to open a separate kernel file on the USB. It prefers the console display, preserves compatible panel modes and tries lower resolutions in recovery. The 0.1.15 images are unsigned.
+Use the [single-partition USB image](https://tezznative.org/download/tezzos/0.1.16/tezzos-usb.img) for this test. The UEFI loader contains the same TEZZ KERNAL as the ISO. It does not need to open a separate kernel file on the USB. It prefers the console display, preserves compatible panel modes and tries lower resolutions in recovery. The 0.1.16 images are unsigned.
 
 ### Android USB tethering
 
-On 0.1.14 the Latitude detected the POCO F7 as `2717:FF40` on port 2. The phone was configured for media and no network interface was active. The timeout counter is cumulative across devices. Version 0.1.15 checks up to eight configurations on a media phone for an advertised network interface. A manual `usb rescan` also retries a parked media phone when the controller missed a mode change.
+On 0.1.14 the Latitude detected the POCO F7 as `2717:FF40` on port 2. The phone was configured for media and no network interface was active. The timeout counter is cumulative across devices. The driver checks up to eight configurations on a media phone for an advertised network interface. A manual `usb rescan` also retries a parked media phone when the controller missed a mode change.
 
 1. Choose **1** at boot and leave the boot drive connected. Unlock the POCO F7, enable mobile data and use the same data cable and direct USB port that worked under Windows. Press **F1** and run `usb` before and after attaching the phone. Compare the port number and VID/PID.
-2. Look for **phone/media configured** or an active USB network interface. Android can present a media configuration before switching to tethering. TEZZOS selects that configuration without opening files or starting a debugging session. Enable **USB tethering** on the phone. The phone controls this setting.
-3. Wait for the phone to reconnect. Run `usb` again. Look for **USB RNDIS active** or **USB NCM active** with a first counter of 1. Use `net tether` or **F6** to select USB. Run `net` to check the DHCP lease, gateway and DNS. Use `net off` to disconnect.
+2. Look for **phone/media configured** or an active USB network interface. Android can present a media configuration before switching to tethering. TEZZOS selects that configuration without opening files or starting a debugging session. Run `net tether` first. Enable **USB tethering** on the phone within 30 seconds. TEZZOS waits for the new interface while keeping the desktop responsive.
+3. Wait for the phone to reconnect. Run `usb` again. Look for **USB RNDIS active** or **USB NCM active** with a first counter of 1. If the wait expired, run `net tether` again. Run `net` to check the DHCP lease, gateway and DNS. Use `net off` to disconnect.
 4. If Android still greys out tethering, run `usb rescan`, reconnect the phone and compare `usb` again. Stage 2 means the host failed to allocate a slot before it could read the device ID. A zero ID alone cannot identify the phone. A quarantined slot has no confirmed release. Check **Command recoveries** and the timeout count. Stages 12 and 13 report media configuration success and failure respectively. Stages 14 and 15 indicate failed NCM and RNDIS negotiation.
+
+If the POCO switch turns itself off, run `usb` before unplugging. **Last USB network** records the last network interface attempted even if the phone has returned to media mode. Match the port and VID/PID. A previously attached device may have left this record. Probe 8 means enumeration succeeded. RNDIS stages 1 through 5 indicate initialization, permanent MAC query, current MAC fallback, packet filter and completion respectively. Response `FFFFFFFF` means no matching response was recorded. The host consumes [RNDIS notifications](https://github.com/torvalds/linux/blob/v6.12/drivers/net/usb/rndis_host.c) during negotiation. Seeing only media mode on a fresh boot means the host has yet to recognize a tether interface.
 
 One directly attached USB network device is supported. External hubs and iPhone tethering are outside this driver. CDC NCM uses 16-bit transfer blocks without CRC. The controller tests exercise media-to-network transitions, timeout recovery and data transfer. A physical POCO F7 lease is still unverified. See [Android USB configuration](https://android.googlesource.com/platform/frameworks/base/+/refs/heads/main/services/usb/java/com/android/server/usb/UsbDeviceManager.java), [NCM gadget handling](https://github.com/torvalds/linux/blob/v6.12/drivers/usb/gadget/function/f_ncm.c) and [xHCI command recovery](https://github.com/torvalds/linux/blob/v6.12/drivers/usb/host/xhci-ring.c).
 
@@ -27,7 +29,9 @@ Power information uses optional [EFI battery status](https://learn.microsoft.com
 
 Run `battery` in Terminal for ACPI table and battery counts, SMBIOS design capacity when available, and charge source. UEFI startup checks [ACPI battery objects](https://uefi.org/specs/ACPI/6.6/10_Power_Source_and_Power_Meter_Devices.html) in the DSDT and SSDTs. Only constant status and information packages can supply an ACPI charge snapshot. Systems with dynamic embedded-controller methods can show **BAT --**. Design capacity alone gives no charge estimate. QEMU fixtures supplied a 37% ACPI snapshot and a separate 42,000 mWh SMBIOS inventory record with unknown charge.
 
-### 0.1.15 network retest
+On matching Latitude firmware, TEZZOS checks seven features of the [Dell ACPI table](https://github.com/linuxhw/ACPI/blob/master/Notebook/Dell/Latitude/Latitude%205480/3A39526FD3E9#L39497) before enabling bounded, read-only primary pack samples. This is a model-specific alternative to evaluating arbitrary AML. A full match gives layout mask `7F`. The driver checks the ACPI global lock, pack selector, presence, state and capacity readings. It leaves an unknown value if checks fail. Run `battery` again after 30 seconds and record any retry code and sample byte.
+
+### 0.1.16 network retest
 
 The Latitude froze when the old Connect button was pressed without a
 network cable. Both the pointer and the blue activity dot stopped until
@@ -71,8 +75,7 @@ The 8265 API 36 parser checks both CPU maps and separates paging data from
 direct transfers. It can enumerate 158 runtime and 169 initialization blocks
 of at most 4 KiB each. The [Intel CSR definitions](https://github.com/torvalds/linux/blob/v6.12/drivers/net/wireless/intel/iwlwifi/iwl-csr.h)
 describe the clock and radio switch status bits. The `wifi check` diagnostic is read-only. The separate `wifi init` command
-tests the initialization image. Runtime firmware, radio calibration, scanning,
-authentication, association and saved Wi-Fi profiles remain open.
+tests the initialization image. The new scan uses a separate request. Authentication, association and saved Wi-Fi profiles remain open.
 
 The [wired mouse issue with the boot drive attached](usb_mouse_latitude_5480.md)
 is deferred. Use the built-in input devices for this network test.
@@ -85,9 +88,7 @@ The firmware file is on the boot image. The adapter is not running it.
 
 In normal mode open Terminal and run `wifi prepare`. Wait one second,
 then run `wifi`. Record the PCI command, BAR0, last CSR values if present
-and the status line. Run `wifi off` to release the device. Alternatively,
-open **F6 → Wi-Fi → Prepare** and use **Stop** to release. The **P**
-shortcut is active only with Wi-Fi details selected. Leave Ethernet off
+and the status line. Run `wifi off` to release the device. The **F6** panel now offers a complete scan request instead of a preparation shortcut. Leave Ethernet off
 during this test. No password is needed. Never enter one in Terminal.
 
 | Status | Meaning |
@@ -127,7 +128,7 @@ the existing request and reports its state.
    A timeout, rejected image or hardware error is a failed test. If the
    result requests a reboot, restart before attempting another test.
 
-On the Latitude 5480, the 0.1.13 test sent 169 INIT blocks. The CPU, Load and RX reads returned `0xA5A5A5A2` and ALIVE timed out. That repeated value indicates an invalid bus read. Version 0.1.14 keeps MAC access requested through the wait, checks each section marker and retains the last valid snapshot on a bus timeout. It uses polling with the PCI interrupt line masked and declines inherited MSI or MSI-X delivery. Record the final status, IRQ, FH, CPU, Load, RX and Closed fields before starting a new test. A successful ALIVE reply only verifies initialization firmware startup. The [runtime firmware sequence](https://github.com/torvalds/linux/blob/v6.12/drivers/net/wireless/intel/iwlwifi/mvm/fw.c), calibration, scanning and joining remain open.
+On the Latitude 5480, the 0.1.13 test sent 169 INIT blocks. The CPU, Load and RX reads returned `0xA5A5A5A2` and ALIVE timed out. That repeated value indicates an invalid bus read. Version 0.1.14 keeps MAC access requested through the wait, checks each section marker and retains the last valid snapshot on a bus timeout. It uses polling with the PCI interrupt line masked and declines inherited MSI or MSI-X delivery. Record the final status, IRQ, FH, CPU, Load, RX and Closed fields before starting a new test. A successful ALIVE reply only verifies initialization firmware startup. Use the separate discovery command for runtime testing.
 
 In 0.1.11 the Latitude returned "Wi-Fi controller in reset" before the
 first transfer. That message used a common mask for three different
@@ -152,6 +153,22 @@ document the hardware interface. The 0.1.14 Latitude test returned a real INIT A
 with status `0xCAFE`, LMAC 36, UMAC 25 and scheduler `0x00817080`.
 The test shuts down the device after the reply.
 
+### Intel 8265 discovery
+
+Choose normal startup, open **F1** and run `wifi scan`. Use `wifi` after several seconds to check progress. The equivalent shortcut is **F6 → Wi-Fi → Details → Scan (P)**. Use `wifi off` to cancel. No preparation command or credentials are needed.
+
+The [service](../lib/iwl_service.tn) follows the [INIT and runtime sequence](https://github.com/torvalds/linux/blob/v6.12/drivers/net/wireless/intel/iwlwifi/mvm/fw.c). It uses one outstanding command and a bounded receive budget per turn. A first test should record the final status, stage, TX, RX and calibration record count.
+
+| Stage | Operation |
+|---|---|
+| 1, 2, 6 | INIT paging, channel permissions and optional MAC override |
+| 3, 4 | Enable antennas and collect calibration data |
+| 10–14 | Runtime paging, antenna selection, calibration replay and radio configuration |
+| 15–18 | Configure command queues, auxiliary station and PHY contexts |
+| 19, 20 | [Passive scan](https://github.com/torvalds/linux/blob/v6.12/drivers/net/wireless/intel/iwlwifi/fw/api/scan.h) configuration and request |
+
+After completion, `wifi` lists up to 32 detected access points. A zero count following a timeout is inconclusive. The driver powers down after discovery. No Wi-Fi password, association or internet connection is supported. The command sequence and beacon parsing have simulated coverage in `scratch/test_iwl_transport.ps1` and `scratch/test_iwl_scan.tn`. QEMU has no 8265 radio in this suite.
+
 ### Reading the input counters
 
 - `mouse` shows the keyboard scanning acknowledgement, i8042 interrupt count, errors, keyboard bytes and auxiliary bytes. A zero interrupt count is normal in polled recovery. Increasing byte counts with poor response point to a problem after capture. The display counters show the number of pixels written and requested by desktop repaint operations, excluding cursor overlays.
@@ -173,7 +190,7 @@ Repeat these checks on the Latitude or the previous i5-6300U laptop. No serial c
 4. Press F6. If a lease is present, select Ethernet with Tab, then press Enter to disable and again to re-enable it. Close with Esc. Check whether the IP address, gateway and DNS reappear. Open Browser with F5, press Enter to load the default HTTP page and immediately switch back to Notes to check typing.
 5. Try moving a window in outline and live modes. Leave the activity light on for freeze reports. Record the mode, input device, last action and whether the clock advances.
 
-The Intel 8265/8275 (8086:24FD) path identifies the controller and checks the bundled firmware container. The INIT test needs physical verification. Runtime firmware, calibration, scanning, association and authentication are still required before this radio can connect. Linux kernel modules depend on Linux kernel interfaces. Copying a module into the ISO cannot supply those interfaces.
+The Intel 8265/8275 (8086:24FD) path identifies the controller and checks the bundled firmware container. The physical INIT test passed on the Latitude. Discovery still needs a physical test. Association and authentication are unimplemented. Linux kernel modules depend on Linux kernel interfaces. Copying a module into the ISO cannot supply those interfaces.
 
 The image contains the unmodified [Intel API 36 firmware](https://gitlab.com/kernel-firmware/linux-firmware/-/raw/main/intel/iwlwifi/iwlwifi-8265-36.ucode) and [Intel redistribution notice](../vendor/intel/LICENCE.iwlwifi-firmware). The firmware SHA-256 is `1336afcd028ed094d1fe33893c84c273bb5711be52970040344a75a12f276d56`.
 
@@ -230,7 +247,7 @@ The following QEMU measurements include capture overhead. Each set uses 24 keyst
 | 0.1.5 | 15.74 / 26.52 ms | 16.00 / 32.02 ms |
 | 0.1.6 | 15.55 / 28.42 ms | 15.79 / 28.42 ms |
 
-The [release record](https://tezznative.org/download/tezzos/0.1.15/release.json) separates the x64 ISO and USB checks. QEMU emulates the display and network interface. A successful run does not establish that the Latitude panel, firmware, I219 or Intel 8265 works. The current desktop still composites in software, and all built-in apps share kernel privileges.
+The [release record](https://tezznative.org/download/tezzos/0.1.16/release.json) separates the x64 ISO and USB checks. QEMU emulates the display and network interface. A successful run does not establish that the Latitude panel, firmware, I219 or Intel 8265 works. The current desktop still composites in software, and all built-in apps share kernel privileges.
 
 With QEMU VGA requesting 1366 × 768, OVMF reported a pitch of 5464 bytes but the captured display was 1360 pixels wide. That combination produced diagonal bands. The loader now prefers an aligned alternative when available. The same QEMU test selected 1280 × 800 and showed readable Terminal output with COM1 disabled. This is one reproducible display fault. The cause of the original physical black screen remains unconfirmed.
 

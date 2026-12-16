@@ -355,6 +355,14 @@ fn print_gpuinfo() -> int:
   vga.print("Rendering: software\n")
   ret 0
 
+fn scan_wifi() -> int:
+  if wireless.radio_scan() != 0:
+    print_wifi()
+    vga.print("Scan unavailable or already active. Use wifi off before retrying.\n")
+    ret 1
+  vga.print("Passive scan queued. Run wifi for progress and results. wifi off cancels.\n")
+  ret 0
+
 fn test_wifi_firmware() -> int:
   result:int = wireless.radio_init_test()
   print_wifi()
@@ -471,6 +479,33 @@ fn print_wifi() -> int:
         vga.print("\n")
   vga.print(wireless.wifi_status())
   vga.print("\n")
+  if wireless.scan_step() > 0:
+    vga.print("Scan stage ")
+    vga.print_int(wireless.scan_step())
+    vga.print("   TX ")
+    vga.print_hex(wireless.scan_command(),4)
+    vga.print("   RX ")
+    vga.print_hex(wireless.scan_reply(),4)
+    vga.print("   Calibration records ")
+    vga.print_int(wireless.scan_groups())
+    vga.print("\n")
+  if wireless.scan_complete() || wireless.scan_count() > 0:
+    vga.print("Access points: ")
+    vga.print_int(wireless.scan_count())
+    vga.print("   Discovery only. Joining is unavailable.\n")
+    i:int = 0
+    while i < wireless.scan_count():
+      vga.print("  Ch ")
+      vga.print_int(wireless.scan_info(i,0))
+      if wireless.scan_info(i,1) < 0:
+        vga.print("  ")
+        vga.print_int(wireless.scan_info(i,1))
+        vga.print(" dBm")
+      if wireless.scan_info(i,2) != 0: vga.print("  Protected  ")
+      else: vga.print("  Open       ")
+      vga.print(wireless.scan_name(i))
+      vga.print("\n")
+      i += 1
   ret 0
 
 fn print_bt() -> int:

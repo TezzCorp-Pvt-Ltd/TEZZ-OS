@@ -1,0 +1,88 @@
+// Drive the production service through INIT and runtime using synthetic
+// firmware events. The fixture runs separately from the bootable kernel.
+import "iwl_service"
+import "iwl_transport"
+import "iwl_io"
+import "iwl_scan"
+
+static let pages:[u32;39936]
+static let rx:int
+static let idx:int
+
+fn begin(runtime:bool) -> int:
+  iwl_io.setup()
+  rx = 1
+  idx = 0
+  iwl_io.closed(1)
+  unsafe:
+    pages[0] = 0x12345678 as u32
+    pages[39935] = 0x87654321 as u32
+    src:int = (&pages[0]) as int
+    if iwl_service.start(0,0x1000,0x100000,0x817080,1,128,runtime,src,src,src) != 0: ret -1
+  if iwl_io.word(292,0) != 0x12345678 || iwl_io.word(331,1023) != 0x87654321: ret -1
+  if iwl_io.word(291,2) != 0x307 || iwl_io.word(291,5) != 0x224: ret -1
+  ret 0
+
+fn reply(id:int) -> int:
+  if iwl_transport.pending() != 1 || iwl_io.word(291,0) != ((idx << 16)|id): ret -1
+  if id == 0x88 && iwl_service.step_number() == 6:
+    iwl_io.emit(rx,0,20,(idx<<16)|id,8<<16)
+    data:int = iwl_io.cpu_ptr(0x100000+(3+rx)*4096)+8
+    iwl_scan.set32(data+4,11)
+    iwl_scan.set32(data+10,0x33221102)
+    iwl_scan.set16(data+14,0x5544)
+  else if id == 0x88:
+    iwl_io.emit(rx,0,114,(idx<<16)|id,102<<16)
+    p:int = iwl_io.cpu_ptr(0x100000+(3+rx)*4096)+8
+    iwl_scan.set32(p+4,3)
+    iwl_scan.set16(p+8,1)
+  else: iwl_io.emit(rx,0,8,(idx<<16)|id,1)
+  rx += 1
+  idx += 1
+  ret iwl_service.poll(idx)
+
+fn run() -> int:
+  iwl_service.reset()
+  if begin(true) != -1: ret 1
+  if begin(false) != 0: ret 2
+  if reply(0x14f) != 0 || reply(0x88) != 0 || reply(0x88) != 0 || reply(0x98) != 0 || reply(0x6a) != 0: ret 3
+  if iwl_scan.frequency_count() != 1: ret 4
+  iwl_io.emit(rx,0,12,0x8000006b,0x40001)
+  iwl_io.emit(rx,64,12,0x8000006b,0x40002)
+  iwl_io.emit(rx,128,4,0x80000004,0)
+  if iwl_service.poll(10) != 1 || iwl_service.groups() != 2: ret 5
+  iwl_service.stop()
+  if !iwl_io.idle() || !iwl_scan.has_address(): ret 6
+  if begin(true) != 0: ret 7
+  if reply(0x14f) != 0 || reply(0x98) != 0: ret 8
+  if iwl_io.word(291,1) != 0x40001 || reply(0x6c) != 0: ret 9
+  if iwl_io.word(291,1) != 0x40002 || reply(0x6c) != 0: ret 10
+  if reply(0x6a) != 0 || reply(0x9b) != 0 || reply(0x500) != 0: ret 11
+  if reply(0x1d) != 0 || reply(0x18) != 0: ret 12
+  if reply(8) != 0 || reply(8) != 0 || reply(8) != 0: ret 13
+  if reply(0x10c) != 0 || reply(0x10d) != 0: ret 14
+  // A packed receive page with a PHY descriptor, beacon and completion.
+  iwl_io.emit(rx,0,72,0x800000c0,0)
+  p:int = iwl_io.cpu_ptr(0x100000+(3+rx)*4096)+8
+  iwl_scan.set16(p+22,1)
+  iwl_scan.set16(p+28,45)
+  iwl_io.emit(rx,128,54,0x800000c1,42)
+  iwl_scan.set16(p+128+4,0x80)
+  iwl_scan.set16(p+128+20,2)
+  iwl_scan.set16(p+128+40,0x400)
+  iwl_scan.set32(p+128+42,0x74736554)
+  iwl_scan.set16(p+128+46,3)
+  iwl_io.emit(rx,192,20,0x8000010f,0)
+  iwl_scan.set32(p+192+4,0x10000)
+  if iwl_service.poll(500) != 2 || iwl_scan.count() != 1 || iwl_scan.info(0,1) != -45: ret 15
+  iwl_service.stop()
+  if !iwl_io.idle(): ret 16
+  ret 0
+
+fn main() -> int:
+  result:int = run()
+  if result != 0:
+    say "Intel scan service fixture failed ",result," ",iwl_service.status()
+    ret result
+  say "Intel INIT to runtime scan service fixture passed"
+  ret 0

@@ -794,21 +794,21 @@ fn init() -> int:
   vfs_mkdir("/doc")
 
   // 2. Populate /etc configuration files
-  vfs_write_file("/etc/os-release", "NAME=\"TEZZOS\"\nVERSION=\"0.1.15\"\nID=\"tezzos\"\nPRETTY_NAME=\"TEZZOS 0.1.15 (x86_64)\"\nBUILD_ENGINE=\"TezzNative v1.0.0\"\nARCH=\"x86_64\"\nBOOTLOADER=\"")
+  vfs_write_file("/etc/os-release", "NAME=\"TEZZOS\"\nVERSION=\"0.1.16\"\nID=\"tezzos\"\nPRETTY_NAME=\"TEZZOS 0.1.16 (x86_64)\"\nBUILD_ENGINE=\"TezzNative v1.0.0\"\nARCH=\"x86_64\"\nBOOTLOADER=\"")
   vfs_append_file("/etc/os-release", boot_status.name())
   vfs_append_file("/etc/os-release", "\"\n")
 
   vfs_write_file("/etc/motd", "=================================================================\n  TEZZOS (x86_64 Higher-Half Long Mode Kernel)\n=================================================================\nWelcome! Pure TezzNative operating system booted successfully.\nType 'help' for command manual, 'ls' to browse filesystem.\n")
 
   vfs_write_file("/etc/hostname", "tezzbox\n")
-  vfs_write_file("/etc/version", "0.1.15\n")
+  vfs_write_file("/etc/version", "0.1.16\n")
 
   vfs_write_file("/etc/fstab", "# <file system> <mount point>   <type>  <options>       <dump>  <pass>\nrootfs          /               vfs     rw,relatime     0       1\ndevfs           /dev            devfs   rw,nosuid       0       0\n")
 
   // 3. Mirror read-only boot metadata in the RAM filesystem.
   vfs_touch("/boot/tezz-kernal.elf")
   vfs_write_file("/boot/tezz-kernal.elf", "TEZZ KERNAL image on boot media\n")
-  vfs_write_file("/boot/kernel.info", "Kernel       : TEZZ KERNAL v0.1.15\nImage        : /boot/tezz-kernal.elf\nArchitecture : x86_64 Higher-Half Long Mode\nVirtual Base : 0xFFFFFFFF80000000\nCompiler     : TezzNative v1.0.0 (tezzc --freestanding)\nDisplay      : Run gpuinfo for the active framebuffer mode\nHeap Memory  : 4096 KB dynamic kernel heap\nCorporate    : TEZZCORP PRIVATE LIMITED (https://tezzcorp.com)\nBootloader   : ")
+  vfs_write_file("/boot/kernel.info", "Kernel       : TEZZ KERNAL v0.1.16\nImage        : /boot/tezz-kernal.elf\nArchitecture : x86_64 Higher-Half Long Mode\nVirtual Base : 0xFFFFFFFF80000000\nCompiler     : TezzNative v1.0.0 (tezzc --freestanding)\nDisplay      : Run gpuinfo for the active framebuffer mode\nHeap Memory  : 4096 KB dynamic kernel heap\nCorporate    : TEZZCORP PRIVATE LIMITED (https://tezzcorp.com)\nBootloader   : ")
   vfs_append_file("/boot/kernel.info", boot_status.name())
   vfs_append_file("/boot/kernel.info", "\n")
 

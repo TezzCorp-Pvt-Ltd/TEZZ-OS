@@ -47,7 +47,30 @@ static let INTX_DISABLE:int = 0x400
 static let FH_TX:int = 0x08000000
 static let INIT_MASK:int = 0xba00008b
 // 35 receive/staging pages and 31 independent TX rings of 256 x 128 B.
+// A scan keeps an extra 9 command pages and 41 paging pages pinned
+// until MASTER_DISABLED and the original PCI command are both verified.
 static let DMA_PAGES:int = 283
+static let keep_alive:bool
+static let runtime_image:bool
+static let tail:int
+
+fn dma_base() -> int: ret dma
+fn next_rx() -> int: ret read_index
+fn tail_offset() -> int: ret tail
+fn peripheral(reg:int) -> int:
+  if phase != 7 || (reg != 0xa03080 && reg != 0xa03084): ret -1
+  ret _read_prph(reg)
+
+fn close_service(now:int,reason:str) -> int:
+  if phase != 7: ret -1
+  ret _stop(now,reason)
+
+fn open_service(id:int,csr:int,sku:int,runtime:bool) -> int:
+  if begin(id,csr,sku) != 0: ret -1
+  keep_alive = true
+  runtime_image = runtime
+  DMA_PAGES = 333
+  ret 0
 
 fn first_cpu() -> int: ret cpu_one
 fn second_cpu() -> int: ret cpu_two
@@ -230,6 +253,10 @@ fn _refuse(reason:str) -> int:
 fn begin(id:int,csr:int,sku:int) -> int:
   if phase != 0 || csr == 0 || id < 0: ret -1
   clear_result()
+  keep_alive = false
+  runtime_image = false
+  tail = 0
+  DMA_PAGES = 283
   if sku != 0x330018: ret _refuse("Unsupported Intel PHY configuration")
   phy_config = sku
   nic = id
@@ -389,6 +416,7 @@ fn alive_page(addr:int) -> int:
       rx_opcode = p[1] as int
       if (rx_opcode & 65535) == 1:
         if bytes != 72 && bytes != 120: ret -1
+        tail = pos+((bytes+67) & ~63)
         alive_status = p[2] as int & 65535
         if alive_status != 0xcafe: ret -1
         // ALIVE v3/v4 LMAC and UMAC data, fw/api/alive.h. These are
@@ -419,7 +447,9 @@ fn submit(now:int,src:int,dest:int,bytes:int,which:int,section:int,last:bool) ->
   if src == 0 || bytes <= 0 || bytes > 4096 || (bytes & 3) != 0 || which < cpu || which > 1 || section < 0 || section > 4:
     ret _stop(now,"Invalid firmware section")
   if which != cpu:
-    if last_marker != 31 || section != 0: ret _stop(now,"Incomplete INIT CPU1 image")
+    expected:int = 31
+    if runtime_image: expected = 15
+    if last_marker != expected || section != 0: ret _stop(now,"Incomplete CPU1 image")
     // Match the 8000 transport's cause transition *before* advertising
     // the end of CPU1. Host IRQ routing remains masked at PCI.
     _write(0x0c,INIT_MASK)
@@ -460,6 +490,7 @@ fn finish(now:int,valid:bool) -> int:
   limit = now+2000
   phase = 6
   report = "Waiting for INIT ALIVE"
+  if runtime_image: report = "Waiting for runtime ALIVE"
   ret phase
 
 fn step(now:int,csr:int) -> int:
@@ -513,6 +544,7 @@ fn step(now:int,csr:int) -> int:
   if (control & 0x1d) != 13:
     if (phase == 2 || phase == 6) && now < limit: ret phase
     ret _quarantine()
+  if phase == 7: ret phase
   if stopping: ret _stop(now,"Firmware startup cancelled")
   if (control & 0x08000000) == 0: ret _stop(now,"Wireless radio blocked by hardware")
   if phase == 2:
@@ -536,6 +568,7 @@ fn step(now:int,csr:int) -> int:
     if iwl_io.read_word(nic,4) != original: ret _quarantine()
     if _ring() != 0: ret _stop(now,"Cannot start Wi-Fi DMA")
     report = "Loading Intel INIT firmware"
+    if runtime_image: report = "Loading Intel runtime firmware"
     phase = 4
     ret phase
   cause = _read(8)
@@ -544,8 +577,13 @@ fn step(now:int,csr:int) -> int:
   if (cause & 0x22000000) != 0 || (flow & 0x80000000) != 0: ret _stop(now,"Intel firmware device error")
   if phase == 6:
     alive:int = _receive()
+    if alive == 1 && keep_alive:
+      phase = 7
+      report = "ALIVE received / configuring firmware"
+      ret phase
     if alive == 1: ret _stop(now,"INIT ALIVE received / test complete")
     if alive < 0: ret _stop(now,"Invalid INIT reply")
+    if now >= limit && runtime_image: ret _stop(now,"Runtime ALIVE timed out")
     if now >= limit: ret _stop(now,"INIT ALIVE timed out")
     ret phase
   if phase == 5:

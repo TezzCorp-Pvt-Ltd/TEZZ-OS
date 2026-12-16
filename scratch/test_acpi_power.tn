@@ -85,5 +85,53 @@ fn main() -> int:
   put(358,0x0443,2) // oversized device length
   checksum(320,end-320,9)
   if run_probe() != 0: ret 8
+  // Dell FADT + FACS. Firmware structures can only be borrowed in NVS.
+  put(358,0x0442,2)
+  put(164,4096+640,4)
+  put(192,0x1804,4)
+  put(217,2,1)
+  checksum(128,148,9)
+  put(324,256,4)
+  put(330,0x4c4c4544,4)
+  put(336,0x33584243,4)
+  checksum(320,256,9)
+  put(640,0x53434146,4)
+  put(644,64,4)
+  if run_probe() != 38 || acpi_power.global_lock() == 0: ret 9
+  unsafe:
+    if acpi_power.global_lock() != ((&data[656]) as int): ret 10
+    region[2] = 2
+  if run_probe() != 38 || acpi_power.global_lock() != 0: ret 11
+  values:[int;16]
+  unsafe:
+    // Battery 1 discharging. 2000 mAh remaining of 5000 mAh full.
+    // Design is 6000 mAh x 11.4 V (68400 mWh), intentionally different.
+    values[0] = 2
+    values[1] = 1
+    values[2] = 1
+    values[3] = 7
+    values[4] = 208
+    values[5] = 7
+    values[6] = 136
+    values[7] = 19
+    values[8] = 112
+    values[9] = 23
+    values[10] = 136
+    values[11] = 44
+    values[12] = 44
+    values[13] = 1
+    values[14] = 1
+    values[15] = 2
+    if acpi_power.dell_sample(&values[0],67990) != 256+1024+40: ret 12
+    if acpi_power.dell_sample(&values[0],42000) != -16: ret 13
+    values[5] = 8
+    if acpi_power.dell_sample(&values[0],67990) != -13: ret 14
+    values[5] = 7
+    values[14] = 2
+    if acpi_power.dell_sample(&values[0],67990) != -11: ret 15
+    values[14] = 1
+    values[2] = 2
+    values[13] = 2
+    if acpi_power.dell_sample(&values[0],67990) != 256+512+40: ret 16
   say "ACPI battery tests passed"
   ret 0

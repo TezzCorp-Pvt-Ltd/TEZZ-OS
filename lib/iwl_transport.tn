@@ -1,0 +1,307 @@
+// Intel Wireless-AC 8265, API 36. The boot driver owns the DMA allocation,
+// MAC access request and PCI master lifetime throughout INIT and runtime.
+// This module runs on the same service thread, with PCI IRQ delivery masked.
+// Register layouts: iwlwifi iwl-prph.h, iwl-fh.h and fw/api/cmdhdr.h.
+import "iwl_io"
+
+static let base:int
+static let arena:int
+static let running:bool
+static let active:bool
+static let report:str = "Intel transport stopped"
+static let head:int
+static let posted:int
+static let offset:int
+static let write_index:int
+static let expected:int
+static let pending_id:int
+static let expires:int
+static let budget:int
+static let body:int
+static let size:int
+static let ident:int
+static let group_byte:int
+static let sequence:int
+static let count:int
+static let cause:int
+static let flow:int
+static let TABLE_PAGE:int = 283
+static let COMMAND_PAGE:int = 291
+static let QUEUE_PAGE:int = 35
+static let RX_WPTR:int = 0x1bc8
+static let HBUS_WRPTR:int = 0x460
+static let SCD_SRAM:int = 0xa02c00
+static let SCD_DRAM:int = 0xa02c08
+static let SCD_TXFACT:int = 0xa02c10
+static let SCD_ENABLE:int = 0xa02e54
+
+fn status() -> str: ret report
+fn packet() -> int: ret body
+fn length() -> int: ret size
+fn opcode() -> int: ret ident
+fn flags() -> int: ret group_byte
+fn last_sequence() -> int: ret sequence
+fn received() -> int: ret count
+fn read_index() -> int: ret head
+fn irq() -> int: ret cause
+fn fh() -> int: ret flow
+fn ready() -> bool: ret running
+fn pending() -> int:
+  if expected < 0 || !running: ret 0
+  ret 1
+
+fn _read(reg:int) -> int: ret iwl_io.read_csr(base,reg)
+fn _write(reg:int,v:int) -> int: ret iwl_io.write_csr(base,reg,v)
+fn _prph(reg:int,v:int) -> int:
+  _write(0x444,0x03000000 | (reg & 0xfffff))
+  ret _write(0x44c,v)
+
+fn _read_prph(reg:int) -> int:
+  _write(0x448,0x03000000 | (reg & 0xfffff))
+  ret _read(0x450)
+
+fn _lost(v:int) -> bool:
+  ret v == 0xffffffff || (v & 0xfffffff0) == 0xa5a5a5a0
+
+fn _fail(reason:str) -> int:
+  report = reason
+  running = false
+  body = 0
+  size = 0
+  ret -1
+
+fn _check() -> int:
+  gp:int = _read(0x24)
+  if _lost(gp) || (gp & 0x1d) != 13: ret _fail("Intel MAC access lost")
+  if (gp & 0x08000000) == 0: ret _fail("Wireless radio blocked by hardware")
+  cause = _read(8)
+  flow = _read(16)
+  if _lost(cause) || _lost(flow): ret _fail("Intel cause registers unavailable")
+  if (cause & 0x40) != 0: ret _fail("Intel radio above thermal limit")
+  if (cause & 0x22000000) != 0 || (flow & 0x80000000) != 0:
+    ret _fail("Intel firmware or DMA error")
+  if flow != 0: _write(16,flow & 0x40030003)
+  if cause != 0: _write(8,cause & 0xbe00008b)
+  ret 0
+
+fn _channels(value:int) -> int:
+  ch:int = 0
+  while ch < 8:
+    _write(0x1d00+ch*32,value)
+    ch += 1
+  ret 0
+
+// Must precede iwl_boot's master stop, including when abandoning a command.
+// Leave the entire arena pinned until that driver confirms DMA has stopped.
+fn stop() -> int:
+  if active:
+    gp:int = _read(0x24)
+    if !_lost(gp) && (gp & 0x1d) == 13:
+      _prph(SCD_TXFACT,0)
+      _prph(SCD_ENABLE,0)
+      _channels(0)
+      _read(0x24)
+  active = false
+  running = false
+  body = 0
+  size = 0
+  expected = -1
+  ret 0
+
+fn _valid_sram(scd:int) -> bool:
+  if (scd & 3) != 0: ret false
+  if scd >= 0x800000 && scd <= 0x818000-0x81c: ret true
+  if scd >= 0x880000 && scd <= 0x888000-0x81c: ret true
+  ret scd >= 0x400000 && scd <= 0x468000-0x81c
+
+// The write pointer must be a multiple of eight. Keep a whole group in
+// reserve so a full ring cannot be confused with an empty one.
+fn _post() -> int:
+  next_tail:int = (head+24) & 24
+  if next_tail != posted:
+    _write(RX_WPTR,next_tail)
+    posted = next_tail
+  ret 0
+
+fn _clear_page(index:int) -> int:
+  // Invalidate every possible start of a packed packet before returning
+  // the buffer. The device need not overwrite the tail on its next use.
+  unsafe:
+    p:*u32 = iwl_io.cpu_ptr(arena+(3+index)*4096) as *u32
+    i:int = 0
+    while i < 1024:
+      p[i] = 0 as u32
+      i += 16
+  ret 0
+
+fn start_at(csr:int,dma:int,scd:int,next_index:int,tail_offset:int) -> int:
+  if active: ret _fail("Intel transport still active")
+  if csr == 0 || dma <= 0 || (dma & 4095) != 0 || dma > 0x100000000-292*4096:
+    ret _fail("Invalid Intel transport memory")
+  if next_index < 0 || next_index > 24 || tail_offset < 0 || tail_offset > 4096 || (tail_offset & 63) != 0:
+    ret _fail("Invalid Intel ALIVE cursor")
+  base = csr
+  arena = dma
+  head = next_index
+  offset = 0
+  if tail_offset > 0 && tail_offset < 4096:
+    if head == 0: ret _fail("Missing Intel ALIVE descriptor")
+    head -= 1
+    offset = tail_offset
+  posted = 24
+  write_index = 0
+  expected = -1
+  count = 0
+  body = 0
+  size = 0
+  ident = 0
+  group_byte = 0
+  sequence = 0
+  if _check() < 0: ret -1
+  closed:int = iwl_io.read_csr(iwl_io.cpu_ptr(arena),1024) & 4095
+  if closed < next_index || closed > 24: ret _fail("Invalid Intel ALIVE writeback")
+  if !_valid_sram(scd) || _read_prph(SCD_SRAM) != scd:
+    ret _fail("Intel scheduler SRAM mismatch")
+  agg:int = _read_prph(0xa02e48)
+  retry:int = _read(0x1e98)
+  if _lost(agg) || _lost(retry): ret _fail("Intel scheduler unavailable")
+  active = true
+  // Clear the 31 queue contexts, status and translation tables with the
+  // auto-incrementing SRAM port. Do not touch the preceding FW variables.
+  _write(0x410,scd+0x600)
+  i:int = 0x600
+  while i < 0x81c:
+    _write(0x418,0)
+    i += 4
+  bc:int = (dma+TABLE_PAGE*4096) >> 10
+  _prph(SCD_DRAM,bc)
+  _prph(0xa02e44,0)
+  _prph(SCD_ENABLE,0)
+  _prph(0xa02d0c,0x80000)
+  _prph(0xa02e48,agg & ~1)
+  _write(HBUS_WRPTR,0)
+  _prph(0xa02c68,0)
+  _write(0x410,scd+0x600)
+  _write(0x418,0)
+  _write(0x418,0x00400040)
+  // DQA command queue 0, FIFO 7, active, window-size limit 64.
+  _prph(0xa02d0c,0x017f001f)
+  _prph(SCD_ENABLE,1)
+  _prph(SCD_TXFACT,255)
+  _channels(0x80000008)
+  _write(0x1e98,retry | 2)
+  if _read_prph(SCD_DRAM) != bc: ret _fail("Intel byte count table rejected")
+  i = 0
+  while i < head:
+    _clear_page(i)
+    i += 1
+  _post()
+  running = true
+  report = "Intel command queue ready"
+  ret 0
+
+fn start(csr:int,dma:int,scd:int,next_index:int) -> int:
+  ret start_at(csr,dma,scd,next_index,0)
+
+// A synchronous firmware command uses one dedicated DMA page. It is never
+// overwritten while outstanding. The legacy TFD uses packed 6-byte TBs.
+fn send(now:int,cmd:int,src:int,bytes:int) -> int:
+  if !running: ret -1
+  if expected >= 0: ret _fail("Intel command already in flight")
+  if bytes < 0 || bytes > 4088 || (bytes > 0 && src == 0) || cmd < 0 || cmd > 0xffffff:
+    ret _fail("Invalid Intel host command")
+  header:int = 4
+  if (cmd & 0xff00) != 0: header = 8
+  else if cmd > 255: ret _fail("Intel legacy command has a version")
+  if _check() < 0: ret -1
+  address:int = arena+COMMAND_PAGE*4096
+  if bytes > 0:
+    if iwl_io.stage(address+header,src,bytes) != 0: ret _fail("Intel command copy failed")
+  total:int = bytes+header
+  idx:int = write_index
+  unsafe:
+    h:*u32 = iwl_io.cpu_ptr(address) as *u32
+    h[0] = ((cmd & 65535) | (idx << 16)) as u32
+    if header == 8: h[1] = (bytes | ((cmd >> 16) << 24)) as u32
+    t:*u32 = iwl_io.cpu_ptr(arena+QUEUE_PAGE*4096+idx*128) as *u32
+    i:int = 0
+    while i < 32:
+      t[i] = 0 as u32
+      i += 1
+    t[1] = address as u32
+    if total <= 20:
+      t[0] = 0x01000000 as u32
+      t[2] = (total << 4) as u32
+    else:
+      // The first 20 bytes are fetched separately on the legacy DMA engine.
+      second:int = address+20
+      t[0] = 0x02000000 as u32
+      t[2] = ((20 << 4) | ((second & 65535) << 16)) as u32
+      t[3] = ((second >> 16) | ((total-20) << 20)) as u32
+    bc:*u16 = iwl_io.cpu_ptr(arena+TABLE_PAGE*4096) as *u16
+    bc[idx] = 2 as u16
+    if idx < 64: bc[256+idx] = 2 as u16
+  expected = idx
+  pending_id = cmd & 65535
+  write_index = (idx+1) & 255
+  expires = now+2000
+  budget = 100000
+  _write(HBUS_WRPTR,write_index)
+  report = "Waiting for Intel command response"
+  ret 0
+
+fn _dispatch(page:int,bytes:int) -> int:
+  unsafe:
+    p:*u32 = (page+offset) as *u32
+    hdr:int = p[1] as int
+    ident = hdr & 65535
+    group_byte = (hdr >> 8) & 255
+    sequence = (hdr >> 16) & 65535
+  body = page+offset+8
+  size = bytes-4
+  count += 1
+  offset += (bytes+67) & ~63
+  if ident == 0x4fe: ret _fail("Intel radio above thermal limit")
+  if ident == 2: ret _fail("Intel firmware rejected a command")
+  // TX frame status carries a TX sequence, not our command sequence.
+  if (sequence & 0x8000) != 0 || ident == 0x1c: ret 1
+  if sequence != expected: ret _fail("Unexpected Intel command sequence")
+  if (group_byte & 0x40) != 0: ret _fail("Intel command failure flag")
+  if ident != pending_id:
+    // The long-header alias and legacy group share command numbers.
+    if ident >= 512 || pending_id >= 512 || (ident & 255) != (pending_id & 255):
+      ret _fail("Unexpected Intel command opcode")
+  ident = pending_id
+  expected = -1
+  report = "Intel command complete"
+  ret 2
+
+// One event per poll. The returned payload belongs to the current RX page
+// and remains valid until the next poll or stop. Traverse packed packets
+// before recycling a descriptor. Bound work even on empty completions.
+fn poll(now:int) -> int:
+  if !running: ret -1
+  body = 0
+  size = 0
+  if _check() < 0: ret -1
+  if expected >= 0:
+    budget -= 1
+    if now >= expires || budget <= 0: ret _fail("Intel command timed out")
+  closed:int = iwl_io.read_csr(iwl_io.cpu_ptr(arena),1024) & 4095
+  if closed >= 32 || ((closed-head) & 31) > ((posted-head) & 31):
+    ret _fail("Invalid Intel RX completion index")
+  left:int = 4
+  while head != closed && left > 0:
+    if offset < 4096:
+      page:int = iwl_io.cpu_ptr(arena+(3+head)*4096)
+      tag:int = iwl_io.read_csr(page,offset)
+      if tag != 0 && tag != 0x55550000:
+        bytes:int = tag & 0x3fff
+        if bytes < 4 || offset+bytes+4 > 4096: ret _fail("Malformed Intel RX packet")
+        ret _dispatch(page,bytes)
+    _clear_page(head)
+    head = (head+1) & 31
+    offset = 0
+    _post()
+    left -= 1
+  ret 0

@@ -1,5 +1,5 @@
 name = tezzos
-version = 0.1.15
+version = 0.1.16
 module_root = lib
 dep.sys = 0.1.0
 dep.serial = 0.1.0
@@ -30,6 +30,9 @@ dep.display = 0.1.0
 dep.wireless = 0.1.0
 dep.iwl8265 = 0.1.0
 dep.iwl_boot = 0.1.0
+dep.iwl_transport = 0.1.0
+dep.iwl_scan = 0.1.0
+dep.iwl_service = 0.1.0
 dep.iwl_io = 0.1.0
 dep.event = 0.1.0
 dep.frame = 0.1.0

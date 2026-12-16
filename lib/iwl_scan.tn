@@ -1,0 +1,222 @@
+// Intel 8265 API 36. Build one passive UMAC request. Never send probes,
+// even on channels marked active by the card. No credentials are collected.
+static let channels:[int;52]
+static let nchan:int
+static let station:[u8;6]
+static let have_station:bool
+static let names:[u8;1056]
+static let bands:[int;32]
+static let levels:[int;32]
+static let protected_net:[bool;32]
+static let keys:[int;32]
+static let found:int
+static let channel:int
+static let signal:int
+
+fn clear() -> int:
+  nchan = 0
+  have_station = false
+  found = 0
+  channel = 0
+  signal = 0
+  ret 0
+
+fn count() -> int: ret found
+fn frequency_count() -> int: ret nchan
+fn name(index:int) -> str:
+  if index < 0 || index >= found: ret ""
+  unsafe: ret (&names[index*33]) as str
+fn info(index:int,field:int) -> int:
+  if index < 0 || index >= found: ret 0
+  unsafe:
+    if field == 0: ret bands[index]
+    if field == 1: ret levels[index]
+    if protected_net[index]: ret 1
+  ret 0
+
+fn word(addr:int) -> int:
+  unsafe:
+    b:*u8 = addr as *u8
+    ret (b[0] as int) | ((b[1] as int) << 8)
+
+fn set16(addr:int,value:int) -> int:
+  unsafe:
+    b:*u8 = addr as *u8
+    b[0] = value as u8
+    b[1] = (value >> 8) as u8
+  ret 0
+
+fn set32(addr:int,value:int) -> int:
+  set16(addr,value)
+  ret set16(addr+2,value >> 16)
+
+// The extended NVM channel table has 51 positions. Keep the common
+// 2.4 GHz and 5 GHz ranges, excluding reserved and regional channels.
+fn regulatory(addr:int,len:int) -> int:
+  nchan = 0
+  channel = 0
+  if addr == 0 || len < 102: ret -1
+  i:int = 0
+  while i < 47:
+    ch:int = 0
+    if i < 13: ch = i+1
+    if i >= 14 && i <= 21: ch = 36+4*(i-14)
+    if i >= 30 && i <= 41: ch = 100+4*(i-30)
+    if i >= 42: ch = 149+4*(i-42)
+    if ch > 0 && (word(addr+2*i) & 1) != 0:
+      unsafe: channels[nchan] = ch
+      nchan += 1
+    i += 1
+  if nchan == 0: ret -1
+  ret 0
+
+fn has_address() -> bool: ret have_station
+
+// NVM section 11 carries the override in network byte order, one
+// 16-bit word into the section. An erased value selects the OTP address.
+fn override_address(ptr:int,len:int) -> int:
+  if ptr == 0 || len < 8: ret -1
+  unsafe:
+    b:*u8 = ptr as *u8
+    hi:int = ((b[2] as int) << 24) | ((b[3] as int) << 16) | ((b[4] as int) << 8) | (b[5] as int)
+    ret mac(hi,((b[6] as int) << 8) | (b[7] as int))
+
+fn mac(hi:int,lo:int) -> int:
+  have_station = false
+  if hi <= 0 || hi >= 0xffffffff || (hi & 0x1000000) != 0 || lo < 0 || lo >= 0xffffffff: ret -1
+  if (hi & 0xfffffff0) == 0xa5a5a5a0 || (lo & 0xfffffff0) == 0xa5a5a5a0: ret -1
+  if hi == 0x02ccaaFF && (lo & 65535) == 0xee00: ret -1
+  unsafe:
+    station[0] = (hi >> 24) as u8
+    station[1] = (hi >> 16) as u8
+    station[2] = (hi >> 8) as u8
+    station[3] = hi as u8
+    station[4] = (lo >> 8) as u8
+    station[5] = lo as u8
+  have_station = true
+  ret 0
+
+// Never reuse old channel flags, directed SSIDs or reserved bits from a
+// previous command. API 36 advertises 52 slots even for a shorter NVM list.
+fn _prepare(addr:int,capacity:int,required:int) -> bool:
+  if nchan == 0 || !have_station || addr == 0 || capacity < required: ret false
+  unsafe:
+    b:*u8 = addr as *u8
+    i:int = 0
+    while i < required:
+      b[i] = 0 as u8
+      i += 1
+  ret true
+
+fn config(addr:int,capacity:int) -> int:
+  if !_prepare(addr,capacity,88): ret -1
+  set32(addr,0x2ef09 | (nchan << 26))
+  set32(addr+4,3)
+  set32(addr+8,3)
+  set32(addr+12,0x0fff0fff)
+  set32(addr+24,0x5a2c6e0a)
+  unsafe:
+    b:*u8 = addr as *u8
+    i:int = 0
+    while i < 6:
+      b[28+i] = station[i]
+      i += 1
+    b[34] = 1 as u8
+    i = 0
+    while i < nchan:
+      b[36+i] = channels[i] as u8
+      i += 1
+  ret 88
+
+// v7 header, 52 channel records, v1 schedule/probe template and 20 SSIDs.
+fn request(addr:int,capacity:int) -> int:
+  if !_prepare(addr,capacity,1684): ret -1
+  set32(addr+8,2)
+  set16(addr+12,0x202c)
+  set32(addr+16,0x022c6e0a)
+  set32(addr+20,0x012c000a)
+  set32(addr+40,2)
+  unsafe:
+    b:*u8 = addr as *u8
+    b[45] = nchan as u8
+    i:int = 0
+    while i < nchan:
+      b[52+8*i] = channels[i] as u8
+      b[53+8*i] = 1 as u8
+      i += 1
+    b[466] = 1 as u8
+    // Even a passive scan has a valid wildcard management template.
+    set16(addr+478,26)
+    b[492] = 0x40 as u8
+    i = 0
+    while i < 6:
+      b[496+i] = 255 as u8
+      b[502+i] = station[i]
+      b[508+i] = 255 as u8
+      i += 1
+  ret 1684
+
+fn phy(addr:int,len:int) -> int:
+  channel = 0
+  signal = 0
+  if addr == 0 || len < 32: ret -1
+  if (word(addr) >> 8) > 20: ret -1
+  ch:int = word(addr+22)
+  unsafe:
+    i:int = 0
+    while i < nchan:
+      if channels[i] == ch: channel = ch
+      i += 1
+    b:*u8 = addr as *u8
+    i = 28
+    while i < 31:
+      power:int = b[i] as int
+      if power > 0 && power < 128 && (signal == 0 || power < signal): signal = power
+      i += 1
+  ret channel
+
+// Only publish complete, CRC-checked beacons and probe responses.
+// Keep untrusted SSID bytes out of terminal escape/control sequences.
+fn mpdu(addr:int,len:int) -> int:
+  if addr == 0 || len < 46 || channel == 0: ret 0
+  n:int = word(addr)
+  if n < 38 || n > len-8: ret 0
+  if (word(addr+4+n) & 3) != 3: ret 0
+  // Reject fragmented, protected and four-address management frames.
+  kind:int = word(addr+4) & 0x47ff
+  if kind != 0x80 && kind != 0x50: ret 0
+  if (word(addr+26) & 15) != 0: ret 0
+  key:int = word(addr+20) | (word(addr+22) << 16) | (word(addr+24) << 32)
+  if key == 0 || (key & 1) != 0: ret 0
+  unsafe:
+    b:*u8 = addr as *u8
+    pos:int = 40
+    ssid:int = 0
+    width:int = 0
+    while pos+2 <= n+4:
+      id:int = b[pos] as int
+      size:int = b[pos+1] as int
+      pos += 2
+      if pos+size > n+4: ret 0
+      if id == 0:
+        if ssid != 0 || size == 0 || size > 32 || (b[pos] as int) == 0: ret 0
+        ssid = pos
+        width = size
+      pos += size
+    if pos != n+4 || ssid == 0: ret 0
+    idx:int = 0
+    while idx < found && keys[idx] != key: idx += 1
+    if idx >= 32: ret 0
+    if idx == found: found += 1
+    keys[idx] = key
+    bands[idx] = channel
+    levels[idx] = 0-signal
+    protected_net[idx] = (word(addr+38) & 16) != 0
+    j:int = 0
+    while j < width:
+      c:int = b[ssid+j] as int
+      if c < 32 || c > 126: c = 63
+      names[idx*33+j] = c as u8
+      j += 1
+    names[idx*33+width] = 0 as u8
+  ret 1

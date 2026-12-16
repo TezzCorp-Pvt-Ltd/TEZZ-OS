@@ -1,6 +1,6 @@
 # TEZZOS boot and virtual filesystem
 
-TEZZOS 0.1.15 has two x64 loaders built from this repository. The Dell Latitude 5480 uses UEFI. Both loaders start the same TEZZ KERNAL. Neither modifies motherboard firmware.
+TEZZOS 0.1.16 has two x64 loaders built from this repository. The Dell Latitude 5480 uses UEFI. Both loaders start the same TEZZ KERNAL. Neither modifies motherboard firmware.
 
 ## Choose a boot path
 

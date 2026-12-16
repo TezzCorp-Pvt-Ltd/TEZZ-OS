@@ -70,6 +70,22 @@ def run(args, server):
             check_network("10.0.2.15", "RNDIS")
             guest.call("device_del", id="phone")
             guest.until(lambda: "RNDIS tether detached" in guest.log(), "USB removal")
+            # Recreate an Android mode switch while the OS has no active
+            # NIC. Exercise cancellation before waiting for a fresh identity.
+            guest.type("net off\n")
+            guest.until(lambda: "Network stop requested" in guest.log(), "stop before switch")
+            for attempt in range(2):
+                before = len(guest.log())
+                guest.type("net tether\n")
+                guest.type("net\n")
+                guest.until(lambda: "Waiting for Android USB networking" in guest.log()[before:], "USB wait")
+                if not attempt:
+                    guest.type("net off\n")
+                    guest.until(lambda: guest.log().count("Network stop requested") >= 2, "cancel wait")
+                    before = len(guest.log())
+                    guest.type("net\n")
+                    guest.until(lambda: "Ethernet disabled" in guest.log()[before:], "offline after cancellation")
+                    assert "Waiting for Android USB networking" not in guest.log()[before:]
             sleep(0.5)
             attach("replacement")
         guest.until(lambda: guest.log().count("DHCP lease acquired") >= 2, "new MAC lease")
@@ -103,7 +119,7 @@ def run(args, server):
             check_network("10.0.3.15", "82540EM")
         print(json.dumps({"status": "pass", "image_sha256": sha256(args.image.read_bytes()).hexdigest(),
                           "checks": ["USB RNDIS", "DHCP", "local HTTP", "Ethernet fallback"
-                                     if args.ethernet else "hotplug with changed MAC"]}, indent=2))
+                                     if args.ethernet else "USB wait, cancellation and hotplug with changed MAC"]}, indent=2))
         guest.call("quit")
         process.wait(timeout=5)
     finally:

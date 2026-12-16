@@ -410,12 +410,12 @@ const char *tezz_net_pci_str(void) { static char b[12]; fmt_pci((uint32_t)tezz_n
 int64_t tezz_wifi_present(void) { return tezz_wifi_info(0); }
 extern const char *TEZZ_ABI wireless__wifi_status(void);
 extern int64_t TEZZ_ABI wireless__radio_step(int64_t);
-extern int64_t TEZZ_ABI wireless__radio_prepare(void), TEZZ_ABI wireless__radio_stop(void);
+extern int64_t TEZZ_ABI wireless__radio_scan(void), TEZZ_ABI wireless__radio_stop(void);
 extern int64_t TEZZ_ABI wireless__radio_phase(void);
 int64_t tezz_wifi_phase(void){ return wireless__radio_phase(); }
 int64_t tezz_wifi_request(int64_t stop){
     if(tezz_recovery()) return -1;
-    return stop ? wireless__radio_stop() : wireless__radio_prepare();
+    return stop ? wireless__radio_stop() : wireless__radio_scan();
 }
 int64_t tezz_wifi_step(int64_t now){ return wireless__radio_step(now); }
 const char *tezz_wifi_status(void) { return wireless__wifi_status(); }

@@ -15,6 +15,21 @@ int main(void){
     RndisEndpoints e;
     assert(rndis_endpoints(config,sizeof(config),&e));
     assert(e.control==4 && e.in==3 && e.out==4 && e.in_size==512 && e.out_size==512);
+    assert(!e.notify);
+    uint8_t notifications[] = {
+        9,2,48,0,2,1,0,128,50,9,4,0,0,1,0xef,4,1,0,
+        7,5,0x83,3,8,0,9,9,4,1,0,2,10,0,0,0,
+        7,5,0x81,2,0,2,0,7,5,2,2,0,2,0
+    };
+    assert(rndis_endpoints(notifications,sizeof(notifications),&e));
+    assert(e.notify==7 && e.notify_size==8 && e.notify_interval==9);
+    notifications[20] = 0x81;
+    assert(!rndis_endpoints(notifications,sizeof(notifications),&e));
+    notifications[20] = 0x83;
+    notifications[22] = 128;
+    assert(rndis_endpoints(notifications,sizeof(notifications),&e) && !e.notify);
+    notifications[2] = 47;
+    assert(!rndis_endpoints(notifications,sizeof(notifications),&e));
     for(unsigned i=0; i<sizeof(config); ++i) assert(!rndis_endpoints(config,i,&e));
     config[14]=2;
     config[15]=2;

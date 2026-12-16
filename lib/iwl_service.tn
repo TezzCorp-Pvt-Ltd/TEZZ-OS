@@ -1,0 +1,264 @@
+// 8265 API 36. One outstanding command, fixed DMA ownership and bounded
+// work per desktop turn. Preserve calibration across INIT -> runtime only.
+import "iwl_io"
+import "iwl_transport"
+import "iwl_scan"
+
+static let active:bool
+static let stage:int
+static let limit:int
+static let note:str = ""
+static let calibration:[u8;65536]
+static let lengths:[int;32]
+static let db_count:int
+static let replay:int
+static let calibrated:bool
+static let finished:bool
+static let buffer:[u8;2048]
+static let stage_code:int
+static let last_cmd:int
+static let last_rx:int
+static let phy_defaults:int
+static let context:int
+static let bar:int
+
+fn status() -> str: ret note
+fn step_number() -> int: ret stage_code
+fn sent() -> int: ret last_cmd
+fn received() -> int: ret last_rx
+fn groups() -> int: ret db_count
+fn running() -> bool: ret active
+
+fn reset() -> int:
+  if active: ret -1
+  stage_code = 0
+  last_cmd = 0
+  last_rx = 0
+  db_count = 0
+  calibrated = false
+  finished = false
+  note = ""
+  unsafe:
+    i:int = 0
+    while i < 32:
+      lengths[i] = 0
+      i += 1
+  ret iwl_scan.clear()
+
+fn stop() -> int:
+  active = false
+  ret iwl_transport.stop()
+
+fn _error(msg:str) -> int:
+  note = msg
+  ret -1
+
+fn _buf() -> int:
+  unsafe: ret (&buffer[0]) as int
+
+fn _copy(dst:int,src:int,n:int) -> int:
+  unsafe:
+    d:*u8 = dst as *u8
+    s:*u8 = src as *u8
+    i:int = 0
+    while i < n:
+      d[i] = s[i]
+      i += 1
+  ret 0
+
+fn _db(index:int) -> int:
+  unsafe: ret (&calibration[index*2048]) as int
+
+fn _save(addr:int,len:int) -> int:
+  if len < 4: ret -1
+  kind:int = iwl_scan.word(addr)
+  size:int = iwl_scan.word(addr+2)
+  if size == 0: ret 0
+  if size > len-4 || size > 2044: ret -1
+  index:int = kind-1
+  if kind == 4 || kind == 5:
+    if size < 2: ret -1
+    group:int = iwl_scan.word(addr+4)
+    if kind == 4 && group < 8: index = group+2
+    else if kind == 5 && group < 22: index = group+10
+    else: ret -1
+  else if kind != 1 && kind != 2: ret 0
+  unsafe:
+    if lengths[index] == 0: db_count += 1
+    lengths[index] = size+4
+  ret _copy(_db(index),addr,size+4)
+
+fn _send(now:int,cmd:int,ptr:int,size:int) -> int:
+  stage_code = stage
+  last_cmd = cmd
+  if size <= 0 || iwl_transport.send(now,cmd,ptr,size) != 0: ret _error(iwl_transport.status())
+  ret 0
+
+// The caller verified the entire immutable container and both paging
+// section sizes. A final partial group is backed by 8 zero-filled pages.
+fn start(now:int,csr:int,dma:int,scd:int,next_rx:int,tail:int,runtime:bool,css:int,pages:int,defaults:int) -> int:
+  if active || css == 0 || pages == 0 || defaults == 0 || dma <= 0: ret _error("Missing Wi-Fi paging data")
+  if runtime && !calibrated: ret _error("Missing Wi-Fi calibration")
+  phy_defaults = defaults
+  bar = csr
+  stage = 1
+  if runtime: stage = 10
+  stage_code = stage
+  replay = 0
+  context = 0
+  limit = now+12000
+  note = "Setting up Intel firmware paging"
+  area:int = dma+292*4096
+  if iwl_io.stage(area,css,664) != 0 || iwl_io.stage(area+4096,pages,159744) != 0: ret _error("Wi-Fi paging copy failed")
+  if iwl_transport.start_at(csr,dma,scd,next_rx,tail) != 0: ret _error(iwl_transport.status())
+  active = true
+  p:int = _buf()
+  iwl_scan.set32(p,0x307)
+  iwl_scan.set32(p+4,15)
+  iwl_scan.set32(p+8,5)
+  iwl_scan.set32(p+12,area >> 12)
+  i:int = 0
+  while i < 32:
+    value:int = 0
+    if i < 5: value = (area >> 12)+1+8*i
+    iwl_scan.set32(p+16+i*4,value)
+    i += 1
+  ret _send(now,0x14f,p,144)
+
+fn _issue(now:int) -> int:
+  p:int = _buf()
+  unsafe:
+    i:int = 0
+    while i < 64:
+      buffer[i] = 0 as u8
+      i += 1
+  if stage == 2:
+    note = "Reading Intel channel permissions"
+    iwl_scan.set16(p+2,3)
+    iwl_scan.set16(p+6,102)
+    ret _send(now,0x88,p,8)
+  if stage == 6:
+    note = "Reading Intel station address"
+    iwl_scan.set16(p+2,11)
+    iwl_scan.set16(p+6,8)
+    ret _send(now,0x88,p,8)
+  if stage == 3 || stage == 11:
+    note = "Configuring antenna chains"
+    iwl_scan.set32(p,3)
+    ret _send(now,0x98,p,4)
+  if stage == 12:
+    note = "Restoring Intel calibration"
+    unsafe:
+      while replay < 32:
+        idx:int = replay
+        replay += 1
+        if lengths[idx] != 0: ret _send(now,0x6c,_db(idx),lengths[idx])
+    stage = 13
+  if stage == 4 || stage == 13:
+    note = "Configuring Intel radio"
+    iwl_scan.set32(p,0x330018)
+    _copy(p+4,phy_defaults,8)
+    ret _send(now,0x6a,p,12)
+  if stage == 14:
+    iwl_scan.set32(p,3)
+    iwl_scan.set32(p+4,16)
+    ret _send(now,0x9b,p,8)
+  if stage == 15:
+    note = "Enabling Intel command queues"
+    ret _send(now,0x500,p,4)
+  if stage == 16:
+    // DQA aux queue 1, auxiliary station 1, multicast FIFO 5.
+    iwl_io.write_csr(bar,0x460,0x100)
+    iwl_scan.set32(p,0x01080100)
+    iwl_scan.set32(p+4,0x40050001)
+    ret _send(now,0x1d,p,12)
+  if stage == 17:
+    note = "Adding auxiliary scan station"
+    iwl_scan.set16(p+2,65535)
+    iwl_scan.set32(p+4,4)
+    iwl_scan.set32(p+16,1)
+    iwl_scan.set32(p+32,0x04000000)
+    iwl_scan.set32(p+40,2)
+    ret _send(now,0x18,p,48)
+  if stage == 18:
+    iwl_scan.set32(p,context)
+    iwl_scan.set32(p+4,1)
+    iwl_scan.set32(p+16,0x101)
+    iwl_scan.set32(p+20,3)
+    iwl_scan.set32(p+24,0x1406)
+    ret _send(now,8,p,36)
+  if stage == 19:
+    note = "Configuring passive scan"
+    ret _send(now,0x10c,p,iwl_scan.config(p,2048))
+  if stage == 20:
+    note = "Listening for Wi-Fi beacons"
+    limit = now+10000
+    ret _send(now,0x10d,p,iwl_scan.request(p,2048))
+  ret _error("Invalid firmware command state")
+
+fn _reply(now:int,ptr:int,bytes:int) -> int:
+  if stage == 2:
+    if bytes < 110 || iwl_scan.word(ptr) != 0 || iwl_scan.word(ptr+2) != 102 || iwl_scan.word(ptr+4) != 3 || iwl_scan.word(ptr+6) != 0:
+      ret _error("Intel regulatory read failed")
+    if iwl_scan.regulatory(ptr+8,102) != 0: ret _error("No enabled Wi-Fi channels")
+    stage = 6
+    ret _issue(now)
+  if stage == 6:
+    // Some boards have no override. The caller uses the WFMP registers
+    // if this optional read is absent or the stored address is reserved.
+    if bytes >= 16 && iwl_scan.word(ptr) == 0 && iwl_scan.word(ptr+2) == 8 && iwl_scan.word(ptr+4) == 11 && iwl_scan.word(ptr+6) == 0:
+      iwl_scan.override_address(ptr+8,8)
+    stage = 3
+    ret _issue(now)
+  if stage == 4:
+    stage = 5
+    note = "Waiting for INIT calibration"
+    ret 0
+  if stage == 17:
+    if bytes < 4 || (iwl_scan.word(ptr) & 255) != 1: ret _error("Scan station rejected")
+  if stage == 18:
+    context += 1
+    if context < 3: ret _issue(now)
+  if stage == 20:
+    stage = 21
+    ret 0
+  if stage != 12: stage += 1
+  ret _issue(now)
+
+// 1 = stop and restart with runtime image, 2 = scan completed.
+fn poll(now:int) -> int:
+  if !active: ret -1
+  if now >= limit: ret _error("Wi-Fi firmware operation timed out")
+  i:int = 0
+  while i < 8:
+    event:int = iwl_transport.poll(now)
+    if event < 0: ret _error(iwl_transport.status())
+    if event == 0: break
+    id:int = iwl_transport.opcode()
+    last_rx = id
+    ptr:int = iwl_transport.packet()
+    bytes:int = iwl_transport.length()
+    if event == 2:
+      if _reply(now,ptr,bytes) != 0: ret -1
+    else if id < 512:
+      id = id & 255
+      if stage == 4 || stage == 5:
+        if id == 0x6b && _save(ptr,bytes) < 0: ret _error("Invalid calibration record")
+        if id == 4: calibrated = true
+      if stage == 20 || stage == 21:
+        if id == 0xc0: iwl_scan.phy(ptr,bytes)
+        if id == 0xc1: iwl_scan.mpdu(ptr,bytes)
+        if id == 15:
+          if bytes < 8 || iwl_scan.word(ptr) != 0 || iwl_scan.word(ptr+2) != 0 || (iwl_scan.word(ptr+6) & 255) != 1:
+            ret _error("Intel scan aborted")
+          finished = true
+    i += 1
+  if stage == 5 && calibrated:
+    unsafe:
+      if lengths[0] == 0 || lengths[1] == 0: ret _error("Incomplete calibration records")
+    note = "Calibration complete"
+    ret 1
+  if stage == 21 && finished:
+    note = "Passive scan complete / run wifi"
+    ret 2
+  ret 0

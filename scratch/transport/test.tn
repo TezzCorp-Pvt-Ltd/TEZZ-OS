@@ -1,0 +1,80 @@
+import "iwl_transport"
+import "iwl_io"
+
+fn run() -> int:
+  iwl_io.setup()
+  if iwl_transport.start(0x1000,0x100000,0x800000,0) != -1: ret 1
+  if iwl_transport.start(0x1000,0x100000,0x817080,25) != -1: ret 2
+  if iwl_transport.start_at(0x1000,0x100000,0x817080,1,128) != -1: ret 30
+  iwl_io.emit(0,128,8,0x80000068,7)
+  if iwl_transport.start_at(0x1000,0x100000,0x817080,1,128) != 0: ret 3
+  if !iwl_io.valid(): ret 4
+  if iwl_transport.poll(0) != 1 || iwl_transport.opcode() != 0x68: ret 5
+  if iwl_transport.length() != 4 || iwl_io.read_csr(iwl_transport.packet(),0) != 7: ret 6
+  if iwl_transport.poll(1) != 0 || iwl_transport.read_index() != 1: ret 7
+  // 257 commands cross both RX and TX wrap boundaries. Each response is
+  // preceded by an unsolicited notification in the same receive buffer.
+  data:[u32;1022]
+  data[0] = 0x12345678 as u32
+  src:int = 0
+  unsafe: src = (&data[0]) as int
+  i:int = 0
+  while i < 257:
+    if iwl_transport.send(i,0x88,src,8) != 0 || iwl_transport.pending() != 1: ret 8
+    tx:int = i & 255
+    if iwl_io.read_csr(0x1000,0x460) != ((i+1)&255): ret 9
+    if iwl_io.word(291,0) != ((tx<<16) | 0x88) || iwl_io.word(291,1) != 0x12345678: ret 10
+    if iwl_io.word(35,tx*32) != 0x1000000 || iwl_io.word(35,tx*32+1) != 0x223000: ret 11
+    if iwl_io.word(35,tx*32+2) != 192: ret 12
+    rx:int = (i+1)&31
+    iwl_io.emit(rx,0,4,0x8000006b,0)
+    iwl_io.emit(rx,64,8,(tx<<16)|0x88,i)
+    if iwl_transport.poll(i) != 1 || iwl_transport.pending() != 1: ret 13
+    if iwl_transport.poll(i) != 2 || iwl_transport.pending() != 0: ret 14
+    if iwl_io.read_csr(iwl_transport.packet(),0) != i: ret 15
+    if iwl_transport.poll(i) != 0 || iwl_io.word(3+rx,16) != 0: ret 16
+    i += 1
+  if !iwl_io.valid() || iwl_transport.received() != 515: ret 17
+  if iwl_transport.send(300,0x020307,src,4088) != 0: ret 18
+  if iwl_io.word(291,0) != 0x10307 || iwl_io.word(291,1) != 0x02000ff8: ret 19
+  if iwl_io.word(35,32) != 0x2000000 || iwl_io.word(35,34) != 0x30140140 || iwl_io.word(35,35) != 0xfec00022: ret 20
+  if iwl_transport.poll(2299) != 0 || iwl_transport.poll(2300) != -1: ret 21
+  iwl_transport.stop()
+  if !iwl_io.idle(): ret 22
+  iwl_io.setup()
+  if iwl_transport.start(0x1000,0x100000,0x817080,0) != 0: ret 23
+  if iwl_transport.send(0,0x88,0,0) != 0: ret 24
+  iwl_io.emit(0,0,4,0x10088,0)
+  if iwl_transport.poll(1) != -1: ret 25
+  iwl_transport.stop()
+  iwl_io.setup()
+  if iwl_transport.start(0x1000,0x100000,0x817080,0) != 0: ret 26
+  iwl_io.emit(0,0,4093,0x80000001,0)
+  if iwl_transport.poll(1) != -1: ret 27
+  iwl_transport.stop()
+  iwl_io.setup()
+  if iwl_transport.start(0x1000,0x100000,0x817080,0) != 0: ret 28
+  iwl_io.closed(25)
+  if iwl_transport.poll(1) != -1: ret 29
+  iwl_transport.stop()
+  iwl_io.setup()
+  if iwl_transport.start(0x1000,0x100000,0x817080,0) != 0: ret 31
+  iwl_io.emit(0,0,8,0x800004fe,100)
+  if iwl_transport.poll(1) != -1 || iwl_transport.ready(): ret 32
+  iwl_transport.stop()
+  iwl_io.setup()
+  if iwl_transport.start(0x1000,0x100000,0x817080,0) != 0: ret 33
+  iwl_io.write_csr(0x1000,0x24,0xa5a5a5a2)
+  if iwl_transport.poll(1) != -1: ret 34
+  iwl_transport.stop()
+  // Lost MAC access must not trigger writes to inaccessible peripherals.
+  if iwl_io.idle(): ret 35
+  ret 0
+
+fn main() -> int:
+  result:int = run()
+  if result != 0:
+    say "Intel transport test failure ",result," ",iwl_transport.status()
+    ret result
+  say "Intel 8265 command transport passed"
+  ret 0

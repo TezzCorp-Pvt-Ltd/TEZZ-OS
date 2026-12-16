@@ -586,7 +586,7 @@ fn _cmd_help() -> int:
   vga.set_color(COLOR_WHITE, COLOR_BLACK)
   vga.print("  wifi [cmd]  ")
   vga.set_color(g_fg, g_bg)
-  vga.print("Status, check, prepare, init or off (Intel 8265 diagnostics)\n")
+  vga.print("Status, scan, check, prepare, init or off (Intel 8265)\n")
   vga.print("  battery     Show battery detection and charge sources\n")
   vga.print("  usb         Show xHCI devices, phone mode and input counters\n")
   vga.print("  usb rescan  Retry mice, media phones and failed devices\n")
@@ -629,12 +629,12 @@ fn _cmd_version() -> int:
   vga.set_color(COLOR_WHITE, COLOR_BLACK)
   vga.print(" version ")
   vga.set_color(COLOR_LIGHT_GREEN, COLOR_BLACK)
-  vga.print("0.1.15")
+  vga.print("0.1.16")
   vga.print("\n")
   vga.set_color(g_fg, g_bg)
   vga.print("  Architecture : x86_64\n")
   vga.print("  Built with   : TezzNative v1.0.0\n")
-  vga.print("  Kernel       : TEZZ KERNAL v0.1.15\n")
+  vga.print("  Kernel       : TEZZ KERNAL v0.1.16\n")
   vga.print("  Boot         : ")
   vga.print(boot_status.name())
   vga.print("\n")
@@ -788,14 +788,14 @@ fn _cmd_neofetch() -> int:
   vga.set_color(COLOR_WHITE, COLOR_BLACK)
   vga.print("   OS: ")
   vga.set_color(COLOR_LIGHT_GREEN, COLOR_BLACK)
-  vga.print("TEZZOS 0.1.15\n")
+  vga.print("TEZZOS 0.1.16\n")
 
   vga.set_color(COLOR_LIGHT_CYAN, COLOR_BLACK)
   vga.print("  ╚══██╔══╝██╔════╝╚══███╔╝╚══███╔╝")
   vga.set_color(COLOR_WHITE, COLOR_BLACK)
   vga.print("   Kernel: ")
   vga.set_color(COLOR_LIGHT_GREEN, COLOR_BLACK)
-  vga.print("TEZZ KERNAL v0.1.15\n")
+  vga.print("TEZZ KERNAL v0.1.16\n")
 
   vga.set_color(COLOR_LIGHT_CYAN, COLOR_BLACK)
   vga.print("     ██║   █████╗    ███╔╝   ███╔╝ ")
@@ -1855,22 +1855,48 @@ fn _cmd_usb(arg:str) -> int:
       else:
         vga.print("stopped at stage ")
         vga.print_int(stage)
+      cls:int = tezz_usb_info(1280+port)
+      if cls > 0:
+        vga.print("  IF ")
+        vga.print_hex(cls,6)
       err:int = tezz_usb_info(768+port)
       if err > 0:
         vga.print("  last error ")
         vga.print_int(err)
     port += 1
+  if tezz_usb_info(21) > 0:
+    vga.print("\nLast USB network: ")
+    if tezz_usb_info(23) == 2: vga.print("NCM")
+    else: vga.print("RNDIS")
+    vga.print(" port ")
+    vga.print_int(tezz_usb_info(21))
+    vga.print(" VID/PID ")
+    vga.print_hex(tezz_usb_info(22),8)
+    vga.print(" probe ")
+    vga.print_int(tezz_usb_info(26))
+    vga.print(" USB completion ")
+    vga.print_int(tezz_usb_info(27))
+    if tezz_usb_info(23) == 1:
+      vga.print("\nRNDIS stage ")
+      vga.print_int(tezz_usb_info(24))
+      vga.print(" response ")
+      vga.print_hex(tezz_usb_info(25),8)
   vga.print("\n")
   ret 0
 
 fn _cmd_wifi(command:str, argument:str) -> int:
+  if _str_eq(command, "scan") != 0:
+    if g_windowed == 0:
+      vga.print("Use Terminal on the normal desktop for scanning.\n")
+      ret 1
+    ret hw.scan_wifi()
   if _str_eq(command, "check") != 0: ret hw.check_wifi()
   if _str_eq(command, "prepare") != 0: ret hw.prepare_wifi(false)
   if _str_eq(command, "init") != 0: ret hw.test_wifi_firmware()
   if _str_eq(command, "off") != 0: ret hw.prepare_wifi(true)
   if _str_len(command) == 0 || _str_eq(command, "status") != 0: ret hw.print_wifi()
   hw.print_wifi()
-  vga.print("Wi-Fi scan and join unavailable. Plug in Ethernet and run net connect.\n")
+  vga.print("Use wifi scan for discovery. Joining is unavailable.\n")
   ret 1
 
 fn _cmd_bt(command:str, argument:str) -> int:
@@ -1966,6 +1992,8 @@ fn _ipv4(value:int) -> int:
 
 fn _network() -> int:
   state:int = tezz_net_info(0)
+  if tezz_net_info(8) > 0: vga.print("Waiting for Android USB networking.\n")
+  if tezz_net_info(8) < 0 && tezz_usb_info(14) != 1: vga.print("USB wait expired. Run usb for the last network mode.\n")
   if state == 4:
     if tezz_usb_info(14) == 1: vga.print("USB phone ready. Run net tether.\n")
     else if tezz_usb_info(18) > 0: vga.print("USB media configured. Enable tethering on the phone.\n")
@@ -2068,18 +2096,13 @@ fn _dispatch(line:str) -> int:
       if action == 0 || has_arg2 != 0:
         vga.print("Use net, net tether, net connect or net off.\n")
         ret 1
-      if action == 3 && tezz_usb_info(14) != 1:
-        if tezz_usb_info(18) > 0:
-          vga.print("USB media configured. Unlock Android and turn on USB tethering.\n")
-          vga.print("After switching, run usb rescan, wait, then net tether.\n")
-        else:
-          vga.print("No RNDIS or NCM interface. Run usb to check device configuration.\n")
-          if tezz_usb_info(11) > 0: vga.print("Past USB timeout. Retry usb rescan once the phone reconnects.\n")
-        ret 1
       if g_windowed == 0 || tezz_net_request(action) != 0:
         vga.print("Use Terminal in normal desktop mode for Ethernet.\n")
         ret 1
       if action == 1: vga.print("Ethernet requested. Connect the cable and run net for DHCP status.\n")
+      else if action == 3 && tezz_usb_info(14) != 1:
+        vga.print("No RNDIS or NCM interface yet. Waiting 30 seconds.\n")
+        vga.print("Enable USB tethering now. Run net to check or net off to cancel.\n")
       else if action == 3: vga.print("USB tether requested. Run net for DHCP status.\n")
       else: vga.print("Network stop requested.\n")
       ret 0

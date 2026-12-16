@@ -1,0 +1,99 @@
+import "../lib/iwl_scan.tn"
+
+static let data:[u8;1685]
+
+fn fill(value:int) -> int:
+  unsafe:
+    i:int = 0
+    while i < 1685:
+      data[i] = value as u8
+      i += 1
+    ret (&data[0]) as int
+
+fn command_test() -> int:
+  iwl_scan.clear()
+  p:int = fill(0)
+  if iwl_scan.regulatory(p,102) != -1: ret 1
+  // Only valid NVM slots within the supported channel ranges are used.
+  iwl_scan.set16(p,1)
+  iwl_scan.set16(p+26,1)
+  iwl_scan.set16(p+28,1)
+  iwl_scan.set16(p+44,1)
+  iwl_scan.set16(p+60,1)
+  iwl_scan.set16(p+92,1)
+  iwl_scan.set16(p+94,1)
+  if iwl_scan.regulatory(p,101) != -1: ret 2
+  if iwl_scan.regulatory(p,102) != 0 || iwl_scan.frequency_count() != 4: ret 3
+  if iwl_scan.mac(0x02ccaaff,0xee00) != -1 || iwl_scan.mac(0x03112233,0x4455) != -1: ret 4
+  if iwl_scan.config(p,88) != -1 || iwl_scan.request(p,1684) != -1: ret 5
+  if iwl_scan.mac(0x02112233,0x4455) != 0: ret 6
+  fill(255)
+  if iwl_scan.config(p,87) != -1 || iwl_scan.request(p,1683) != -1: ret 7
+  if iwl_scan.config(p,88) != 88: ret 8
+  if iwl_scan.word(p) != 0xef09 || iwl_scan.word(p+2) != 0x1002: ret 9
+  if iwl_scan.word(p+28) != 0x1102 || iwl_scan.word(p+32) != 0x5544: ret 10
+  if iwl_scan.word(p+34) != 1 || iwl_scan.word(p+36) != 0x2401 || iwl_scan.word(p+38) != 0xa564: ret 11
+  if iwl_scan.word(p+87) != 0xff00: ret 12
+  fill(255)
+  if iwl_scan.request(p,1684) != 1684: ret 13
+  if iwl_scan.word(p+12) != 0x202c || iwl_scan.word(p+44) != 0x0400: ret 14
+  if iwl_scan.word(p+52) != 0x101 || iwl_scan.word(p+76) != 0x1a5: ret 15
+  if iwl_scan.word(p+464) != 0 || iwl_scan.word(p+466) != 1: ret 16
+  if iwl_scan.word(p+478) != 26 || iwl_scan.word(p+492) != 0x40: ret 17
+  if iwl_scan.word(p+502) != 0x1102 || iwl_scan.word(p+506) != 0x5544: ret 18
+  if iwl_scan.word(p+1683) != 0xff00: ret 19
+  ret 0
+
+fn frame_test() -> int:
+  p:int = fill(0)
+  iwl_scan.set16(p+22,36)
+  iwl_scan.set32(p+28,0x00372f00)
+  if iwl_scan.phy(p,31) != -1: ret 20
+  if iwl_scan.phy(p,68) != 36: ret 21
+  fill(0)
+  iwl_scan.set16(p,42)
+  iwl_scan.set16(p+4,0x80)
+  iwl_scan.set32(p+20,0x11223302)
+  iwl_scan.set16(p+38,16)
+  iwl_scan.set16(p+40,0x0400)
+  iwl_scan.set32(p+42,0x741b6554)
+  iwl_scan.set16(p+46,1)
+  if iwl_scan.mpdu(p,50) != 0: ret 22
+  iwl_scan.set16(p+46,3)
+  if iwl_scan.mpdu(p,49) != 0 || iwl_scan.mpdu(p,50) != 1: ret 23
+  if iwl_scan.count() != 1 || iwl_scan.info(0,0) != 36 || iwl_scan.info(0,1) != -47 || iwl_scan.info(0,2) != 1: ret 24
+  unsafe:
+    text:*u8 = iwl_scan.name(0) as *u8
+    if (text[2] as int) != 63 || (text[4] as int) != 0: ret 25
+  // One BSSID receives one entry, even when a subsequent response arrives.
+  iwl_scan.set16(p+4,0x50)
+  iwl_scan.set16(p+38,0)
+  if iwl_scan.mpdu(p,50) != 1 || iwl_scan.count() != 1 || iwl_scan.info(0,2) != 0: ret 26
+  iwl_scan.set16(p+40,0x0500)
+  if iwl_scan.mpdu(p,50) != 0: ret 27
+  iwl_scan.set16(p+40,0x0400)
+  iwl_scan.set16(p,45)
+  iwl_scan.set16(p+46,0x0100)
+  iwl_scan.set16(p+49,3)
+  if iwl_scan.mpdu(p,53) != 0: ret 28
+  iwl_scan.set16(p,42)
+  iwl_scan.set16(p+46,3)
+  i:int = 1
+  while i < 32:
+    iwl_scan.set16(p+24,i)
+    if iwl_scan.mpdu(p,50) != 1: ret 29
+    i += 1
+  iwl_scan.set16(p+24,32)
+  if iwl_scan.mpdu(p,50) != 0 || iwl_scan.count() != 32: ret 30
+  iwl_scan.clear()
+  if iwl_scan.count() != 0 || iwl_scan.mpdu(p,50) != 0: ret 31
+  ret 0
+
+fn main() -> int:
+  result:int = command_test()
+  if result == 0: result = frame_test()
+  if result != 0:
+    say "Intel 8265 scan fixture failed ",result
+    ret result
+  say "Intel 8265 scan command and RX fixtures passed"
+  ret 0

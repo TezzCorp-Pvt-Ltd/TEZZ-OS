@@ -14,6 +14,7 @@ extern fn tezz_terminal_tick(focused:int) -> int
 extern fn tezz_desktop_restart() -> int
 extern fn tezz_calendar() -> int
 extern fn tezz_battery(now:int) -> int
+extern fn tezz_desktop_micros() -> int
 extern fn tezz_phone() -> int
 extern fn tezz_take_wired_request() -> int
 extern fn tezz_link() -> int
@@ -59,6 +60,7 @@ struct Desktop:
     net_popup:bool
     net_choice:int
     wifi_details:bool
+    usb_wait_state:int
     wifi_phase:int
     mouse_epoch:int
     mouse_attaches:int
@@ -248,9 +250,20 @@ fn service_network(now:int) -> int:
             snapshot[0] = 4
             ret 0
         action:int = tezz_take_wired_request()
-        if action == 3:
-            if tezz_phone() == 1: _wired_enable(true)
-        else if action != 0: _wired_enable(action == 1)
+        // Android detaches its media function before presenting a new
+        // network device. Keep the request across that gap without
+        // starting the wired NIC or disturbing an existing lease.
+        if action == 3: snapshot[8] = now+30000
+        else if action != 0:
+            snapshot[8] = 0
+            _wired_enable(action == 1)
+        if snapshot[8] > 0:
+            if now >= snapshot[8]:
+                snapshot[8] = -1
+                tezz_network_log("USB tether request expired")
+            else if tezz_phone() == 1:
+                _wired_enable(true)
+                snapshot[8] = 0
         tezz_wifi_step(now)
         want:bool = bare_net.is_enabled()
         stage:int = tezz_nic_step(want as int)
@@ -289,7 +302,9 @@ fn _terminal_damage(desktop:*Desktop, change:int) -> int:
 fn desktop_tick(desktop:*Desktop, now:int) -> int:
     unsafe:
         phase:int = tezz_wifi_phase()
-        if desktop[0].wifi_phase != phase:
+        network:*int = tezz_network_snapshot()
+        if desktop[0].wifi_phase != phase || desktop[0].usb_wait_state != network[8]:
+            desktop[0].usb_wait_state = network[8]
             desktop[0].wifi_phase = phase
             if desktop[0].net_popup && toggle_net_popup(desktop,true) < 0: ret -1
         epoch:int = tezz_mouse_changes()
@@ -423,7 +438,14 @@ fn _network_action(desktop:*Desktop, choice:int) -> int:
             desktop[0].wifi_details = !desktop[0].wifi_details
         else if choice == 1:
             if tezz_recovery() == 0:
-                _wired_enable(tezz_link() == 6 || !bare_net.is_enabled())
+                netstate:*int = tezz_network_snapshot()
+                if netstate[8] > 0:
+                    netstate[8] = 0
+                else if tezz_phone() == 2 && !bare_net.is_enabled():
+                    netstate[8] = (tezz_desktop_micros()/1000)+30000
+                else:
+                    netstate[8] = 0
+                    _wired_enable(tezz_link() == 6 || !bare_net.is_enabled())
                 if _task_damage(desktop) < 0: ret -1
         else:
             toggle_net_popup(desktop,false)
@@ -798,14 +820,14 @@ fn desktop_paint(desktop:*Desktop, clip:*TzRect) -> int:
             why:str = "Wi-Fi unavailable"
             if tezz_wifi_present() != 0:
                 radio = tezz_wifi_adapter()
-                why = "Scanning and joining unavailable"
+                why = "Details for scan status. Joining unavailable."
             if desktop[0].wifi_details:
                 if tezz_wifi_present() != 0: radio = tezz_wifi_pci_str()
                 else: radio = "Hardware check"
                 why = tezz_wifi_status()
                 phase:int = tezz_wifi_phase()
                 if phase >= 0 && tezz_recovery() == 0:
-                    option:str = "Prepare (P)"
+                    option:str = "Scan (P)"
                     if phase > 0: option = "Stop (P)"
                     if _fill(screen,clip,TzRect{x:pop.x+154,y:pop.y+46,w:99,h:27},0x2364C7) < 0: ret -1
                     if _text_c(screen,clip,pop.x+167,pop.y+52,option,0xF4FAFF,12) < 0: ret -1
@@ -836,7 +858,14 @@ fn desktop_paint(desktop:*Desktop, clip:*TzRect) -> int:
                     action = "Enable USB"
                     eth_state = "Phone ready"
             if desktop[0].phone == 2 && !bare_net.is_enabled():
-                eth_state = "USB media ready. Enable tethering on Android."
+                eth_state = "Phone in media mode. Turn on USB tethering."
+                action = "Wait for USB"
+            netstate:*int = tezz_network_snapshot()
+            if netstate[8] > 0:
+                eth_state = "Waiting for Android USB networking..."
+                action = "Cancel wait"
+            else if netstate[8] < 0 && desktop[0].phone != 1 && desktop[0].link != 3:
+                eth_state = "USB wait expired. Check usb in Terminal."
             if tezz_recovery() != 0: action = "Safe mode"
             if desktop[0].link == 3 && bare_net.is_enabled():
                 if _text_c(screen,clip,pop.x+22,pop.y+196,"IP",0xBACBDC,12) < 0: ret -1

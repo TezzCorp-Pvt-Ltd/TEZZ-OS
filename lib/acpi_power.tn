@@ -9,6 +9,13 @@ static let tables:int
 static let devices:int
 static let absent:int
 static let snapshot:int
+static let dell_dsdt:int
+static let dell_length:int
+static let dell_lock:int
+
+fn dell_table() -> int: ret dell_dsdt
+fn dell_bytes() -> int: ret dell_length
+fn global_lock() -> int: ret dell_lock
 
 fn table_count() -> int: ret tables
 fn device_count() -> int: ret devices
@@ -201,6 +208,55 @@ fn _table(addr:int,signature:int) -> int:
   if length < 36 || !_valid(addr,length): ret 0
   ret length
 
+// Latitude 5480 profile. The EC fields require the ACPI global lock.
+// Accept only a real, aligned FACS in firmware NVS, with a matching PM1
+// release register. Never treat arbitrary firmware RAM as a lock.
+fn _dell(fadt:int,size:int,dsdt:int,length:int) -> int:
+  if size < 90 || length < 256 || length > 524288: ret 0
+  if _le(dsdt+10,4) != 0x4c4c4544 || _le(dsdt+16,4) != 0x33584243: ret 0
+  if _le(fadt+64,4) != 0x1804 || _le(fadt+68,4) != 0 || _le(fadt+89,1) != 2: ret 0
+  facs:int = 0
+  if size >= 140: facs = _le(fadt+132,8)
+  if facs == 0: facs = _le(fadt+36,4)
+  if (facs & 63) != 0 || !_mapped(facs,64): ret 0
+  if _le(facs+offset,4) != 0x53434146 || _le(facs+offset+4,4) != 64: ret 0
+  unsafe:
+    records:*int = memory as *int
+    i:int = 0
+    while i < entries:
+      if records[i] != 0:
+        region:*int = records[i] as *int
+        if region[2] == 3 && region[0] >= 0 && region[0] <= facs && region[1] >= facs-region[0]+64:
+          dell_dsdt = dsdt
+          dell_length = length
+          dell_lock = facs + offset + 16
+          ret 1
+      i += 1
+  ret 0
+
+// A single complete Dell EC sample, in order from power_ec.c.
+// Cross-check pack presence, stable high bytes, and nominal mAh*mV
+// against SMBIOS mWh. Design capacity is never used as full charge.
+fn dell_sample(values:*int,design_mwh:int) -> int:
+  unsafe:
+    if values[0] != values[15] || (values[0] & 10) != 2: ret -10
+    if values[1] != values[14] || values[1] > 1: ret -11
+    if values[2] != values[13] || (values[2] & 3) == 3 || values[2] > 7: ret -12
+    if values[3] != values[5]: ret -13
+    left:int = values[4] + values[3]*256
+    full:int = values[6] + values[7]*256
+    design:int = values[8] + values[9]*256
+    nominal:int = values[10] + values[11]*256
+    volts:int = values[12]*256
+    if nominal < 5000 || nominal > 22000 || volts < 3000 || volts > 25000: ret -14
+    if full < 1 || full > 30000 || left > full || design < 100 || design > 30000: ret -15
+    measured:int = (nominal*design + 500)/1000
+    if design_mwh <= 0 || measured*100 < design_mwh*90 || measured*100 > design_mwh*110: ret -16
+    reading:int = 256 + (100*left + full/2)/full
+    if (values[2] & 1) != 0: reading += 1024
+    if (values[2] & 2) != 0: reading += 512
+    ret reading
+
 fn _root(addr:int,stride:int) -> int:
   signature:int = 0x54445358 // XSDT
   if stride == 4: signature = 0x54445352
@@ -215,8 +271,10 @@ fn _root(addr:int,stride:int) -> int:
       dsdt:int = 0
       if length >= 148: dsdt = _le(child+offset+140,8)
       if dsdt == 0: dsdt = _le(child+offset+40,4)
-      length = _table(dsdt,0x54445344)
-      if length != 0: _aml(dsdt+offset+36,dsdt+offset+length)
+      aml_bytes:int = _table(dsdt,0x54445344)
+      if aml_bytes != 0:
+        _dell(child+offset,length,dsdt+offset,aml_bytes)
+        _aml(dsdt+offset+36,dsdt+offset+aml_bytes)
     else:
       length = _table(child,0x54445353) // SSDT
       if length != 0: _aml(child+offset+36,child+offset+length)
@@ -228,6 +286,9 @@ fn probe(rsdp:int,map:int,count:int,direct:int) -> int:
   devices = 0
   absent = 0
   snapshot = 0
+  dell_dsdt = 0
+  dell_length = 0
+  dell_lock = 0
   memory = map
   entries = count
   offset = direct

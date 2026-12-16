@@ -40,7 +40,7 @@ typedef struct { Trb *trbs; unsigned index, cycle; } Ring;
 typedef struct {
     _Alignas(PAGE) uint32_t input[33 * 16];
     _Alignas(PAGE) uint32_t output[32 * 16];
-    _Alignas(1024) Trb command[RING_SIZE], interrupt[RING_SIZE], bulk_out[RING_SIZE];
+    _Alignas(1024) Trb command[RING_SIZE], interrupt[RING_SIZE], bulk_out[RING_SIZE], notify[RING_SIZE];
     _Alignas(64) uint8_t descriptor[2048], report[64];
 } DeviceMemory;
 typedef struct {
@@ -50,11 +50,13 @@ typedef struct {
     DeviceMemory device[DEVICES];
 } Dma;
 typedef struct {
-    Ring command, interrupt, bulk_out;
+    Ring command, interrupt, bulk_out, notify;
     DeviceMemory *memory;
     uint64_t transfer;
     unsigned slot, port, speed, endpoint, packet, interval, protocol, interface;
     unsigned bulk_out_ep, bulk_out_packet, boot_proto;
+    unsigned notify_ep, notify_packet, notify_interval;
+    uint64_t notify_transfer;
     uint64_t msc_sectors;
     uint8_t keyboard[8];
     int buttons;
@@ -86,6 +88,24 @@ static uint8_t mouse_port[256], last_error[256], recoveries[256];
 static unsigned rescan_requested;
 static int boot_scan;
 static uint32_t device_ids[256];
+static uint32_t first_interface[256], rndis_status[256];
+static uint8_t rndis_stage[256];
+/* A phone which falls back to MTP after a failed tether attempt clears
+   the live port record. Keep its last network-mode result until replaced. */
+static struct {
+    unsigned port, id, mode, step, status, stage, cc;
+} last_network;
+
+static void record_network(const Device *dev){
+    unsigned port = dev->port;
+    last_network.port = port;
+    last_network.id = device_ids[port];
+    last_network.mode = dev->protocol == NCM ? 2 : 1;
+    last_network.step = rndis_stage[port];
+    last_network.status = rndis_status[port];
+    last_network.stage = probe_stage[port];
+    last_network.cc = last_error[port];
+}
 
 /* One cooperative root-hub worker. Only the foreground dispatches events.
    Boot and explicit filesystem requests may still wait synchronously. */
@@ -101,7 +121,7 @@ static struct {
     int stopped;
     Trb late;
 } aborting;
-static struct { uint64_t setup, data, status; } ep0;
+static struct { uint64_t setup, data, status; unsigned port; } ep0;
 static struct {
     unsigned type;
     uint64_t parameter;
@@ -135,11 +155,17 @@ static unsigned msc_tag, msc_probe_idx;
 static int msc_active_dev = -1;
 
 static void dispatch_event(const Trb *message);
+static unsigned root_port(unsigned port);
 
 _Static_assert(sizeof(Trb) == 16 && sizeof(Segment) == 16, "xHCI ring layout");
 
 static uint32_t read32(const uint8_t *base, unsigned offset){
     return *(const volatile uint32_t *)(base + offset);
+}
+
+static int connection_changed(unsigned port){
+    uint32_t status = read32(operational,root_port(port));
+    return (status & (PORT_CONNECTED | PORT_CONNECT_CHANGE)) != PORT_CONNECTED;
 }
 
 static void write32(uint8_t *base, unsigned offset, uint32_t value){
@@ -316,9 +342,11 @@ static int control(Device *dev, unsigned type, unsigned request, unsigned value,
         ep0.data = enqueue(&dev->command,physical(dev->memory->descriptor),length,(DATA << TYPE_SHIFT) | (read << 16));
     }
     ep0.status = enqueue(&dev->command,0,0,(STATUS << TYPE_SHIFT) | IOC | (read ? 0 : (1u << 16)));
+    ep0.port = dev->port;
     ring_doorbell(dev->slot,1);
     int code = completion_ms(TRANSFER_EVENT,ep0.status,0,600);
     ep0.status = 0;
+    ep0.port = 0;
     if(code != SUCCESS) last_error[dev->port] = code ? code : 255;
     return code == SUCCESS;
 }
@@ -366,6 +394,23 @@ static int configure_media(Device *dev, unsigned length){
     return 1;
 }
 
+static unsigned interrupt_interval(unsigned speed, unsigned value){
+    if(speed >= 3) return value < 16 ? value - 1 : 15;
+    unsigned interval = 0;
+    for(unsigned units = value * 8u; units > 1; units >>= 1) ++interval;
+    return interval;
+}
+
+static uint32_t interface_class(const uint8_t *config, unsigned length){
+    for(unsigned i=0; i+2 <= length; i+=config[i]){
+        const uint8_t *p = config+i;
+        if(p[0] < 2 || p[0] > length-i) break;
+        if(p[1] == 4 && p[0] >= 9 && !p[3])
+            return (uint32_t)p[5]<<16 | (uint32_t)p[6]<<8 | p[7];
+    }
+    return 0;
+}
+
 static int find_endpoint(Device *dev, unsigned length){
     const uint8_t *bytes = dev->memory->descriptor;
     unsigned protocol = 0;
@@ -383,6 +428,11 @@ static int find_endpoint(Device *dev, unsigned length){
         dev->packet = net.in_size;
         dev->bulk_out_ep = net.out;
         dev->bulk_out_packet = net.out_size;
+        if(net.notify){
+            dev->notify_ep = net.notify;
+            dev->notify_packet = net.notify_size;
+            dev->notify_interval = interrupt_interval(dev->speed,net.notify_interval);
+        }
         dev->protocol = dev->ncm.mac_index ? NCM : RNDIS;
         return 1;
     }
@@ -414,12 +464,7 @@ static int find_endpoint(Device *dev, unsigned length){
             }
             dev->endpoint = (record[2] & 15) * 2 + 1;
             dev->packet = packet;
-            dev->interval = 0;
-            if(dev->speed >= 3){
-                dev->interval = record[6] < 16 ? record[6] - 1 : 15;
-            }else{
-                for(unsigned units = record[6] * 8u; units > 1; units >>= 1) ++dev->interval;
-            }
+            dev->interval = interrupt_interval(dev->speed,record[6]);
             dev->protocol = protocol;
             dev->boot_proto = boot_proto;
             return 1;
@@ -532,6 +577,16 @@ static void tether_receive(const uint8_t *p, unsigned n){
     }
 }
 
+/* Some gadgets expect the host to consume RESPONSE_AVAILABLE before
+   issuing GET_ENCAPSULATED_RESPONSE. Keep at most one interrupt IN in
+   flight and fall back to polling on devices that never notify. */
+static void arm_notification(Device *dev){
+    if(!dev->notify_ep || dev->notify_transfer) return;
+    dev->notify_transfer = enqueue(&dev->notify,physical(dev->memory->report),
+                                  dev->notify_packet,(NORMAL << TYPE_SHIFT) | IOC | 4);
+    ring_doorbell(dev->slot,dev->notify_ep);
+}
+
 /* The control exchange runs in the cooperative hotplug worker. Each
  * transaction yields to input and rendering. Ignore unrelated indications
  * while waiting for the matching completion. */
@@ -540,13 +595,21 @@ static int rndis_request(Device *dev, unsigned type, unsigned id, unsigned lengt
     rndis_put(buf,type);
     rndis_put(buf+4,length);
     rndis_put(buf+8,id);
+    rndis_status[dev->port] = UINT32_MAX;
+    arm_notification(dev);
     if(!control(dev,0x21,0,0,dev->interface,length)) return 0;
     for(unsigned tries = 0; tries < 8; ++tries){
-        settle(4);
+        if(tries) arm_notification(dev);
+        if(dev->notify_ep){
+            for(unsigned i = 0; dev->notify_transfer && i<32; ++i) settle(1);
+        }else settle(4);
+        if(connection_changed(dev->port)) return 0;
         if(!control(dev,0xa1,1,0,dev->interface,sizeof(dev->memory->descriptor))) return 0;
         if(rndis_get(buf) != (type | 0x80000000u) || rndis_get(buf+8) != id) continue;
         unsigned size = rndis_get(buf+4);
-        return size >= min && size <= sizeof(dev->memory->descriptor) && !rndis_get(buf+12);
+        if(size < 16 || size > sizeof(dev->memory->descriptor)) return 0;
+        rndis_status[dev->port] = rndis_get(buf+12);
+        return size >= min && !rndis_status[dev->port];
     }
     return 0;
 }
@@ -567,8 +630,26 @@ static int init_ncm(Device *dev){
     return !(mode->capabilities&1) || control(dev,0x21,0x43,14,iface,0);
 }
 
+static int rndis_address(Device *dev, unsigned id, unsigned oid, unsigned payload){
+    uint8_t *p = dev->memory->descriptor;
+    memset(p,0,28+payload);
+    rndis_put(p+12,oid);
+    if(payload){
+        rndis_put(p+16,payload);
+        rndis_put(p+20,20); /* Offset from RequestID to the query payload. */
+    }
+    if(!rndis_request(dev,4,id,28+payload,30)) return 0;
+    unsigned offset = rndis_get(p+20);
+    if(rndis_get(p+16) != 6 || offset < 16 || offset > rndis_get(p+4)-14) return 0;
+    const uint8_t *mac = p+8+offset;
+    if((mac[0]&1) || (!rndis_get(mac) && !word(mac+4))) return 0;
+    memcpy(tether.mac,mac,6);
+    return 1;
+}
+
 static int init_rndis(Device *dev){
     uint8_t *p = dev->memory->descriptor;
+    rndis_stage[dev->port] = 1;
     memset(p,0,24);
     rndis_put(p+12,1); /* Remote NDIS 1.0 */
     rndis_put(p+20,PAGE);
@@ -576,20 +657,24 @@ static int init_rndis(Device *dev){
         serial__log("USB","RNDIS initialization failed");
         return 0;
     }
-    memset(p,0,28);
-    rndis_put(p+12,0x01010102); /* OID_802_3_CURRENT_ADDRESS */
-    /* No query payload. A nonzero offset would point past this message. */
-    if(!rndis_request(dev,4,2,28,30)) return 0;
-    unsigned offset = rndis_get(p+20);
-    if(rndis_get(p+16) != 6 || offset < 16 || offset > rndis_get(p+4)-14) return 0;
-    memcpy(tether.mac,p+8+offset,6);
-    if((tether.mac[0]&1) || (!rndis_get(tether.mac) && !word(tether.mac+4))) return 0;
+    /* Match the Linux host query shape used with Android gadgets. If the
+       permanent MAC OID is unsupported, try the current address instead.
+       Never queue a second command on a failed EP0 transfer. */
+    unsigned id = 3;
+    rndis_stage[dev->port] = 2;
+    if(!rndis_address(dev,2,0x01010101,48)){
+        if(last_error[dev->port]) return 0;
+        rndis_stage[dev->port] = 3;
+        if(!rndis_address(dev,id++,0x01010102,0)) return 0;
+    }
+    rndis_stage[dev->port] = 4;
     memset(p,0,32);
     rndis_put(p+12,0x0001010e); /* OID_GEN_CURRENT_PACKET_FILTER */
     rndis_put(p+16,4);
     rndis_put(p+20,20);
     rndis_put(p+28,13); /* directed, all multicast and broadcast */
-    if(!rndis_request(dev,5,3,32,16)) return 0;
+    if(!rndis_request(dev,5,id,32,16)) return 0;
+    rndis_stage[dev->port] = 5;
     return 1;
 }
 
@@ -755,6 +840,7 @@ static int attach(Device *dev){
     unsigned configurations = memory->descriptor[17];
     int length = read_config(dev,0);
     if(length <= 0) return 0;
+    first_interface[dev->port] = interface_class(memory->descriptor,length);
     probe_stage[dev->port] = 6;
     if(!find_endpoint(dev,length)){
         if(hid_only || !media_configuration(memory->descriptor,length,device_ids[dev->port] >> 16)) return 0;
@@ -771,13 +857,23 @@ static int attach(Device *dev){
             return configure_media(dev,media_length);
         }
     }
-    if(usb_network(dev) && (boot_scan || phone)) return 0;
+    if(usb_network(dev)){
+        record_network(dev);
+        if(boot_scan || phone) return 0;
+    }
     probe_stage[dev->port] = 7;
     unsigned configuration = memory->descriptor[5];
     memset(input,0,sizeof(memory->input));
     if(dev->protocol == 0x50 || usb_network(dev)){
         unsigned max_ep = dev->endpoint > dev->bulk_out_ep ? dev->endpoint : dev->bulk_out_ep;
         input[1] = 1u | (1u << dev->endpoint) | (1u << dev->bulk_out_ep);
+        if(dev->notify_ep){
+            if(dev->notify_ep > max_ep) max_ep = dev->notify_ep;
+            input[1] |= 1u << dev->notify_ep;
+            reset_ring(&dev->notify,memory->notify);
+            endpoint_context(context(input,dev->notify_ep+1),&dev->notify,7,
+                             dev->notify_packet,dev->notify_interval);
+        }
         slot[0] = (dev->speed << 20) | (max_ep << 27);
         slot[1] = dev->port << 16;
         endpoint_context(context(input,dev->endpoint + 1),&dev->interrupt,6,dev->packet,0);
@@ -978,6 +1074,7 @@ static void probe_port(unsigned port, unsigned index, uint32_t state){
     int parked = probe_stage[port] == 10;
     attempted_port[port] = 1;
     last_error[port] = 0;
+    first_interface[port] = rndis_stage[port] = rndis_status[port] = 0;
     probe_stage[port] = 1;
     device_ids[port] = 0;
     unsigned speed = (state >> 10) & 15;
@@ -989,7 +1086,9 @@ static void probe_port(unsigned port, unsigned index, uint32_t state){
         speed = (state >> 10) & 15;
     }
     /* A disconnect during reset belongs to the next reconciliation. */
-    if(!(state & PORT_CONNECTED)){
+    if(!(state & PORT_CONNECTED) || (state & PORT_CONNECT_CHANGE)){
+        /* Don't acknowledge a function change that occurred while waiting
+           for reset. The next hub pass must debounce the new identity. */
         attempted_port[port] = 0;
         ports_dirty = 1;
         return;
@@ -1025,12 +1124,14 @@ static void probe_port(unsigned port, unsigned index, uint32_t state){
         if(usb_network(dev)){
             if(boot_scan) attempted_port[port] = 0;
             else if(probe_stage[port] == 7) probe_stage[port] = dev->protocol == NCM ? 14 : 15;
+            record_network(dev);
         }
         detach(dev, 0);
         return;
     }
     if(dev->parked) return;
     probe_stage[port] = 8;
+    if(usb_network(dev)) record_network(dev);
     if(dev->protocol == 2) mouse_port[port] = 1;
     if(!boot_scan) arm_report(dev);
     if(dev->protocol == 2){ ++mouse_changes; ++mouse_attaches; last_mouse_port = dev->port; }
@@ -1066,6 +1167,7 @@ static void reconcile_ports(int initial){
             retries[port] = probe_stage[port] = 0;
             mouse_port[port] = last_error[port] = recoveries[port] = 0;
             device_ids[port] = 0;
+            first_interface[port] = rndis_stage[port] = rndis_status[port] = 0;
             settle_until[port] = connected && !initial ? now + 100 : 0;
         }
         Device *existing = 0;
@@ -1084,9 +1186,10 @@ static void reconcile_ports(int initial){
             }
             continue;
         }
-        /* A manual rescan must also re-read a parked phone after an
-           Android function switch without a latched connect change. */
-        if(rescan && connected && !changed && existing && existing->parked &&
+        /* Some Android gadget switches leave the root port connected but
+           disabled without a latched CSC. Re-enumerate a parked phone in
+           that state even when a manual rescan hasn't been requested. */
+        if((rescan || !(state & PORT_ENABLED)) && connected && !changed && existing && existing->parked &&
            existing->protocol == MEDIA_DEVICE && !existing->quarantined){
             detach(existing,0);
             if(!existing->slot){
@@ -1337,10 +1440,17 @@ static void dispatch_event(const Trb *message){
     unsigned residue = message->status & 0xffffff;
     for(unsigned index = 0; index < DEVICES; ++index){
         Device *dev = &devices[index];
+        if(dev->slot == slot && dev->notify_transfer && dev->notify_transfer == message->parameter){
+            dev->notify_transfer = 0;
+            /* An optional notification stall must not tear down bulk data. */
+            if(code != SUCCESS && code != SHORT_PACKET) dev->notify_ep = 0;
+            return;
+        }
         if(dev->active && usb_network(dev) && dev->slot == slot){
             if(code != SUCCESS && code != SHORT_PACKET){
                 last_error[dev->port] = code;
                 probe_stage[dev->port] = 9;
+                record_network(dev);
                 release_input(dev);
                 ports_dirty = 1;
             }else if(dev->transfer == message->parameter){
@@ -1390,6 +1500,15 @@ int64_t TEZZ_ABI tezz_usb_poll(void){
         dispatch_event(&message);
         if((i & 3) == 3 && pit__uptime_ms() > start) break;
     }
+    /* Android may change USB function during a descriptor/control read.
+       Wake only the waiting EP0 owner, retaining all buffers until Disable
+       Slot confirms teardown. 254 denotes a local disconnect, not timeout. */
+    if(hub_pending && pending.type == TRANSFER_EVENT && !pending.ready && ep0.port &&
+       pending.parameter == ep0.status && connection_changed(ep0.port)){
+        pending.reply = (Trb){.status = 254u << 24};
+        pending.ready = 1;
+        ports_dirty = 1;
+    }
     if(!hub_pending && start >= next_scan_allowed && (ports_dirty || start >= next_port_check)){
         if(!hub_sp){
             /* Six saved registers, return PC, then SysV entry alignment. */
@@ -1429,6 +1548,13 @@ int64_t TEZZ_ABI tezz_usb_info(int64_t field){
     if(field == 16) return net_tx;
     if(field == 17) return net_drops;
     if(field == 20) return phone && phone->active && phone->protocol == NCM;
+    if(field == 21) return last_network.port;
+    if(field == 22) return last_network.id;
+    if(field == 23) return last_network.mode;
+    if(field == 24) return last_network.step;
+    if(field == 25) return last_network.status;
+    if(field == 26) return last_network.stage;
+    if(field == 27) return last_network.cc;
     if(field == 19) return ring_recoveries;
     if(field == 18){
         unsigned count = 0;
@@ -1439,6 +1565,9 @@ int64_t TEZZ_ABI tezz_usb_info(int64_t field){
     if(field > 256 && field <= 256 + port_count) return probe_stage[field - 256];
     if(field > 512 && field <= 512 + port_count) return device_ids[field - 512];
     if(field > 768 && field <= 768 + port_count) return last_error[field - 768];
+    if(field > 1280 && field <= 1280 + port_count) return first_interface[field - 1280];
+    if(field > 1536 && field <= 1536 + port_count) return rndis_stage[field - 1536];
+    if(field > 1792 && field <= 1792 + port_count) return rndis_status[field - 1792];
     if(field > 1024 && field <= 1024 + port_count){
         for(unsigned i = 0; i < DEVICES; ++i)
             if(devices[i].active && devices[i].port == field - 1024 && devices[i].protocol == 2)

@@ -2,6 +2,8 @@
 import "pci"
 import "iwl8265"
 import "iwl_boot"
+import "iwl_service"
+import "iwl_scan"
 import "serial"
 
 extern fn tezz_iwl8265_image() -> int
@@ -167,20 +169,50 @@ fn _image_phy(base:int, size:int) -> int:
 static let g_pci_command:int
 static let g_wifi_id:int
 
+// 1 INIT, 2 transition after DMA shutdown, 3 runtime, 4 cancelling.
+static let scan_stage:int
+static let scan_wait:int
+static let scan_done:bool
+
+fn scan_command() -> int: ret iwl_service.sent()
+fn scan_reply() -> int: ret iwl_service.received()
+fn scan_groups() -> int: ret iwl_service.groups()
+fn scan_step() -> int: ret iwl_service.step_number()
+fn scan_count() -> int: ret iwl_scan.count()
+fn scan_complete() -> bool: ret scan_done
+fn scan_name(index:int) -> str: ret iwl_scan.name(index)
+fn scan_info(index:int,field:int) -> int: ret iwl_scan.info(index,field)
+
+fn _reset_scan() -> int:
+  scan_done = false
+  scan_wait = 0
+  ret iwl_service.reset()
+
+fn radio_scan() -> int:
+  if g_iwl8265 == 0 || g_image_ok == 0 || scan_stage != 0 || iwl_boot.state() != 0: ret -1
+  if iwl8265.state() != 0 && iwl8265.state() != 6: ret -1
+  if radio_prepare() != 0: ret -1
+  scan_stage = 1
+  ret 0
+
 fn radio_check() -> int:
   if g_iwl8265 == 0 || g_image_ok == 0: ret -1
-  if iwl_boot.state() != 0: ret -1
+  if iwl_boot.state() != 0 || scan_stage != 0: ret -1
+  _reset_scan()
   if iwl8265.state() == 0: iwl_boot.clear_result()
   ret iwl8265.read_only(g_wifi_index)
 
 fn radio_prepare() -> int:
   if g_iwl8265 == 0 || g_image_ok == 0: ret -1
-  if iwl_boot.state() != 0: ret -1
+  if iwl_boot.state() != 0 || scan_stage != 0: ret -1
+  _reset_scan()
   if iwl8265.state() == 0: iwl_boot.clear_result()
   ret iwl8265.request(g_wifi_index)
 
 fn radio_init_test() -> int:
   if g_iwl8265 == 0 || g_image_ok == 0 || iwl8265.state() != 6: ret -1
+  if scan_stage != 0 || iwl_boot.state() != 0: ret -1
+  _reset_scan()
   ret iwl_boot.begin(g_wifi_index,iwl8265.transport_base(),g_phy_sku)
 
 fn firmware_status() -> str: ret iwl_boot.status()
@@ -209,29 +241,96 @@ fn umac_version() -> int: ret iwl_boot.umac_version()
 fn radio_stop() -> int:
   if iwl_boot.state() < 0: ret -1
   if iwl_boot.state() > 0:
+    if scan_stage != 0: scan_stage = 4
     iwl_boot.cancel()
     ret 0
+  scan_stage = 0
+  _reset_scan()
   if iwl8265.state() == 0 && iwl_boot.status() != "":
     ret iwl_boot.clear_result()
   ret iwl8265.cancel()
 
+fn _start_commands(now:int) -> int:
+  image:int = tezz_iwl8265_image()
+  size:int = tezz_iwl8265_size()
+  kind:int = 1
+  if scan_stage == 3: kind = 0
+  css:int = 0
+  pages:int = 0
+  defaults:int = 0
+  pos:int = 88
+  while pos < size:
+    tag:int = _u32(image+pos)
+    bytes:int = _u32(image+pos+4)
+    pos += 8
+    if tag == 19+kind:
+      dest:int = _u32(image+pos)
+      if dest == 0x440000 && bytes == 668: css = image+pos+4
+      if dest == 0x1000000 && bytes == 159748: pages = image+pos+4
+    if tag == 22 && bytes == 12 && _u32(image+pos) == kind: defaults = image+pos+4
+    pos += (bytes+3) & ~3
+  ret iwl_service.start(now,iwl8265.transport_base(),iwl_boot.dma_base(),iwl_boot.scheduler_base(),iwl_boot.next_rx(),iwl_boot.tail_offset(),kind == 0,css,pages,defaults)
+
+fn _commands(now:int) -> int:
+  if scan_stage == 4:
+    iwl_service.stop()
+    ret iwl_boot.close_service(now,"Wi-Fi scan cancelled")
+  result:int = 0
+  if !iwl_service.running():
+    result = _start_commands(now)
+  else:
+    result = iwl_service.poll(now)
+  if result == 0: ret 7
+  iwl_service.stop()
+  if result == 1:
+    if !iwl_scan.has_address():
+      hi:int = iwl_boot.peripheral(0xa03080)
+      lo:int = iwl_boot.peripheral(0xa03084)
+      if iwl_scan.mac(hi,lo) != 0: ret iwl_boot.close_service(now,"Intel MAC address unavailable")
+    scan_stage = 2
+  if result == 2: scan_done = true
+  ret iwl_boot.close_service(now,iwl_service.status())
+
 fn radio_step(now:int) -> int:
-  if iwl_boot.state() == 0: ret iwl8265.step(now)
+  if iwl_boot.state() == 0:
+    if scan_wait > now: ret 1
+    state:int = iwl8265.step(now)
+    if scan_stage == 0: ret state
+    if state != 6:
+      if state <= 0: scan_stage = 0
+      ret state
+    if iwl_boot.open_service(g_wifi_index,iwl8265.transport_base(),g_phy_sku,scan_stage == 3) < 0:
+      scan_stage = 0
+      ret iwl8265.cancel()
+    ret 1
   if iwl_boot.state() < 0: ret -1
   phase:int = iwl_boot.step(now,iwl8265.transport_base())
-  if phase == 0: ret iwl8265.cancel()
+  if phase == 0:
+    ended:int = iwl8265.cancel()
+    if scan_stage == 2 && ended == 0 && iwl8265.request(g_wifi_index) == 0:
+      scan_stage = 3
+      scan_wait = now+25
+      iwl_boot.clear_result()
+      ret 1
+    scan_stage = 0
+    ret ended
+  if phase == 7: ret _commands(now)
   if phase != 4: ret phase
   block:FirmwareBlock
   image:int = tezz_iwl8265_image()
-  next:int = _validated_block(image,tezz_iwl8265_size(),1,iwl_boot.count(),&block)
+  kind:int = 1
+  if scan_stage == 3: kind = 0
+  next:int = _validated_block(image,tezz_iwl8265_size(),kind,iwl_boot.count(),&block)
   if next != 1: ret iwl_boot.finish(now,next == 0)
   ret iwl_boot.submit(now,image+block.offset,block.destination,block.count,block.cpu,block.section,block.last)
+
 fn radio_sampled() -> int: ret iwl8265.sample_valid()
 fn radio_revision() -> int: ret iwl8265.hw_revision()
 fn radio_control() -> int: ret iwl8265.gp_control()
 fn radio_phase() -> int:
   if g_iwl8265 == 0 || g_image_ok == 0: ret -1
   if iwl_boot.state() < 0: ret -1
+  if iwl_boot.state() == 7: ret 100+iwl_service.step_number()
   if iwl_boot.state() > 0: ret 10+iwl_boot.state()
   ret iwl8265.state()
 fn wifi_pci_id() -> int: ret g_wifi_id
@@ -242,13 +341,14 @@ fn _radio_resources(bar:int, command:int) -> str:
   if bar == 0 || bar == 0xffffffff || (bar & 7) != 4 && (bar & 7) != 0:
     ret "Wi-Fi memory BAR unavailable"
   if command == 65535: ret "Wi-Fi PCI function unavailable"
-  if (command & 2) == 0: ret "PCI memory off / use wifi prepare"
-  ret "Firmware checked / use wifi prepare"
+  if (command & 2) == 0: ret "PCI memory off / use wifi scan"
+  ret "Firmware checked / use wifi scan"
 
 fn wifi_status() -> str:
   if g_wifi_candidate == 0: ret "No PCI Wi-Fi adapter detected"
   if g_iwl8265 == 0: ret "No matching wireless driver"
   if g_image_ok == 0: ret "Invalid Intel 8265 firmware image"
+  if iwl_boot.state() == 7 && iwl_service.running(): ret iwl_service.status()
   if iwl8265.state() >= 0 && iwl_boot.status() != "": ret iwl_boot.status()
   if iwl8265.status() != "": ret iwl8265.status()
   ret _radio_resources(pci.get_bar0(g_wifi_index),g_pci_command)

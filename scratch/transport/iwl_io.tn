@@ -1,0 +1,90 @@
+// Host-side simulation of Intel register selection and the shared DMA arena.
+static let arena:[u32;340992]
+static let registers:[int;2048]
+static let prph:[int;256]
+static let selected:int
+static let hits:int
+static let violation:int
+static let context:int
+static let target:int
+
+fn setup() -> int:
+  hits = 0
+  violation = 0
+  selected = 0
+  target = 0
+  context = 0
+  registers[0x24/4] = 0x0804000d
+  registers[8/4] = 0
+  registers[16/4] = 0
+  registers[0x1bc8/4] = 24
+  prph[0] = 0x817080
+  arena[256] = 0 as u32
+  ret 0
+
+fn cpu_ptr(phys:int) -> int:
+  unsafe:
+    ret (&arena[0]) as int+(phys-0x100000)
+
+fn stage(phys:int,src:int,bytes:int) -> int:
+  if phys < 0x100000+291*4096 || phys+bytes > 0x100000+333*4096: ret -1
+  unsafe:
+    to:*u8 = cpu_ptr(phys) as *u8
+    from:*u8 = src as *u8
+    i:int = 0
+    while i < bytes:
+      to[i] = from[i]
+      i += 1
+  ret 0
+
+fn read_csr(base:int,reg:int) -> int:
+  if base != 0x1000:
+    unsafe:
+      p:*u32 = (base+reg) as *u32
+      ret p[0] as int
+  if reg == 0x450: ret prph[selected]
+  ret registers[reg/4]
+
+fn write_csr(base:int,reg:int,v:int) -> int:
+  if base != 0x1000: violation += 1
+  if reg == 0x444 || reg == 0x448:
+    if v < 0x03002c00 || v >= 0x03003000: violation += 1
+    selected = (v & 1023)/4
+  if reg == 0x44c: prph[selected] = v
+  if reg == 0x410: target = v
+  if reg == 0x418:
+    if target < 0x817680 || target >= 0x81789c: violation += 1
+    if target == 0x817684: context = v
+    target += 4
+    hits += 1
+  if reg == 0x1bc8 && (v != ((registers[0x1bc8/4]+8)&31)): violation += 1
+  if reg == 8 || reg == 16: registers[reg/4] &= ~v
+  else: registers[reg/4] = v
+  ret 0
+
+fn valid() -> bool:
+  if violation != 0 || hits != 137 || context != 0x400040: ret false
+  if prph[2] != (0x100000+283*4096)>>10 || prph[4] != 255: ret false
+  if prph[0x10c/4] != 0x017f001f || prph[0x254/4] != 1: ret false
+  i:int = 0
+  while i < 8:
+    if registers[0x1d00/4+8*i] != 0x80000008: ret false
+    i += 1
+  ret true
+
+fn idle() -> bool:
+  ret prph[4] == 0 && prph[0x254/4] == 0 && registers[0x1de0/4] == 0
+
+fn emit(index:int,offset:int,bytes:int,command:int,value:int) -> int:
+  i:int = (3+index)*1024+offset/4
+  arena[i] = bytes as u32
+  arena[i+1] = command as u32
+  arena[i+2] = value as u32
+  arena[256] = ((index+1)&31) as u32
+  ret 0
+
+fn closed(index:int) -> int:
+  arena[256] = index as u32
+  ret 0
+
+fn word(page:int,i:int) -> int: ret arena[page*1024+i] as int

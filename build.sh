@@ -41,7 +41,7 @@ objects+=("$out/tezzos.o")
 common=("$triple" -std=c11 -O2 -flto -mcmodel=kernel -mno-red-zone -ffreestanding
     -fno-pie -fno-stack-protector -fno-unwind-tables -fno-asynchronous-unwind-tables
     -I "$runtime" -DTN_MINIC_HOSTED_C_ABI=1)
-for source in "$out/desktop.c" desktop/platform.c desktop/typography.c drivers/xhci.c drivers/ahci.c drivers/storage.c drivers/e1000.c drivers/net_stack.c "$runtime"/{gui_scanout.c,gui_surface_heap.c,hardware/common/minic.c}; do
+for source in "$out/desktop.c" desktop/platform.c desktop/typography.c drivers/xhci.c drivers/ahci.c drivers/storage.c drivers/power_ec.c drivers/e1000.c drivers/net_stack.c "$runtime"/{gui_scanout.c,gui_surface_heap.c,hardware/common/minic.c}; do
     flags=(-fno-builtin)
     if [[ $source == "$out/desktop.c" ]]; then flags=(-fbuiltin -Dmain=tezz_desktop_main); fi
     name=${source##*/}

@@ -166,10 +166,11 @@ static void ncm_response(unsigned step, uint64_t setup, uint8_t *buf){
 
 /* Drive the actual cooperative port worker through Android USB identities.
    A synthetic gadget returns descriptors and RNDIS or NCM replies. */
-static void enumerate_phone_configs(unsigned mode, unsigned multiple, unsigned rescan){
+enum { NEW_FUNCTION, RESCAN, DISABLED_PORT, REVERT_DURING_INIT };
+static void enumerate_phone_configs(unsigned mode, unsigned multiple, unsigned scenario){
     const uint8_t desc[] = {18,1,0,2,0,0,0,64,0x17,0x27,0x40,0xff,0,1,1,2,3,1};
     const uint8_t media[] = {9,2,18,0,1,3,0,0x80,50,9,4,0,0,0,6,1,1,0};
-    const uint8_t net[] = {9,2,41,0,2,4,0,0x80,50,9,4,0,0,0,0xe0,1,3,0,
+    const uint8_t net[] = {9,2,48,0,2,4,0,0x80,50,9,4,0,0,1,0xe0,1,3,0,7,5,0x83,3,8,0,9,
                            9,4,1,0,2,10,0,0,0,7,5,0x81,2,0,2,0,7,5,2,2,0,2,0};
     const uint8_t ncm[] = {9,2,81,0,2,5,0,0x80,50,9,4,0,0,1,2,13,0,0,
         5,0x24,6,0,1,13,0x24,15,4,0,0,0,0,0xea,5,0,0,0,
@@ -180,10 +181,11 @@ static void enumerate_phone_configs(unsigned mode, unsigned multiple, unsigned r
     assert(size == word(config+2));
     uint32_t connected = PORT_CONNECTED | PORT_ENABLED | (3 << 10);
     uint32_t *port = &mmio[root_port(2)/4];
-    *port = rescan ? connected : connected | PORT_CONNECT_CHANGE;
-    if(rescan) assert(tezz_usb_rescan());
+    *port = scenario == DISABLED_PORT ? connected & ~PORT_ENABLED :
+            scenario == RESCAN ? connected : connected | PORT_CONNECT_CHANGE;
+    if(scenario == RESCAN) assert(tezz_usb_rescan());
     ports_dirty = 1;
-    unsigned configured = 0, request = 0, id = 0;
+    unsigned configured = 0, request = 0, id = 0, notifications = 0;
     for(int elapsed=0; elapsed < 500; ++elapsed){
         poll_at(now+1);
         /* Keep CSC latched until the worker acknowledges PORTSC. */
@@ -217,18 +219,41 @@ static void enumerate_phone_configs(unsigned mode, unsigned multiple, unsigned r
                 assert(mode == RNDIS && configured == 4);
                 request = rndis_get(buf);
                 id = rndis_get(buf+8);
+                if(scenario == REVERT_DURING_INIT){
+                    assert(request == 2);
+                    *port = connected | PORT_CONNECT_CHANGE;
+                    continue; /* phone disappears before the control completion */
+                }
+                if(request == 4 && id == 2){
+                    assert(length == 76 && rndis_get(buf+12) == 0x01010101);
+                    assert(rndis_get(buf+16) == 48 && rndis_get(buf+20) == 20);
+                }else if(request == 4){
+                    assert(id == 3 && length == 28 && rndis_get(buf+12) == 0x01010102);
+                    assert(!rndis_get(buf+16) && !rndis_get(buf+20));
+                }
+                if(multiple){
+                    /* Report RESPONSE_AVAILABLE after the SEND completion. */
+                    assert(devices[0].notify_ep == 7 && devices[0].notify_transfer);
+                    unsigned next = event_index+1;
+                    mock.events[next%RING_SIZE] = (Trb){devices[0].notify_transfer,SUCCESS<<24,
+                        (TRANSFER_EVENT<<TYPE_SHIFT) | (2u<<24) | (7u<<16) | (event_cycle ^ (next/RING_SIZE))};
+                    ++notifications;
+                }
             }else{
                 assert(code == 0x1a1 && request);
+                if(multiple) assert(!devices[0].notify_transfer);
                 rndis_put(buf,request|0x80000000u);
                 rndis_put(buf+4,52);
                 rndis_put(buf+8,id);
                 if(request == 2) rndis_put(buf+36,PAGE);
-                else if(request == 4){
+                else if(request == 4 && multiple && id == 2){
+                    rndis_put(buf+12,0xc00000bbu); /* permanent address unsupported */
+                }else if(request == 4){
                     rndis_put(buf+16,6);
                     rndis_put(buf+20,16);
                     buf[24] = 2;
                     buf[29] = 1;
-                }else assert(request == 5);
+                }else assert(request == 5 && id == (multiple ? 4u : 3u));
             }
             mock.events[event_index] = (Trb){pending.parameter,SUCCESS << 24,
                 (TRANSFER_EVENT << TYPE_SHIFT) | (2u << 24) | event_cycle};
@@ -236,6 +261,14 @@ static void enumerate_phone_configs(unsigned mode, unsigned multiple, unsigned r
         if(configured && !hub_pending) break;
     }
     assert(configured && devices[2].parked && !hub_pending);
+    if(scenario == REVERT_DURING_INIT){
+        assert(!phone && !attached && !network_allocations && !devices[0].slot);
+        assert(tezz_usb_info(24) == 1 && tezz_usb_info(25) == UINT32_MAX &&
+               tezz_usb_info(26) == 15 && tezz_usb_info(27) == 254);
+        return;
+    }
+    assert(tezz_usb_info(1282) == (multiple || mode == MEDIA_DEVICE ? 0x060101 :
+                                   mode == NCM ? 0x020d00 : 0xe00103));
     if(mode == MEDIA_DEVICE){
         assert(tezz_usb_info(18) == 1 && !attached && probe_stage[2] == 12);
         assert(!network_allocations);
@@ -246,11 +279,18 @@ static void enumerate_phone_configs(unsigned mode, unsigned multiple, unsigned r
         assert(phone->protocol == mode && network_allocations == 1);
         assert(attached->ncm == (mode == NCM) && tezz_usb_info(20) == (mode == NCM));
         if(mode == NCM) assert(request == 8 && attached->mac[5] == 0xab);
+        if(mode == RNDIS){
+            assert(notifications == (multiple ? 4u : 0u));
+            assert(tezz_usb_info(1538) == 5 && tezz_usb_info(1794) == 0);
+            assert(tezz_usb_info(21) == 2 && tezz_usb_info(22) == 0x2717ff40 &&
+                   tezz_usb_info(23) == 1 && tezz_usb_info(24) == 5 &&
+                   !tezz_usb_info(25) && tezz_usb_info(26) == 8 && !tezz_usb_info(27));
+        }
     }
 }
 
 static void enumerate_phone(unsigned mode){
-    enumerate_phone_configs(mode,0,0);
+    enumerate_phone_configs(mode,0,NEW_FUNCTION);
 }
 
 static void test_ncm(void){
@@ -313,6 +353,7 @@ static void test_ncm(void){
         (COMMAND_EVENT << TYPE_SHIFT) | (2u<<24) | event_cycle};
     poll_at(now+1);
     assert(!network_allocations && !devices[0].slot && !tezz_usb_info(14) && !tezz_usb_info(20));
+    assert(tezz_usb_info(23) == 2 && tezz_usb_info(26) == 8);
     assert(devices[2].parked && mouse->active && mouse->transfer);
 }
 int main(void){
@@ -422,8 +463,13 @@ int main(void){
     test_abort();
     entry_size = 8;
     enumerate_phone(MEDIA_DEVICE);
-    enumerate_phone_configs(MEDIA_DEVICE,1,0);
-    enumerate_phone_configs(RNDIS,1,1);
+    enumerate_phone_configs(RNDIS,0,REVERT_DURING_INIT);
+    enumerate_phone_configs(MEDIA_DEVICE,1,NEW_FUNCTION);
+    assert(tezz_usb_info(27) == 254 && !tezz_usb_info(1538));
+    enumerate_phone_configs(RNDIS,1,RESCAN);
+    enumerate_phone(MEDIA_DEVICE);
+    assert(tezz_usb_info(24) == 5 && !tezz_usb_info(1538));
+    enumerate_phone_configs(RNDIS,0,DISABLED_PORT);
     test_ncm();
     puts("PASS: bounded waits, interleaved IO, parked storage, mouse recovery, Android media/RNDIS/NCM, NCM RX/TX and detach, slot recovery");
     return 0;

@@ -6,6 +6,9 @@ import "pci"
 import "vga"
 import "acpi_power"
 
+extern fn power_ec_start(table:int,bytes:int,lock:int) -> int
+extern fn power_ec_read(index:int) -> int
+
 static let port:int
 static let initial:int
 static let live:int
@@ -16,6 +19,16 @@ static let inventory:int
 static let acpi_sample:int
 static let has_root:int
 static let bus_failed:int
+static let bus_status:int
+static let bus_attempts:int
+static let ec_profile:int
+static let ec_step:int
+static let ec_error:int
+static let ec_stage:int
+static let ec_next:int
+static let ec_failures:int
+static let ec_sample:[int;16]
+static let ec_live:int
 
 fn startup(boot_sample:int,rsdp:int,map:int,count:int,direct:int) -> int:
   if rsdp != 0: has_root = 1
@@ -28,6 +41,8 @@ fn startup(boot_sample:int,rsdp:int,map:int,count:int,direct:int) -> int:
     initial = boot_sample
     acpi_sample = 0
   live = initial
+  if acpi_sample == 128 && (inventory >> 16) > 0:
+    ec_profile = power_ec_start(acpi_power.dell_table(),acpi_power.dell_bytes(),acpi_power.global_lock())
   i:int = 0
   while i < pci.get_count():
     id:int = pci.get_device_id(i)
@@ -43,40 +58,75 @@ fn startup(boot_sample:int,rsdp:int,map:int,count:int,direct:int) -> int:
     i += 1
   ret 0
 
-fn _fail() -> int:
+fn _fail(now:int,status:int) -> int:
   bus_failed = 1
-  port = 0
-  live = 0
+  bus_status = status
+  bus_attempts += 1
+  // Transient BUSY, arbitration or device errors can recover. Do not
+  // clear another master's status or take over an active controller.
+  due = now + 5000
+  if bus_attempts >= 3: due = now + 60000
+  live = initial
   pending = 0
   ret initial
 
+fn _ec_tick(now:int) -> int:
+  if now < ec_next: ret ec_live
+  value:int = power_ec_read(ec_step)
+  if value >= 0:
+    unsafe: ec_sample[ec_step] = value
+    ec_step += 1
+    if ec_step < 16: ret ec_live
+    unsafe: value = acpi_power.dell_sample(&ec_sample[0],inventory >> 16)
+  if value < 0:
+    ec_error = value
+    ec_stage = ec_step
+    ec_failures += 1
+    ec_live = 0
+    ec_next = now + 2000
+    if ec_failures >= 3: ec_next = now + 30000
+  else:
+    ec_error = 0
+    ec_failures = 0
+    ec_live = value
+    ec_next = now + 15000
+  ec_step = 0
+  ret ec_live
+
 // 1..101 = at boot, 128 = inventory, 256+ = live, bit 9 charging, bit 10 discharging.
 fn poll(now:int) -> int:
+  // Never abandon an outstanding SMBus command. At most one EC byte
+  // per desktop poll, with backoff on contention or unstable readings.
+  if ec_profile == 127 && pending == 0:
+    if _ec_tick(now) != 0: ret ec_live
+    if ec_step != 0: ret live
   if port == 0: ret initial
   if pending == 0 && now < due: ret live
   status:int = sys.sys_inb(port)
   if pending == 0:
-    if (status & 0xdf) != 0 || (sys.sys_inb(port+13) & 3) != 0: ret _fail()
+    if (status & 0xdf) != 0 || (sys.sys_inb(port+13) & 3) != 0: ret _fail(now,status)
     pending = 13
   else:
     if (status & 0x41) != 0 || (status & 0x1e) == 0:
-      if now >= due: ret _fail()
+      if now >= due: ret _fail(now,status)
       ret live
     sys.sys_outb(port,status & 0x1e)
-    if (status & 0x1c) != 0: ret _fail()
+    if (status & 0x1c) != 0: ret _fail(now,status)
     word:int = sys.sys_inb(port+5) | (sys.sys_inb(port+6) << 8)
     if pending == 13:
-      if word > 100: ret _fail()
+      if word > 100: ret _fail(now,status)
       charge = word
       pending = 9
     else if pending == 9:
-      if word < 2000 || word > 30000: ret _fail()
+      if word < 2000 || word > 30000: ret _fail(now,status)
       pending = 10
     else:
       live = 256 + charge
       if word > 0 && word < 32768: live += 512
       if word > 32768: live += 1024
       due = now + 30000
+      bus_failed = 0
+      bus_attempts = 0
       pending = 0
       ret live
   // Smart Battery address 0x0b, read only. SOC, voltage, signed current.
@@ -105,7 +155,28 @@ fn print_status() -> int:
       vga.print_int(inventory >> 16)
       vga.print(" mWh")
     vga.print("\n")
-  if bus_failed != 0: vga.print("Smart Battery read failed. Polling stopped.\n")
+  if ec_live >= 256:
+    vga.print("Dell embedded controller: ")
+    vga.print_int(ec_live & 255)
+    vga.print("%")
+    if (ec_live & 512) != 0: vga.print(" charging")
+    if (ec_live & 1024) != 0: vga.print(" discharging")
+    ret vga.print("\n")
+  if acpi_sample == 128:
+    vga.print("Dell EC layout mask: ")
+    vga.print_hex(ec_profile,2)
+    if ec_profile != 127: vga.print(" (not matched, no EC reads)")
+    else if ec_error != 0:
+      vga.print("  Retry code ")
+      vga.print_int(ec_error)
+      vga.print(" at sample byte ")
+      vga.print_int(ec_stage)
+    else: vga.print(" (read pending)")
+    vga.print("\n")
+  if bus_failed != 0:
+    vga.print("Smart Battery retry scheduled. Bus status ")
+    vga.print_hex(bus_status,2)
+    vga.print("\n")
   else if port == 0: vga.print("No available Smart Battery bus.\n")
   else if pending != 0: vga.print("Smart Battery read pending.\n")
   if live >= 256:
@@ -122,6 +193,6 @@ fn print_status() -> int:
     vga.print_int(initial-1)
     ret vga.print("%\n")
   if initial == 128:
-    if acpi_sample == 128: ret vga.print("Battery declared. Charge unknown. Dynamic ACPI methods unsupported.\n")
+    if acpi_sample == 128: ret vga.print("Battery declared. No validated charge reading.\n")
     ret vga.print("Battery inventory only. Charge unavailable.\n")
   ret vga.print("No battery data available.\n")
