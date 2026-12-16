@@ -1,0 +1,123 @@
+// Build a single-partition x64 UEFI USB image. Only writes a new .img file.
+// Supply BOOTX64.EFI with its kernel embedded, the firmware licence and output.
+import "io"
+import "runtime"
+
+let SECTORS:int = 98304
+let START:int = 2048
+let FAT_SECTORS:int = 768
+let FAT:int = (START+32)*512
+let DATA:int = FAT+2*FAT_SECTORS*512
+static let image:*u8
+
+fn put(at:int,v:int,n:int):
+    unsafe:
+        while n > 0:
+            image[at] = (v&255) as u8
+            at += 1
+            v = v >> 8
+            n -= 1
+
+fn text_at(at:int,s:str):
+    unsafe: memcpy((image+at) as *char,s as *char,len(s))
+
+fn directory(at:int,name:str,cluster:int,size:int,attr:int):
+    text_at(at,name)
+    put(at+11,attr,1)
+    put(at+16,0x5C21,2)
+    put(at+18,0x5C21,2)
+    put(at+24,0x5C21,2)
+    put(at+26,cluster,2)
+    put(at+28,size,4)
+
+fn data_offset(cluster:int) -> int:
+    ret DATA+(cluster-2)*512
+
+fn payload(path:str,first:int,entry:int,name:str) -> int:
+    size:int = io.file_size_bytes(path)
+    if size <= 0 || size > 16*1024*1024: ret -1
+    next:int = first+(size+511)/512
+    if next > 65535 || data_offset(next) > SECTORS*512: ret -1
+    f:*File = io.open_rb(path)
+    if f == 0: ret -1
+    unsafe:
+        at:int = data_offset(first)
+        got:int = io.file_read(f,(image+at) as *char,size)
+        if io.file_close(f) != 0 || got != size: ret -1
+        if first == 5 && (size < 512 || image[at] != 77 || image[at+1] != 90): ret -1
+    directory(entry,name,first,size,32)
+    while first < next:
+        link:int = first+1
+        if link == next: link = 0x0FFFFFFF
+        put(FAT+4*first,link,4)
+        first += 1
+    ret next
+
+fn format_volume() -> int:
+    // MBR, one FAT32 LBA partition. No hybrid ISO or legacy boot code.
+    put(440,0x545A1401,4)
+    put(446,0x00200180,4)
+    put(450,0xFFFFFF0C,4)
+    put(454,START,4)
+    put(458,SECTORS-START,4)
+    put(510,0xAA55,2)
+    b:int = START*512
+    put(b,0x9058EB,3)
+    text_at(b+3,"TEZZOS  ")
+    put(b+11,512,2)
+    put(b+13,1,1)
+    put(b+14,32,2)
+    put(b+16,2,1)
+    put(b+21,248,1)
+    put(b+24,63,2)
+    put(b+26,255,2)
+    put(b+28,START,4)
+    put(b+32,SECTORS-START,4)
+    put(b+36,FAT_SECTORS,4)
+    put(b+44,2,4)
+    put(b+48,1,2)
+    put(b+50,6,2)
+    put(b+64,128,1)
+    put(b+66,41,1)
+    put(b+67,0x545A1402,4)
+    text_at(b+71,"TEZZOS     ")
+    text_at(b+82,"FAT32   ")
+    put(b+510,0xAA55,2)
+    put(b+512,0x41615252,4)
+    put(b+512+484,0x61417272,4)
+    put(b+512+488,0xFFFFFFFF,4)
+    put(b+512+492,0xFFFFFFFF,4)
+    put(b+512+508,0xAA550000,4)
+    unsafe: memcpy((image+b+3072) as *char,(image+b) as *char,1024)
+    put(FAT,0x0FFFFFF8,4)
+    for i = 1; i < 5; i = i+1:
+        put(FAT+4*i,0x0FFFFFFF,4)
+    directory(DATA,"TEZZOS     ",0,0,8)
+    directory(DATA+32,"EFI        ",3,0,16)
+    directory(DATA+512,".          ",3,0,16)
+    directory(DATA+544,"..         ",0,0,16)
+    directory(DATA+576,"BOOT       ",4,0,16)
+    directory(DATA+1024,".          ",4,0,16)
+    directory(DATA+1056,"..         ",3,0,16)
+    next:int = payload(arg(0),5,DATA+1088,"BOOTX64 EFI")
+    if next < 0: ret 3
+    if payload(arg(1),next,DATA+64,"INTEL   TXT") < 0: ret 4
+    unsafe: memcpy((image+FAT+FAT_SECTORS*512) as *char,(image+FAT) as *char,FAT_SECTORS*512)
+    ret 0
+
+fn main() -> int:
+    if args_count() != 3:
+        say "Usage: uefi_usb BOOTX64.EFI LICENCE.iwlwifi-firmware new.img"
+        ret 1
+    output:str = arg(2)
+    unsafe:
+        if len(output) < 5 || strcmp(((output as *char)+len(output)-4) as str,".img") != 0 || io.file_exists(output) != 0: ret 2
+        image = malloc(SECTORS*512) as *u8
+        if image == 0: ret 5
+        defer free(image as *char)
+        runtime.memset(image as *char,0,SECTORS*512)
+        status:int = format_volume()
+        if status != 0: ret status
+        if io.write_all_bytes(output,image as *char,SECTORS*512) != SECTORS*512: ret 6
+    say "Created ", output
+    ret 0

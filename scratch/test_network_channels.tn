@@ -1,0 +1,92 @@
+// Offline channel and IPv6 regression checks. No hardware driver is started.
+// Run from TEZZ-OS with tezzc run scratch/test_network_channels.tn --bc.
+import "bare_net"
+import "bare_http"
+
+fn put(p:*u8,i:int,v:int) -> int:
+    unsafe:
+        p[i] = ((v>>8)&255) as u8
+        p[i+1] = (v&255) as u8
+    ret 0
+
+// Simulate the peer's SYN/ACK or a one-byte response with FIN. All channels
+// use the same remote address and port, opened at the same instant.
+fn inbound(slot:int,syn:bool,corrupt:bool) -> int:
+    unsafe:
+        segment:[u8;21]
+        p:*u8 = &segment[0]
+        i:int = 0
+        while i < 21:
+            p[i] = 0 as u8
+            i += 1
+        initial:int = (slot+1)*35983
+        put(p,0,80)
+        put(p,2,49152+((initial&4095)<<2)+slot)
+        put(p,6,100)
+        ack:int = initial+1
+        n:int = 20
+        put(p,12,0x5012)
+        if !syn:
+            put(p,6,101)
+            ack += 1
+            put(p,12,0x5019)
+            p[20] = (65+slot) as u8
+            n += 1
+        put(p,8,ack>>16)
+        put(p,10,ack)
+        put(p,16,bare_net._sum(p,n,bare_net._pseudo(0,0x0a000202,6,n)))
+        if corrupt: p[20] = 42 as u8
+        ret bare_net._dispatch(bare_net._get(p,2)&3,p,n,100)
+
+fn main() -> int:
+    unsafe:
+        addr:[u8;16]
+        p:*u8 = &addr[0]
+        if bare_net.parse6("FE80::2" as *u8,7,p) != 0 || bare_net._long(p,0) != 0xfe800000 || bare_net._long(p,12) != 2: ret 1
+        if bare_net.parse6("::1" as *u8,3,p) != 0 || bare_net._long(p,12) != 1: ret 2
+        if bare_net.parse6("1:2:3:4:5:6:7:8" as *u8,15,p) != 0 || bare_net._long(p,4) != 0x00030004: ret 3
+        if bare_net.parse6("1::2::3" as *u8,7,p) >= 0 || bare_net.parse6("1:2" as *u8,3,p) >= 0: ret 4
+        if bare_net.parse6("fe80:::1" as *u8,8,p) >= 0 || bare_net.parse6("::10000" as *u8,7,p) >= 0: ret 5
+        if bare_net.parse6("1:2:3:4:5:6:7:8::" as *u8,17,p) >= 0 || bare_net.parse6("::g" as *u8,3,p) >= 0: ret 6
+        hw:[u8;6]
+        put(&hw[0],0,0x5254)
+        put(&hw[0],2,0x0012)
+        put(&hw[0],4,0x3456)
+        bare_net._address6(p,&hw[0])
+        if !bare_net._link6(p) || bare_net._long(p,8) != 0x505400ff || bare_net._long(p,12) != 0xfe123456: ret 7
+        if bare_net.channel_size(-1) != -1 || bare_net.channel_data(4) != 0: ret 10
+        // Set a synthetic lease state for the offline segment parser.
+        bare_net._reset(3)
+        s:int = 0
+        while s < 4:
+            if bare_net.channel_start(s,"a" as *u8,1,0x0a000202,80,"X" as *u8,1,0) < 0: ret 11
+            if !bare_net.channel_busy(s): ret 12
+            s += 1
+        if !bare_net.busy() || bare_net.channel_busy(4): ret 13
+        s = 3
+        while s >= 0:
+            inbound(s,true,false)
+            s -= 1
+        inbound(1,false,true)
+        if bare_net.channel_ready(1): ret 14
+        bare_net.channel_cancel(2)
+        inbound(3,false,false)
+        if !bare_net.channel_ready(3) || bare_net.channel_busy(2) || !bare_net.busy(): ret 15
+        inbound(0,false,false)
+        inbound(2,false,false)
+        inbound(1,false,false)
+        if bare_net.channel_ready(2) || bare_net.channel_size(2) != 0: ret 16
+        s = 0
+        while s < 4:
+            if s != 2:
+                if !bare_net.channel_ready(s) || bare_net.channel_size(s) != 1: ret 17
+                q:*u8 = bare_net.channel_data(s)
+                if q[0] as int != 65+s: ret 18
+            s += 1
+        if bare_net.size() != 1 || !bare_net.ready(): ret 19
+        bare_net.channel_consume(3)
+        if bare_net.channel_ready(3) || !bare_net.ready(): ret 20
+        if bare_http.get("http://[fe80::1]:80/test",1) >= 0 || bare_http.busy(): ret 8
+        if bare_http.get("http://[fe80::1]bad:80/",1) >= 0: ret 9
+    say "Four-channel TCP and IPv6 checks passed"
+    ret 0

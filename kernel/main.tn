@@ -57,8 +57,8 @@ let COLOR_WHITE:int         = 15
 
 let TEZZOS_VERSION_MAJOR:int = 0
 let TEZZOS_VERSION_MINOR:int = 1
-let TEZZOS_VERSION_PATCH:int = 3
-let TEZZOS_VERSION_STR:str   = "0.1.3"
+let TEZZOS_VERSION_PATCH:int = 4
+let TEZZOS_VERSION_STR:str   = "0.1.4"
 let TEZZOS_BUILD_ARCH:str    = "x86_64"
 
 // ─────────────────────────────────────────────────────────────────
@@ -78,7 +78,7 @@ struct BootInfo:
   fb_pitch:int              // bytes per scanline
   fb_bpp:int                // bits per pixel
   fb_format:int             // Limine memory model and RGB mask sizes and shifts
-  cmdline:str               // kernel command-line string
+  boot_mode:int             // 0 normal, 1 minimal desktop, 2 terminal
   loader:int                // 1 for TEZZOS UEFI, 0 for Limine
 
 // Populated by the boot stub before kmain() is called
@@ -113,6 +113,7 @@ fn bss_clear() -> int:
 // ─────────────────────────────────────────────────────────────────
 
 fn hardware_init() -> int:
+  vga.print("[1/7] CPU, interrupts and clock\n")
   serial.log("HW", "1. GDT")
   gdt.init()
   serial.log("HW", "2. IDT")
@@ -122,6 +123,7 @@ fn hardware_init() -> int:
   pic.remap(0x20, 0x28)
   serial.log("HW", "4. PIT")
   pit.init(1000)
+  vga.print("[2/7] Physical memory and heap\n")
   serial.log("HW", "5. PMEM")
   if pmem.init(g_bootinfo.memmap_base, g_bootinfo.memmap_count) != 0: ret -1
   serial.log("HW", "6. VMEM")
@@ -134,15 +136,24 @@ fn hardware_init() -> int:
   serial.log("HW", "8. SYSCALL & PROC")
   syscall.init()
   proc.init()
+  vga.print("[3/7] Keyboard and local files\n")
   serial.log("HW", "9. KEYBOARD")
   keyboard.init()
-  serial.log("HW", "10. MOUSE")
-  mouse.init()
   serial.log("HW", "11. VFS")
   vfs.init()
+  if g_bootinfo.boot_mode != 0:
+    cpu.init()
+    vga.print("Recovery mode: polled keyboard, RAM only, offline.\n")
+    serial.log("Boot", "Recovery mode, optional drivers skipped")
+    ret 0
+  vga.print("[4/7] PS/2 pointing device\n")
+  mouse.init()
+  vga.print("[5/7] PCI devices and storage controllers\n")
   serial.log("HW", "12. MASTER HARDWARE (CPU, PCI, ATA, GPU, WIRELESS)")
   hw.init()
+  vga.print("[6/7] USB controller and devices\n")
   tezz_usb_init()
+  vga.print("[7/7] Looking for a TEZZFS home volume\n")
   vfs.mount_home()
   pic.enable_irq(1)
   if mouse.available() != 0:
@@ -219,16 +230,19 @@ fn kmain() -> int:
   else:
     serial.log("Display", "No supported framebuffer; using the serial console")
     vga.init_serial()
-  vga.clear()
-
-
+  vga.set_color(COLOR_LIGHT_CYAN, COLOR_BLACK)
+  vga.print("TEZZOS 0.1.4   /   TEZZ KERNAL x64\n")
+  vga.set_color(COLOR_LIGHT_GREY, COLOR_BLACK)
+  if g_bootinfo.loader == 1 && g_bootinfo.boot_mode == 0:
+    vga.print("If startup stops here, restart and press 2 or 3 at the TEZZOS menu.\n\n")
 
   // Initialise hardware
   serial.log("TezzOS", "Initialising hardware...")
   if hardware_init() < 0: ret kernel_panic("Unable to initialize kernel memory")
   serial.log("TezzOS", "Hardware ready")
 
-  if vga.is_fb() != 0:
+  if vga.is_fb() != 0 && g_bootinfo.boot_mode != 2 && g_bootinfo.fb_width >= 640 && g_bootinfo.fb_height >= 480:
+    vga.print("Starting desktop...\n")
     mouse.set_console_cursor(0)
     vga.cursor_hide()
     result:int = tezz_desktop_run()
@@ -236,6 +250,13 @@ fn kmain() -> int:
     vga.init_fb(g_bootinfo.fb_addr, g_bootinfo.fb_width, g_bootinfo.fb_height, g_bootinfo.fb_pitch, g_bootinfo.fb_bpp)
     mouse.set_console_cursor(1)
     vga.cursor_show()
+    vga.print("Desktop returned code ")
+    vga.print_int(result)
+    vga.print(". Opening Terminal.\n")
+  if g_bootinfo.boot_mode != 0:
+    vga.print("Recovery Terminal  /  Type desktop to start the safe GUI.\n")
+    serial.log("Boot", "Recovery Terminal ready")
+    ret shell.run()
   boot_banner()
   tot_mb:int = pmem.total_mb()
   use_mb:int = pmem.used_mb()
@@ -369,7 +390,7 @@ fn boot_banner() -> int:
   vga.set_color(COLOR_WHITE, COLOR_BLACK)
   vga.print("║  Version: ")
   vga.set_color(COLOR_LIGHT_GREEN, COLOR_BLACK)
-  vga.print("0.1.3")
+  vga.print("0.1.4")
   vga.set_color(COLOR_WHITE, COLOR_BLACK)
   vga.print("  ")
   vga.set_color(COLOR_YELLOW, COLOR_BLACK)

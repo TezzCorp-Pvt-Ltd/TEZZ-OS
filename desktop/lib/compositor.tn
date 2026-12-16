@@ -14,6 +14,7 @@ extern fn tezz_desktop_restart() -> int
 extern fn tezz_clock() -> str
 extern fn tezz_link() -> int
 extern fn tezz_wallpaper(x:int,y:int,width:int,height:int) -> int
+extern fn tezz_recovery() -> int
 extern fn tezz_net_ip_str() -> str
 extern fn tezz_net_gw_str() -> str
 extern fn tezz_net_dns_str() -> str
@@ -216,6 +217,7 @@ fn _notice_box(width:int,height:int) -> TzRect:
 
 fn service_network(now:int) -> int:
     unsafe:
+        if tezz_recovery() != 0: ret 0
         acquired:int = bare_net.poll(now)
         snapshot:*int = tezz_network_snapshot()
         i:int = 0
@@ -360,7 +362,7 @@ fn desktop_input(desktop:*Desktop, input:*GuiEvent) -> int:
         if desktop[0].net_popup:
             if event.kind == TZ_EVENT_KEY:
                 if event.key == 13:
-                    bare_net.connect(!bare_net.is_enabled())
+                    if tezz_recovery() == 0: bare_net.connect(!bare_net.is_enabled())
                     ret toggle_net_popup(desktop,true)
                 if event.key == 27: ret toggle_net_popup(desktop,false)
                 ret 0
@@ -373,7 +375,7 @@ fn desktop_input(desktop:*Desktop, input:*GuiEvent) -> int:
                 px:int = event.x - pop.x
                 if py >= 210 && py < 244:
                     if px >= 16 && px < 164:
-                        bare_net.connect(!bare_net.is_enabled())
+                        if tezz_recovery() == 0: bare_net.connect(!bare_net.is_enabled())
                         if _task_damage(desktop) < 0: ret -1
                         ret toggle_net_popup(desktop,true)
                     if px >= 176 && px < 328:
@@ -668,6 +670,7 @@ fn desktop_paint(desktop:*Desktop, clip:*TzRect) -> int:
             if _fill(screen,clip,TzRect{x:pop.x+16,y:pop.y+210,w:148,h:34},0x26384B) < 0: ret -1
             action:str = "Disconnect"
             if !bare_net.is_enabled(): action = "Connect"
+            if tezz_recovery() != 0: action = "Safe mode"
             if _text_c(screen,clip,pop.x+52,pop.y+220,action,0xF4FAFF,13) < 0: ret -1
             if _fill(screen,clip,TzRect{x:pop.x+176,y:pop.y+210,w:152,h:34},0x2364C7) < 0: ret -1
             if _text_c(screen,clip,pop.x+208,pop.y+220,"Open Browser",0xF4FAFF,13) < 0: ret -1

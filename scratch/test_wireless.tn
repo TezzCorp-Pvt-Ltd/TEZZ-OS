@@ -1,0 +1,43 @@
+// Run from the TEZZOS checkout with tezzc run scratch/test_wireless.tn --bc.
+// Uses the shipped API 36 image and simulated bridge metadata. No PCI writes.
+import "wireless"
+import "pci"
+
+fn main() -> int:
+  pci._reset_queue()
+  if pci._queue_bridge(0,0x252500) != 1: ret 1
+  if pci._queue_bridge(0,0x252500) != 0: ret 2
+  if pci._queue_bridge(0,0x250900) != 1: ret 3
+  if pci._queue_bridge(0,0x091000) != 0: ret 4
+  if pci._queue_bridge(0,0x252401) != 0: ret 5
+  if pci._queue_bridge(0,0x000000) != 0: ret 6
+  if pci._queue_bridge(37,0xffff25) != 1: ret 7
+  if pci._queue_bridge(255,0xffffFF) != 0: ret 8
+  pci._reset_queue()
+  if pci._queue_bridge(0,0x252500) != 1: ret 9
+  path:str = "vendor/intel/iwlwifi-8265-36.ucode"
+  size:int = 2432528
+  file:*char = fopen(path,"rb")
+  if file == 0: ret 11
+  defer fclose(file)
+  unsafe:
+    ptr:*u8 = malloc(size+1) as *u8
+    if ptr == 0: ret 12
+    defer free(ptr as *char)
+    if fread(ptr as *char,1,size+1,file) != size: ret 13
+    if wireless.inspect_8265(ptr as int,size) != 1: ret 14
+    if wireless.inspect_8265(ptr as int,size-1) != 0: ret 15
+    if wireless.inspect_8265(ptr as int,797432) != 0: ret 16
+    ptr[248] = 1 as u8
+    if wireless.inspect_8265(ptr as int,size) != 0: ret 17
+    ptr[248] = 2 as u8
+    ptr[478336] = 0 as u8
+    if wireless.inspect_8265(ptr as int,size) != 0: ret 18
+    ptr[478336] = 204 as u8
+    if wireless.inspect_8265(ptr as int,size) != 1: ret 19
+    ptr[335] = 255 as u8
+    ptr[334] = 255 as u8
+    ptr[333] = 255 as u8
+    if wireless.inspect_8265(ptr as int,size) != 0: ret 20
+  say "PCI bridge and Intel 8265 firmware checks passed"
+  ret 0

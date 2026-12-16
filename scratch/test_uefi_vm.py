@@ -286,7 +286,7 @@ def verify(guest, usb, empty_usb, loader):
     assert region(guest.capture(), *text_rect) == region(live, *text_rect), "Page Down"
     guest.type("version\n")
     guest.until(lambda: "TezzNative v1.0.0" in guest.log(), "current compiler version")
-    guest.until(lambda: "Kernel       : TEZZ KERNAL v0.1.3" in guest.log(), "kernel name")
+    guest.until(lambda: "Kernel       : TEZZ KERNAL v0.1.4" in guest.log(), "kernel name")
     guest.type("cat /boot/kernel.info\n")
     guest.until(lambda: "Image        : /boot/tezz-kernal.elf" in guest.log(), "kernel image path")
     guest.until(lambda: f"Bootloader   : {loader}" in guest.log(), "boot metadata")
@@ -303,6 +303,8 @@ def main():
     args.add_argument("image", type=Path)
     args.add_argument("--out", type=Path, required=True)
     args.add_argument("--qemu", default="qemu-system-x86_64")
+    args.add_argument("--panel-1366", action="store_true",
+                      help="Offer a 1366x768 GOP mode and check the selected framebuffer against scanout")
     args.add_argument("--firmware", type=Path)
     args.add_argument("--vars", type=Path)
     args.add_argument("--secure-boot", action="store_true", help="Run with OVMF SMM Secure Boot and enrolled UEFI variables")
@@ -342,6 +344,11 @@ def main():
         "-qmp", "stdio", "-monitor", "none", "-display", "none", "-no-reboot",
         "-serial", "file:" + serial.as_posix(), "-vga", "std",
     ]
+    if settings.panel_1366:
+        if not settings.firmware:
+            args.error("--panel-1366 requires UEFI firmware")
+        command[-1] = "none"
+        command += ["-device", "VGA,xres=1366,yres=768"]
     if settings.restart or settings.menu_restart:
         command.remove("-no-reboot")
     if settings.inventory:
@@ -400,6 +407,11 @@ def main():
                         guest.until(lambda: "UEFI Secure Boot active" in guest.log(), "active Secure Boot")
                     if settings.storage:
                         guest.until(lambda: "[TEZZFS] Mounted persistent /home" in guest.log(), "TEZZFS mount")
+                    if settings.panel_1366:
+                        guest.until(lambda: "[Desktop] First frame" in guest.log(), "panel boot")
+                        w, h, _ = guest.capture("panel")
+                        geometry = f"FB width: 0x{w:016X}  height: 0x{h:016X}"
+                        assert geometry in guest.log(), f"scanout and GOP disagree, expected {geometry}"
                     verify(guest, settings.usb, settings.empty_usb, loader)
                     if settings.ethernet:
                         guest.until(lambda: "DHCP lease acquired" in guest.log(), "DHCP")
@@ -446,6 +458,7 @@ def main():
                       "firmware": "uefi" if settings.firmware else "bios",
                       "loader": loader,
                       "secure_boot": settings.secure_boot,
+                      "requested_panel": "1366x768" if settings.panel_1366 else "default",
                       "persistent_storage": bool(settings.storage),
                       "input": "xhci-hid" if settings.usb else "i8042",
                       "media": "usb-storage" if settings.usb_storage else "disk" if settings.disk else "cdrom",

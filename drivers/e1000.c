@@ -36,7 +36,6 @@ static volatile uint32_t *regs;
 static volatile Desc *rx, *tx;
 static uint8_t *buffers, nic_mac[6];
 static unsigned rx_head, tx_tail;
-static int nic_is_i219;
 static uint16_t nic_vid, nic_did;
 static const char *nic_label = "None";
 
@@ -54,9 +53,35 @@ static int match_device(uint32_t id, int *is_i219, const char **label) {
     return 0;
 }
 
-static void delay_ms(int64_t ms) {
-    int64_t end = pit__uptime_ms() + ms;
-    while (pit__uptime_ms() < end) __asm__ volatile("pause");
+/* A non-advancing timer must not strand the desktop in the NIC probe. */
+static int delay_ms(unsigned ms) {
+    uint64_t start = pit__uptime_ms();
+    for (unsigned i = 0; i < 100000u * ms; ++i) {
+        if ((uint64_t)pit__uptime_ms() - start >= ms) return 1;
+        __asm__ volatile("pause");
+    }
+    return 0;
+}
+
+static void report_failure(const char *reason) {
+    nic_label = reason;
+    serial__log("Ethernet", reason);
+}
+
+/* RCTL.MO=0 selects the upper bits of the last two octets. PCH has
+ * 1024 hash bits rather than the 4096 on 82540EM. Leave MPE disabled. */
+static void setup_multicast(int pch) {
+    unsigned words = pch ? 32u : 128u;
+    unsigned shift = pch ? 6u : 4u;
+    unsigned all_nodes = 0x0100u >> shift;  /* 33:33:00:00:00:01 */
+    unsigned solicited = ((nic_mac[5] << 8) | nic_mac[4]) >> shift;
+    while (words) {
+        unsigned i = --words;
+        uint32_t bits = 0;
+        if (i == all_nodes / 32) bits |= 1u << (all_nodes % 32);
+        if (i == solicited / 32) bits |= 1u << (solicited % 32);
+        REG(MTA + i * 4) = bits;
+    }
 }
 
 static int acquire_swflag(void) {
@@ -65,33 +90,42 @@ static int acquire_swflag(void) {
         if (v == 0xFFFFFFFFu) return 0;
         if (!(v & (1u << 5))) {
             REG(EXTCNF_CTRL) = v | (1u << 5);
-            if (REG(EXTCNF_CTRL) & (1u << 5)) return 1;
+            v = REG(EXTCNF_CTRL);
+            if (v == UINT32_MAX) return 0;
+            if (v & (1u << 5)) return 1;
         }
-        delay_ms(1);
+        if (!delay_ms(1)) break;
     }
     return 0;
 }
 
 static void release_swflag(void) {
-    REG(EXTCNF_CTRL) &= ~(1u << 5);
+    uint32_t v = REG(EXTCNF_CTRL);
+    if (v != UINT32_MAX && (v & (1u << 5))) REG(EXTCNF_CTRL) = v & ~(1u << 5);
 }
 
-static void ensure_pci_d0(int b, int d, int f) {
+static int ensure_pci_d0(int b, int d, int f) {
     uint32_t st = (uint32_t)pci__read_32(b, d, f, 4);
-    if (!((st >> 16) & (1u << 4))) return;
+    if (st == UINT32_MAX) return 0;
+    if (!((st >> 16) & (1u << 4))) return 1;
     unsigned cap = (unsigned)pci__read_32(b, d, f, 0x34) & 0xFCu;
     for (unsigned guard = 0; cap >= 0x40u && cap < 0xFCu && guard < 16; ++guard) {
         uint32_t hdr = (uint32_t)pci__read_32(b, d, f, cap);
+        if (hdr == UINT32_MAX) return 0;
         if ((hdr & 0xFFu) == 0x01u) {
             uint32_t pmcsr = (uint32_t)pci__read_32(b, d, f, cap + 4);
+            if (pmcsr == UINT32_MAX) return 0;
             if ((pmcsr & 3u) != 0) {
-                pci__write_32(b, d, f, cap + 4, pmcsr & ~3u);
-                delay_ms(10);
+                /* PME_Status is write-one-to-clear. Preserve pending events. */
+                pci__write_32(b, d, f, cap + 4, pmcsr & ~0x8003u);
+                if (!delay_ms(10)) return 0;
+                return !(pci__read_32(b, d, f, cap + 4) & 3u);
             }
-            return;
+            return 1;
         }
         cap = (hdr >> 8) & 0xFCu;
     }
+    return cap == 0;
 }
 
 int tezz_nic_start(void) {
@@ -102,30 +136,52 @@ int tezz_nic_start(void) {
         int is_i219 = 0;
         const char *label = "None";
         if (!match_device(id, &is_i219, &label)) continue;
+        nic_vid = (uint16_t)id;
+        nic_did = (uint16_t)(id >> 16);
 
         uint32_t bar = (uint32_t)pci__read_32(b, d, f, 16);
-        if ((bar & 1u) || (bar & 6u) == 2u || (bar & 6u) == 6u) continue;
+        if ((bar & 7u) != 0 && (bar & 7u) != 4u) {
+            report_failure("Invalid Ethernet memory BAR");
+            continue;
+        }
         uint64_t mmio_phys = bar & ~15u;
         if ((bar & 6u) == 4u) mmio_phys |= (uint64_t)(uint32_t)pci__read_32(b, d, f, 20) << 32;
-        if (!mmio_phys || mmio_phys > 0x000fffffffff0000ULL) continue;
-
-        uint32_t mmio_size = is_i219 ? 0x20000u : 0x6000u;
+        uint32_t mmio_size = 0x6000u; /* highest register used is 0x5BBC */
+        if (!mmio_phys || (mmio_phys & 4095) || mmio_phys > (1ULL << 52) - mmio_size) {
+            report_failure("Ethernet BAR unassigned or out of range");
+            continue;
+        }
+        if (!ensure_pci_d0(b,d,f)) {
+            report_failure("Ethernet power state unavailable");
+            continue;
+        }
         volatile uint32_t *mmio = (void *)(uintptr_t)vmem__map_mmio((int64_t)mmio_phys, (int64_t)mmio_size);
-        if (!mmio) continue;
+        if (!mmio) {
+            report_failure("Ethernet MMIO mapping failed");
+            continue;
+        }
 
         int64_t phys = pmem__alloc_n(PAGES);
-        if (phys <= 0) return 0;
+        if (phys <= 0) {
+            report_failure("No Ethernet DMA memory");
+            return 0;
+        }
 
-        ensure_pci_d0(b, d, f);
         uint16_t command = (uint16_t)pci__read_32(b, d, f, 4);
+        if (command == UINT16_MAX) {
+            pmem__free_n(phys, PAGES);
+            report_failure("Ethernet PCI device unavailable");
+            continue;
+        }
         pci__write_32(b, d, f, 4, command | 6u | (1u << 10));
         regs = mmio;
-
-        if (REG(CTRL) == 0xFFFFFFFFu || REG(STATUS) == 0xFFFFFFFFu) {
-            pci__write_32(b, d, f, 4, command);
-            pmem__free_n(phys, PAGES);
-            regs = NULL;
-            continue;
+        const char *failure = "Ethernet MMIO inaccessible";
+        uint32_t enabled = (uint32_t)pci__read_32(b, d, f, 4);
+        if (enabled == UINT32_MAX || (enabled & 6u) != 6u ||
+            REG(CTRL) == UINT32_MAX || REG(STATUS) == UINT32_MAX) goto failed;
+        if (is_i219 && !acquire_swflag()) {
+            failure = "Intel I219 busy with firmware";
+            goto failed;
         }
 
         uint32_t saved_ral = REG(RAL);
@@ -135,16 +191,21 @@ int tezz_nic_start(void) {
         REG(RXCTL) = 0;
         REG(TXCTL) = 0;
 
-        int have_sw = is_i219 ? acquire_swflag() : 0;
         REG(CTRL) |= (1u << 26);
         int reset_ok = 0;
-        int64_t rdeadline = pit__uptime_ms() + 50;
-        do {
-            if (!(REG(CTRL) & (1u << 26))) { reset_ok = 1; break; }
+        uint64_t reset_start = pit__uptime_ms();
+        for (unsigned n = 0; n < 100000; ++n) {
+            uint32_t ctrl = REG(CTRL);
+            if (ctrl == UINT32_MAX) break;
+            if (!(ctrl & (1u << 26))) { reset_ok = 1; break; }
+            if ((uint64_t)pit__uptime_ms() - reset_start >= 50) break;
             __asm__ volatile("pause");
-        } while (pit__uptime_ms() < rdeadline);
-        if (have_sw) release_swflag();
-        if (is_i219) delay_ms(12);
+        }
+        if (is_i219) release_swflag();
+        if (!reset_ok || (is_i219 && !delay_ms(12)) || REG(STATUS) == UINT32_MAX) {
+            failure = "Ethernet reset timed out";
+            goto failed;
+        }
         REG(IMC) = ~0u;
 
         uint32_t low = REG(RAL), high = REG(RAH);
@@ -153,14 +214,14 @@ int tezz_nic_start(void) {
                 low = saved_ral;
                 high = saved_rah;
                 REG(RAL) = low;
+                (void)REG(STATUS);
                 REG(RAH) = high;
+                (void)REG(STATUS);
             }
         }
-        if (!reset_ok || (low & 1u) || !(high >> 31) || !(low | (high & 0xFFFFu))) {
-            pci__write_32(b, d, f, 4, command);
-            pmem__free_n(phys, PAGES);
-            regs = NULL;
-            return 0;
+        if ((low & 1u) || !(high >> 31) || !(low | (high & 0xFFFFu))) {
+            failure = "Ethernet has no valid MAC address";
+            goto failed;
         }
 
         for (int j = 0; j < 6; j++) nic_mac[j] = (uint8_t)((j < 4 ? low : high) >> (8 * (j % 4)));
@@ -178,7 +239,7 @@ int tezz_nic_start(void) {
             tx[j].status = 1;
         }
 
-        for (unsigned m = 0; m < 128; m++) REG(MTA + m * 4) = 0;
+        setup_multicast(is_i219);
 
         if (is_i219) {
             REG(FEXTNVM11) |= (1u << 13);
@@ -210,12 +271,14 @@ int tezz_nic_start(void) {
         REG(TXCTL) = 2u | 8u | (15u << 4) | (64u << 12) | (is_i219 ? (1u << 22) : 0u);
         REG(RXCTL) = 2u | (1u << 15) | (1u << 26);
 
-        nic_is_i219 = is_i219;
-        nic_vid = (uint16_t)(id & 0xFFFFu);
-        nic_did = (uint16_t)(id >> 16);
         nic_label = label;
         serial__log("Ethernet", label);
         return 1;
+failed:
+        regs = NULL;
+        pci__write_32(b, d, f, 4, command);
+        pmem__free_n(phys, PAGES);
+        report_failure(failure);
     }
     return 0;
 }
@@ -232,7 +295,11 @@ int tezz_nic_is_pch(void) {
 }
 
 int tezz_nic_present(void) { return regs != NULL; }
-int tezz_nic_link_up(void) { return regs && (REG(STATUS) & 2u) != 0; }
+int tezz_nic_link_up(void) {
+    if (!regs) return 0;
+    uint32_t status = REG(STATUS);
+    return status != UINT32_MAX && (status & 2u) != 0;
+}
 const char *tezz_nic_name(void) { return nic_label; }
 uint16_t tezz_nic_vid(void) { return nic_vid; }
 uint16_t tezz_nic_did(void) { return nic_did; }

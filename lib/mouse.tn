@@ -322,7 +322,7 @@ fn init() -> int:
     flush_t = flush_t - 1
 
   // 2. Enable keyboard port (0xAE) and mouse auxiliary port (0xA8)
-  _ps2_wait_write()
+  if _ps2_wait_write() < 0: ret 0
   sys.sys_outb(PS2_CMD, 0xAE)
   _ps2_wait_write()
   sys.sys_outb(PS2_CMD, PS2_CMD_ENABLE_MOUSE)
@@ -330,7 +330,7 @@ fn init() -> int:
   // 3. Enable interrupts (IRQ1 + IRQ12) and enable clocks in controller config
   _ps2_wait_write()
   sys.sys_outb(PS2_CMD, PS2_CMD_READ_CFG)
-  _ps2_wait_read()
+  if _ps2_wait_read() < 0: ret 0
   cfg:int = sys.sys_inb(PS2_DATA)
   cfg = cfg | 3        // bit0=IRQ1 (kbd), bit1=IRQ12 (mouse)
   cfg = cfg & 0xCF     // clear bit4 (enable kbd clock), clear bit5 (enable mouse clock)
@@ -348,7 +348,8 @@ fn init() -> int:
   else:
     // If RESET timed out, try SET_DEFAULTS (0xF6) directly
     _mouse_send(MOUSE_CMD_SET_DEFAULTS)
-    _mouse_read()
+    // A missing auxiliary port must not trigger every wheel and rate timeout.
+    if _mouse_read() != MOUSE_ACK: ret 0
 
   // 5. Try IntelliMouse scroll wheel probe (magic sample rates: 200, 100, 80)
   _mouse_send(MOUSE_CMD_SET_SAMPLE_RATE)

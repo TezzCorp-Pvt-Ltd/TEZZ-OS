@@ -2,7 +2,18 @@
 
 ## Laptop retest
 
-Boot the unsigned 0.1.3 x64 image on the i5-6300U laptop. Use the same firmware mode as the previous test. No serial cable is required.
+### Latitude 5480 black screen
+
+Use the [single-partition USB image](https://tezznative.org/download/tezzos/0.1.4/tezzos-usb.img) for this test. The UEFI loader contains the same TEZZ KERNAL as the ISO. It does not need to open a separate kernel file on the USB. It prefers the console display, preserves compatible panel modes and tries lower resolutions in recovery. The 0.1.4 images are unsigned.
+
+1. At the Dell logo use F12 and choose the **UEFI** entry for the USB. If the TEZZOS menu never appears, record whether the firmware shows an error, restarts, or stays black. The desktop has not been confirmed to start at this point.
+2. During the three-second TEZZOS menu press **3** on the built-in keyboard. Run `version` and `gpuinfo`, then type `desktop`. Press F1 once Notes appears. The recovery path skips USB, disk mounting, PCI driver initialization and network startup. It polls the built-in keyboard without enabling hardware interrupts.
+3. On a separate boot choose **2** for the safe desktop. It uses the same reduced hardware path. Peripherals that rely on xHCI will be unavailable in both recovery modes.
+4. Boot normally with **1**. If startup stops, photograph the last visible line. Progress is printed before optional device probes. Ethernet setup starts after the initial desktop update. Record the actual PCI IDs from this laptop before drawing conclusions about driver support.
+
+### Normal desktop checks
+
+Repeat these checks on the Latitude or the previous i5-6300U laptop. No serial cable is required.
 
 1. In Notes, type and edit text. Watch the small blue indicator beside the taskbar clock. If input stops, record whether the indicator keeps blinking and whether F1 opens Terminal. This helps distinguish a lost input stream from a stalled desktop.
 2. Press F1 and run `usb`. Plug a USB mouse directly into the laptop, move it, then disconnect and reconnect it. Look for the notification and compare the counts from `usb`. A rising two-note sound uses the PC speaker. Machines that only route audio through an HD Audio codec may be silent. The driver supports boot-protocol mice on xHCI root ports. External hubs and some composite receivers need additional support.
@@ -20,7 +31,7 @@ The image contains the unmodified [Intel API 36 firmware](https://gitlab.com/ker
 | Key | App | Try it |
 | --- | --- | --- |
 | F1 | Terminal | Type `version`, `clear` twice and `net`. Scroll with the wheel or Page Up and Page Down. |
-| F2 | Settings | Choose a solid or wave wallpaper, toggle the activity light and switch between outline and live dragging. Changes last until reboot. |
+| F2 | Settings | Choose a solid or wave wallpaper, toggle the activity light and switch between outline and live dragging. Settings persist on a mounted TEZZFS home volume. RAM-only sessions reset on reboot. |
 | F3 | Notes | Edit a single line of up to 511 bytes. Use Ctrl+S and check `cat /home/desktop-note.txt` in Terminal. The note survives reboot only with a mounted TEZZFS home volume. |
 | F4 | Files | Navigate folders, preview a text file or create a file or folder. Enter in the name field creates a file. Names take 1–31 bytes. Confirm a deletion before it takes effect. |
 | F5 | Browser | Ctrl+L selects the address. Enter opens it, Esc stops a request and Alt+Left or Alt+Right navigates history. Click a link row to follow it. |
@@ -39,9 +50,26 @@ In one QEMU q35 software-display comparison, the host injected 24 keys per app t
 | Terminal | 28.80 / 31.24 ms | 15.74 / 29.27 ms |
 | Notes | 16.04 / 29.45 ms | 15.56 / 17.35 ms |
 
-The [freestanding network modules](https://github.com/TezzCorp-Pvt-Ltd/TezzNative/blob/0d96e7d7a95e05f958175cce2027d34b97ab7d1f/docs/FREESTANDING_NETWORK.md) use kernel Ethernet frames and monotonic milliseconds. Only one HTTP exchange runs at a time. The 64 KiB limit includes the headers. The browser lays out basic HTML as text with printable ASCII glyphs. There is no TLS, CSS, script execution or process isolation. Use test pages without private data.
+The [freestanding network modules](https://github.com/TezzCorp-Pvt-Ltd/TezzNative/blob/c81be82623787feefbd811c77a02ef443f72e48b/docs/FREESTANDING_NETWORK.md) use kernel Ethernet frames and monotonic milliseconds. Only one HTTP exchange runs at a time. The 64 KiB limit includes the headers. The browser lays out basic HTML as text with printable ASCII glyphs. It supports a limited set of type, class, ID and inline CSS rules for text, whitespace, visibility and alignment. Scripts stay inert. There is no TLS, general CSS layout or process isolation. The transport has four TCP channels and link-local IPv6. Browser uses channel zero. Use test pages without private data.
 
 Run `tezzc run scratch/test_native_network.tn --bc` from the TEZZOS checkout to exercise parsing without a NIC. For a QEMU end-to-end test, use an e1000 adapter and user networking on a test machine. The restricted network in the README allows DHCP but blocks external browsing. With a local HTTP test server on the host loopback interface at port 18089 and unrestricted QEMU user networking, open `http://10.0.2.2:18089/`. Check that a redirect to a chunked HTML page loads, follow a link, then start a four-second delayed response. Press F1 and run `version` before the page completes.
+
+## 0.1.4 verification
+
+The [release record](https://tezznative.org/download/tezzos/0.1.4/release.json) separates the x64 ISO and USB checks. QEMU emulates the display and network interface. A successful run does not establish that the Latitude panel, firmware, I219 or Intel 8265 works. The current desktop still composites in software, and all built-in apps share kernel privileges.
+
+With QEMU VGA requesting 1366 × 768, OVMF reported a pitch of 5464 bytes but the captured display was 1360 pixels wide. That combination produced diagonal bands. The loader now prefers an aligned alternative when available. The same QEMU test selected 1280 × 800 and showed readable Terminal output with COM1 disabled. This is one reproducible display fault. The cause of the original physical black screen remains unconfirmed.
+
+Add `--panel-1366 --usb-storage` to the UEFI verifier command with `tezzos-usb.img` to compare the kernel's reported geometry with the captured frame and exercise the desktop. Verify the recovery modes separately with the built-in keyboard. The USB image path does not require the host USB drive.
+
+Run these checks in the TEZZ-OS directory with the matching SDK.
+
+```sh
+tezzc run scratch/test_native_network.tn --bc
+tezzc run scratch/test_network_channels.tn --bc
+tezzc run scratch/test_browser.tn --bc
+tezzc run scratch/test_wireless.tn --bc
+```
 
 ## Event loop and drivers
 

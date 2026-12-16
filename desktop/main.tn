@@ -1,5 +1,6 @@
 import "event"
 import "bare_http"
+import "bare_net"
 import "./lib/browser.tn"
 import "./lib/files.tn"
 import "frame"
@@ -14,6 +15,7 @@ import "tzgui.tree"
 import "tzgui.widgets"
 import "./lib/compositor.tn"
 
+extern fn tezz_write_preferences(data:str) -> int
 extern fn tezz_storage() -> int
 extern fn tezz_desktop_surface(out:int) -> int
 extern fn tezz_desktop_poll(out:int) -> int
@@ -229,6 +231,41 @@ fn mount(tree:*TzWidgetTree) -> int:
         if save_id <= 0 || close_id <= 0 || status_id <= 0: ret -1
     ret 0
 
+// A small versioned record avoids evaluating arbitrary files as settings.
+fn load_preferences() -> int:
+    if tezz_storage() != 1: ret 0
+    unsafe:
+        path:str = "/home/.tezz-settings"
+        node:int = files.tezz_fs_resolve(path)
+        if node < 0 || files.tezz_fs_size(node) != 4: ret 0
+        data:str = files.tezz_fs_read(path)
+        if len(data) != 4: ret 0
+        p:*u8 = data as *u8
+        if p[0] != 84 || p[1] != 90 || p[2] != 49 || p[3] < 48 || p[3] > 55: ret 0
+        flags:int = (p[3] as int)-48
+        desktop.simple_wall = (flags&1) != 0
+        desktop.quiet = (flags&2) != 0
+        desktop.outline_move = (flags&4) == 0
+        ret 1
+
+fn save_preferences(tree:*TzWidgetTree) -> int:
+    if tezz_storage() != 1: ret 0
+    unsafe:
+        record:[u8;5]
+        record[0] = 84 as u8
+        record[1] = 90 as u8
+        record[2] = 49 as u8
+        code:int = 48
+        if desktop.simple_wall: code += 1
+        if desktop.quiet: code += 2
+        if !desktop.outline_move: code += 4
+        record[3] = code as u8
+        record[4] = 0 as u8
+        message:str = "Save failed  /  Session only"
+        if tezz_write_preferences((&record[0]) as str) == 4:
+            if files.tezz_fs_sync() == 0: message = "Saved to TEZZFS"
+        ret tzgui.widgets.widget_set_text(tree,system_labels[1],message)
+
 fn mount_system(tree:*TzWidgetTree) -> int:
     unsafe:
         width:int = tree[0].width - 32
@@ -239,6 +276,10 @@ fn mount_system(tree:*TzWidgetTree) -> int:
         system_labels[3] = small_button(tree,22,"Activity light   /   On",16,103,width,31,false)
         system_labels[4] = small_button(tree,23,"Network connections",16,177,width,31,true)
         system_labels[5] = small_button(tree,24,"Drag windows   /   Outline",16,140,width,31,false)
+        if tezz_storage() == 1: tzgui.widgets.widget_set_text(tree,system_labels[1],"Preferences  /  TEZZFS")
+        if desktop.simple_wall: tzgui.widgets.widget_set_text(tree,system_labels[2],"Wallpaper   /   Solid")
+        if desktop.quiet: tzgui.widgets.widget_set_text(tree,system_labels[3],"Activity light   /   Off")
+        if !desktop.outline_move: tzgui.widgets.widget_set_text(tree,system_labels[5],"Drag windows   /   Live")
         i:int = 0
         while i < len(system_labels):
             if system_labels[i] <= 0: ret -1
@@ -446,7 +487,7 @@ fn refresh_browser(view:*TzAppWindow) -> int:
         while i < len(br_lines):
             idx:int = br_scroll + i
             if idx < total && i < visible:
-                color:int = 0xEAF3FC
+                color:int = browser.color(idx)
                 if len(browser.target(idx)) > 0: color = 0x78CEFF
                 tzgui.widgets.widget_set_colors(tree,br_lines[i],0x0F1A26,color)
                 if tzgui.widgets.widget_set_text_copy(tree,br_lines[i],browser.line(idx)) < 0: ret -1
@@ -552,7 +593,7 @@ fn settings_action(view:*TzAppWindow,id:int) -> int:
             if desktop.outline_move: mode = "Drag windows   /   Outline"
             tzgui.widgets.widget_set_text(&view[0].tree,id,mode)
         if id == system_labels[4]: ret compositor.toggle_net_popup(&desktop,true)
-        ret 0
+        ret save_preferences(&view[0].tree)
 
 fn _handle(input:*GuiEvent,now:int) -> int:
     unsafe:
@@ -708,6 +749,7 @@ fn main() -> int:
         if tezz_desktop_surface((&fields[0]) as int) != 0: ret 1
         surface:GuiSurface = GuiSurface{addr:fields[0] as *char,width:fields[1],height:fields[2],pitch:fields[3],bpp:32}
         desktop = Desktop{screen:surface,drag:-1,capture:-1,outline_move:true}
+        load_preferences()
         defer compositor.desktop_release(&desktop)
         if tzgui.app.app_set_clock(&app,tezz_desktop_micros()) != 0: ret 2
         defer tzgui.app.app_deinit(&app)
@@ -747,7 +789,8 @@ fn main() -> int:
         if tzgui.app.app_timer(&window,0,120,0,ready,0 as *char,0 as fn(*char)->int) <= 0: ret 6
         desktop.views[4].focus = br_url_input.widget
         next_step:int = 0
-        compositor.service_network(tezz_desktop_micros()/1000)
+        network_due:int = tezz_desktop_micros()+250000
+        if compositor.tezz_recovery() != 0: bare_net.connect(false)
         while true:
             now:int = tezz_desktop_micros()
             handled:int = 0
@@ -762,7 +805,7 @@ fn main() -> int:
                 handled += 1
                 if handled%8 == 0 && tezz_desktop_micros()-now >= 3000: break
             now = tezz_desktop_micros()
-            compositor.service_network(now/1000)
+            if now >= network_due: compositor.service_network(now/1000)
             changed:int = browser.tick(now/1000,browser_view.tree.width)
             if changed != 0:
                 if refresh_browser(&browser_view) < 0: ret 13

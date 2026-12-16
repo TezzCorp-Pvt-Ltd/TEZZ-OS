@@ -14,33 +14,67 @@ fn _u32(addr:int) -> int:
     b:*u8 = addr as *u8
     ret (b[0] as int) | ((b[1] as int) << 8) | ((b[2] as int) << 16) | ((b[3] as int) << 24)
 
-// Intel TLV format. Inspect only the container, never execute firmware on the host.
+// Intel API 36 has two CPU images and a paging segment per boot stage.
+// Keep the two separator records distinct from real upload destinations.
+// This validates the container layout only, without executing any firmware.
 fn inspect_8265(base:int, size:int) -> int:
   if base == 0 || size < 88 || size > 4194304: ret 0
   if _u32(base) != 0 || _u32(base+4) != 0x0a4c5749: ret 0
   if _u32(base+72) != 36: ret 0
   pos:int = 88
-  runtime_count:int = 0
-  init_count:int = 0
+  cpus:int = 0
+  stages:[int;2]
+  sections:[int;2]
+  unsafe:
+    stages[0] = 0
+    stages[1] = 0
+    sections[0] = 0
+    sections[1] = 0
   while pos < size:
     if size - pos < 8: ret 0
     kind:int = _u32(base+pos)
     bytes:int = _u32(base+pos+4)
     pos += 8
     if bytes > size - pos: ret 0
+    if kind == 27:
+      if bytes != 4 || cpus != 0: ret 0
+      cpus = _u32(base+pos)
+      if cpus != 2: ret 0
     if kind == 19 || kind == 20:
-      if bytes < 4: ret 0
-      if kind == 19: runtime_count += 1
-      else: init_count += 1
+      if bytes <= 4: ret 0
+      dest:int = _u32(base+pos)
+      index:int = kind - 19
+      unsafe:
+        if dest == 0xffffcccc || dest == 0xaaaabbbb:
+          if sections[index] == 0: ret 0
+          if dest == 0xffffcccc && stages[index] != 0: ret 0
+          if dest == 0xaaaabbbb && stages[index] != 1: ret 0
+          sections[index] = 0
+          stages[index] += 1
+        else:
+          if dest + bytes - 4 > 0x100000000: ret 0
+          sections[index] += 1
     pos += (bytes + 3) & ~3
-  if pos != size || runtime_count == 0 || init_count == 0: ret 0
+  if pos != size || cpus != 2: ret 0
+  unsafe:
+    if stages[0] != 2 || stages[1] != 2: ret 0
+    if sections[0] == 0 || sections[1] == 0: ret 0
   ret 1
+
+// Read-only preflight. A device that the firmware left powered down
+// or without a usable BAR cannot service a scan command.
+fn _radio_resources(bar:int, command:int) -> str:
+  if bar == 0 || bar == 0xffffffff || (bar & 7) != 4 && (bar & 7) != 0:
+    ret "Wi-Fi memory BAR unavailable"
+  if command == 65535: ret "Wi-Fi PCI function unavailable"
+  if (command & 2) == 0: ret "Wi-Fi PCI memory decoding disabled"
+  ret "Firmware checked / radio driver unavailable"
 
 fn wifi_status() -> str:
   if g_wifi_candidate == 0: ret "No PCI Wi-Fi adapter detected"
   if g_iwl8265 == 0: ret "No matching wireless driver"
   if g_image_ok == 0: ret "Invalid Intel 8265 firmware image"
-  ret "Firmware present / radio driver unavailable"
+  ret _radio_resources(pci.get_bar0(g_wifi_index),wifi_pci_word(4))
 
 struct WifiNetwork:
   ssid:str
@@ -62,6 +96,10 @@ static let g_wifi_vendor:str = ""
 static let g_wifi_candidate:int
 
 fn init() -> int:
+  g_wifi_vendor = ""
+  g_wifi_candidate = 0
+  g_wifi_index = -1
+  g_iwl8265 = 0
   g_image_ok = inspect_8265(tezz_iwl8265_image(),tezz_iwl8265_size())
   if g_image_ok != 0: serial.log("Firmware", "Intel 8265 API 36 container OK")
   else: serial.log("Firmware", "Invalid Intel 8265 image")

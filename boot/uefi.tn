@@ -5,7 +5,8 @@ extern fn efi_pages(pages:int) -> int
 extern fn efi_release(address:int) -> int
 extern fn efi_read_kernel(address:int, capacity:int) -> int
 extern fn efi_copy(destination:int, source:int, bytes:int) -> int
-extern fn efi_framebuffer(out:*int) -> int
+extern fn efi_read_choice() -> int
+extern fn efi_framebuffer(out:*int, recovery:int) -> int
 extern fn efi_memory_map(address:int, capacity:int, out:*int) -> int
 extern fn efi_leave(key:int) -> int
 extern fn efi_trampoline() -> int
@@ -37,7 +38,7 @@ struct BootInfo:
     fb_pitch:int
     fb_bpp:int
     fb_format:int
-    cmdline:str
+    boot_mode:int
     loader:int
 
 fn read_le(address:int, width:int) -> int:
@@ -179,7 +180,27 @@ fn prepare_memory_map(raw:int, pointers:int, records:int, count:int, stride:int)
             index += 1
     ret 0
 
+fn choose_mode() -> int:
+    efi_message("TEZZOS 0.1.4    Choose a startup mode")
+    efi_message("  1  Desktop (default in 3 seconds)")
+    efi_message("  2  Safe desktop    /    built-in keyboard, RAM storage, offline")
+    efi_message("  3  Recovery terminal    /    enter desktop to try the safe GUI")
+    remaining:int = 150
+    while remaining > 0:
+        key:int = efi_read_choice()
+        if key == 49 || key == 13: ret 0
+        if key == 50: ret 1
+        if key == 51: ret 2
+        remaining -= 1
+    ret 0
+
 fn main() -> int:
+    framebuffer:[int;5]
+    unsafe:
+        if efi_framebuffer(&framebuffer[0],0) != 0:
+            ret efi_message("TEZZOS: no compatible UEFI framebuffer")
+    mode:int = choose_mode()
+    efi_message("TEZZOS: loading KERNAL.ELF")
     file:int = efi_pages(FILE_BYTES / PAGE)
     if file == 0: ret efi_message("TEZZOS: kernel buffer allocation failed")
     bytes:int = efi_read_kernel(file, FILE_BYTES)
@@ -195,9 +216,8 @@ fn main() -> int:
     info_address:int = efi_pages(1)
     if kernel_base == 0 || root == 0 || raw == 0 || pointers == 0 || records == 0 || info_address == 0:
         ret efi_message("TEZZOS: kernel handoff allocation failed")
-    framebuffer:[int;5]
     unsafe:
-        if efi_framebuffer(&framebuffer[0]) != 0:
+        if mode != 0 && efi_framebuffer(&framebuffer[0],mode) != 0:
             ret efi_message("TEZZOS: no compatible UEFI framebuffer")
     trampoline:int = efi_trampoline()
     if map_platform(root, trampoline, framebuffer[0], framebuffer[2] * framebuffer[3]) != 0:
@@ -218,7 +238,9 @@ fn main() -> int:
         info[0].fb_pitch = framebuffer[3]
         info[0].fb_bpp = 32
         info[0].fb_format = framebuffer[4]
+        info[0].boot_mode = mode
         info[0].loader = 1
+        efi_message("TEZZOS: switching to TEZZ KERNAL")
         meta:[int;3]
         attempt:int = 0
         while attempt < 4:

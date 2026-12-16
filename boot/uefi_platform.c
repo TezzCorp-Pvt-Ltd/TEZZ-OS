@@ -44,12 +44,21 @@ typedef EfiStatus (*FreePages)(uint64_t, size_t);
 static EfiHandle image;
 static EfiBootServices *boot;
 static EfiTextOut *console;
+static EfiTextIn *keyboard;
+static EfiHandle output_handle;
+
+int64_t efi_read_choice(void) {
+    EfiKey key;
+    if (keyboard && !keyboard->read(keyboard, &key)) return key.character;
+    boot->stall(20000);
+    return 0;
+}
 static struct { uint64_t address; size_t pages; } allocations[96];
 static size_t allocation_count;
 static int exit_attempted;
 
 extern int64_t tezz_uefi_main(void);
-extern const uint8_t tezz_switch_start[];
+extern const uint8_t *const tezz_switch_vector;
 
 void *memset(void *dst, int value, size_t bytes) {
     uint8_t *out = dst;
@@ -142,24 +151,18 @@ static uint64_t pixel_format(const EfiGopInfo *info) {
     return red && green && blue ? 1 | (red << 8) | (green << 24) | (blue << 40) : 0;
 }
 
-int64_t efi_framebuffer(int64_t *out) {
-    EfiGop *gop;
-    if (boot->locate_protocol(&gop_id, 0, (void **)&gop) || !gop->mode) return -1;
-    if (!gop->mode->info || gop->mode->info->width != 1280 || gop->mode->info->height != 800) {
-        for (uint32_t mode = 0; mode < gop->mode->max; ++mode) {
-            size_t size;
-            EfiGopInfo *info;
-            if (gop->query(gop, mode, &size, &info)) continue;
-            int suitable = size >= sizeof(*info) && info->width == 1280 && info->height == 800 && pixel_format(info);
-            boot->free_pool(info);
-            if (suitable && !gop->set(gop, mode)) break;
-        }
-    }
+static int supported(const EfiGopInfo *info, size_t size) {
+    return info && size >= sizeof(*info) && pixel_format(info) &&
+        info->width >= 320 && info->width <= 3840 &&
+        info->height >= 240 && info->height <= 2160 &&
+        info->pixels_per_line >= info->width && info->pixels_per_line <= 8192;
+}
+
+static int read_display(EfiGop *gop, int64_t *out) {
     EfiGopMode *mode = gop->mode;
+    if (!mode || !supported(mode->info, mode->info_bytes)) return -1;
     const EfiGopInfo *info = mode->info;
-    if (!info || mode->info_bytes < sizeof(*info) || !mode->framebuffer ||
-        info->width < 320 || info->width > 3840 || info->height < 240 || info->height > 2160 ||
-        info->pixels_per_line < info->width || info->pixels_per_line > 16384) return -1;
+    if (!mode->framebuffer || (mode->framebuffer & 3)) return -1;
     size_t pitch = (size_t)info->pixels_per_line * 4;
     uint64_t format = pixel_format(info);
     if (!format || pitch * info->height > mode->framebuffer_bytes) return -1;
@@ -169,6 +172,48 @@ int64_t efi_framebuffer(int64_t *out) {
     out[3] = (int64_t)pitch;
     out[4] = (int64_t)format;
     return 0;
+}
+
+// Prefer the GOP associated with the firmware console on multi-output laptops.
+// Preserve a working panel mode. Recovery tries a smaller mode first.
+static int select_display(EfiGop *gop, int64_t *out, int recovery) {
+    if (!gop || !gop->mode) return -1;
+    // Some GOPs advertise a tightly packed 1366-wide mode but scan out
+    // 1360 pixels per line. Prefer an aligned mode over guessing the stride.
+    // Keep padded panel modes and fall back to the original if necessary.
+    if (!read_display(gop, out) && !recovery && out[1] >= 800 && out[2] >= 600 &&
+        out[1] <= 1920 && out[2] <= 1200 && !(out[3] & 31)) return 0;
+    const uint32_t targets[][2] = {{1280,800},{1024,768},{800,600},{1280,720},{1366,768}};
+    uint32_t limit = gop->mode->max;
+    if (limit > 512) limit = 512;
+    uint32_t candidate[6];
+    for (unsigned j = 0; j < 6; ++j) candidate[j] = limit;
+    for (uint32_t m = 0; m < limit; ++m) {
+        size_t size = 0;
+        EfiGopInfo *info = 0;
+        if (gop->query(gop,m,&size,&info)) continue;
+        if (supported(info,size) && !(info->pixels_per_line & 7)) {
+            unsigned j = 0;
+            while (j < 5 && (info->width != targets[j][0] || info->height != targets[j][1])) ++j;
+            if (candidate[j] == limit) candidate[j] = m;
+        }
+        if (info) boot->free_pool(info);
+    }
+    const unsigned order[] = {1,2,0,3,4,5};
+    for (unsigned j = 0; j < 6; ++j) {
+        uint32_t m = candidate[recovery ? order[j] : j];
+        if (m < limit && !gop->set(gop,m) && !read_display(gop,out)) return 0;
+    }
+    return read_display(gop,out);
+}
+
+int64_t efi_framebuffer(int64_t *out, int64_t recovery) {
+    EfiGop *gop = 0;
+    if (output_handle && !boot->handle_protocol(output_handle,&gop_id,(void **)&gop) &&
+        !select_display(gop,out,recovery != 0)) return 0;
+    EfiGop *fallback = 0;
+    if (boot->locate_protocol(&gop_id,0,(void **)&fallback) || fallback == gop) return -1;
+    return select_display(fallback,out,recovery != 0);
 }
 
 int64_t efi_memory_map(int64_t address, int64_t capacity, int64_t *out) {
@@ -190,7 +235,7 @@ int64_t efi_leave(int64_t key) {
 }
 
 int64_t efi_trampoline(void) {
-    return (int64_t)(uintptr_t)tezz_switch_start;
+    return (int64_t)(uintptr_t)tezz_switch_vector;
 }
 
 int64_t efi_enter(int64_t trampoline, int64_t root, int64_t entry, int64_t info) {
@@ -205,6 +250,8 @@ EfiStatus tezz_efi_entry(EfiHandle handle, EfiSystemTable *system) {
     image = handle;
     boot = system->boot;
     console = system->output;
+    keyboard = system->input;
+    output_handle = system->output_handle;
     allocation_count = 0;
     exit_attempted = 0;
     boot->set_watchdog_timer(0, 0, 0, 0);
@@ -222,6 +269,7 @@ EfiStatus tezz_efi_entry(EfiHandle handle, EfiSystemTable *system) {
     }
     tezz_uefi_main();
     if (!exit_attempted) {
+        boot->stall(7000000);
         while (allocation_count) {
             --allocation_count;
             ((FreePages)boot->page_services[3])(allocations[allocation_count].address,

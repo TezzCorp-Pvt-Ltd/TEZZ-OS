@@ -1,0 +1,55 @@
+// tezzc run scratch/test_browser.tn --bc
+import "../desktop/lib/browser.tn"
+import "bare_http"
+
+fn page(doc:str) -> int:
+    unsafe: ret browser.layout(doc as *u8,len(doc),true,640)
+
+fn same(a:str,b:str) -> bool:
+    unsafe:
+        if len(a) != len(b): ret false
+        p:*u8 = a as *u8
+        q:*u8 = b as *u8
+        i:int = 0
+        while i < len(a):
+            if p[i] != q[i]: ret false
+            i += 1
+    ret true
+
+fn main() -> int:
+    page("<head><title>skip</title><style>p{color:#abc} .small {text-transform: lowercase}#banner{color:#fedcba} .hide { display:none }</style></head><p id='banner' class='one small'>Welcome</p><p class='hide'>skip</p><p>Read <b>this</b> now</p>")
+    if browser.total() != 2: ret 1
+    if !same(browser.line(0),"welcome"): ret 2
+    if browser.color(0) != 0xfedcba: ret 3
+    if browser.color(1) != 0xaabbcc: ret 4
+    if !same(browser.line(1),"Read this now"): ret 5
+    page("<H1 style='color: #eff; text-transform:uppercase'>Hello</h1><ul><li>one</li><li>two</li></ul>")
+    if browser.color(0) != 0xeeffff || !same(browser.line(0),"HELLO"): ret 6
+    if !same(browser.line(1),"- one") || !same(browser.line(2),"- two"): ret 7
+    page("ok<!-- <span>discard > --> &amp; &#39;&#x41;<script>if (a < b) {fail()}</script><div hidden><p>ignore</p></div><img alt='a > b'>")
+    if !same(browser.line(0),"ok & 'A[a > b]"): ret 8
+    page("<pre>    012\n  345</pre>  6  78")
+    if !same(browser.line(0),"    012") || !same(browser.line(1),"  345") || !same(browser.line(2),"6 78"): ret 9
+    bare_http.get("http://localhost:8080/index",1)
+    page("<a href='next'>Go</a><a href='javascript:ignore'>No</a>")
+    if !same(browser.target(0),"http://localhost:8080/next") || len(browser.target(1)) != 0: ret 10
+    page("Start <a x = >end</a><!--")
+    if browser.total() != 2 || !same(browser.line(1),"end"): ret 11
+    page("<style> /*a*/ div,p{ text-transform:uppercase; } </style><div style='text-transform:none'>Case</div><p>Case</p>")
+    if !same(browser.line(0),"Case") || !same(browser.line(1),"CASE"): ret 12
+    unsafe:
+        doc:str = "<div style='text-align:center'>Hi</div>"
+        browser.layout(doc as *u8,len(doc),true,218)
+        if !same(browser.line(0),"         Hi"): ret 13
+        browser.layout(doc as *u8,len(doc),false,218)
+        if !same(browser.line(0),"<div style='text-ali"): ret 14
+        browser.layout(doc as *u8,65537,true,218)
+        if browser.total() != 0 || len(browser.target(0)) != 0: ret 15
+    page("<ul><li>one<li>two<li>three</ul>")
+    if browser.total() != 3 || !same(browser.line(2),"- three"): ret 16
+    page("<a href='/docs?a=1&amp;b=2'>Docs</a>")
+    if !same(browser.target(0),"http://localhost:8080/docs?a=1&b=2"): ret 17
+    page("<p>One<p>Two<p>Three")
+    if browser.total() != 3 || !same(browser.line(2),"Three"): ret 18
+    say "Browser reader tests passed"
+    ret 0

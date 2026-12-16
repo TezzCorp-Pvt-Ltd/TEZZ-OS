@@ -621,12 +621,12 @@ fn _cmd_version() -> int:
   vga.set_color(COLOR_WHITE, COLOR_BLACK)
   vga.print(" version ")
   vga.set_color(COLOR_LIGHT_GREEN, COLOR_BLACK)
-  vga.print("0.1.3")
+  vga.print("0.1.4")
   vga.print("\n")
   vga.set_color(g_fg, g_bg)
   vga.print("  Architecture : x86_64\n")
   vga.print("  Built with   : TezzNative v1.0.0\n")
-  vga.print("  Kernel       : TEZZ KERNAL v0.1.3\n")
+  vga.print("  Kernel       : TEZZ KERNAL v0.1.4\n")
   vga.print("  Boot         : ")
   vga.print(boot_status.name())
   vga.print("\n")
@@ -780,14 +780,14 @@ fn _cmd_neofetch() -> int:
   vga.set_color(COLOR_WHITE, COLOR_BLACK)
   vga.print("   OS: ")
   vga.set_color(COLOR_LIGHT_GREEN, COLOR_BLACK)
-  vga.print("TEZZOS 0.1.3\n")
+  vga.print("TEZZOS 0.1.4\n")
 
   vga.set_color(COLOR_LIGHT_CYAN, COLOR_BLACK)
   vga.print("  ╚══██╔══╝██╔════╝╚══███╔╝╚══███╔╝")
   vga.set_color(COLOR_WHITE, COLOR_BLACK)
   vga.print("   Kernel: ")
   vga.set_color(COLOR_LIGHT_GREEN, COLOR_BLACK)
-  vga.print("TEZZ KERNAL v0.1.3\n")
+  vga.print("TEZZ KERNAL v0.1.4\n")
 
   vga.set_color(COLOR_LIGHT_CYAN, COLOR_BLACK)
   vga.print("     ██║   █████╗    ███╔╝   ███╔╝ ")
@@ -1875,7 +1875,8 @@ fn _network() -> int:
     vga.print("Ethernet disabled. Press F6 to reconnect.\n")
     ret 0
   if state == 0:
-    vga.print("No supported Ethernet device. PCI network controllers:\n")
+    vga.print(tezz_net_adapter_name())
+    vga.print("\nNo supported Ethernet device. PCI network controllers:\n")
     i:int = 0
     count:int = 0
     while i < pci.get_count():

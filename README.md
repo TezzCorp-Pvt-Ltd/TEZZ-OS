@@ -1,19 +1,24 @@
-# TEZZOS 0.1.3
+# TEZZOS 0.1.4
 
 TEZZOS is a freestanding x86-64 operating system written in TezzNative. The TEZZOS UEFI loader prepares page tables and hands the memory map and framebuffer to TEZZ KERNAL. The hybrid boot images also support legacy BIOS through Limine.
 
 ## Run TEZZOS
 
-- Desktop test image 0.1.3, unsigned. [x64 ISO](https://tezznative.org/download/tezzos/0.1.3/tezzos-x64.iso) · [SHA-256](https://tezznative.org/download/tezzos/0.1.3/tezzos-x64.iso.sha256)
+- Recommended for the Dell Latitude 5480 retest. [UEFI USB image, 48 MiB](https://tezznative.org/download/tezzos/0.1.4/tezzos-usb.img) · [SHA-256](https://tezznative.org/download/tezzos/0.1.4/tezzos-usb.img.sha256). One FAT32 partition with a self-contained unsigned EFI loader.
+- Desktop test image 0.1.4, unsigned. [x64 ISO](https://tezznative.org/download/tezzos/0.1.4/tezzos-x64.iso) · [SHA-256](https://tezznative.org/download/tezzos/0.1.4/tezzos-x64.iso.sha256)
 - Previous 0.1.0 signed image for owner-managed UEFI Secure Boot. [x64 ISO](https://tezznative.org/download/tezzos/0.1.0/tezzos-x64-secure.iso) · [SHA-256](https://tezznative.org/download/tezzos/0.1.0/tezzos-x64-secure.iso.sha256) · [Public UEFI certificate](https://tezznative.org/download/tezzos/0.1.0/tezzos-uefi-db.cer)
 
-The x64 ISO boots directly into Notes on a supported framebuffer. Open the app menu at the lower left or press **F1** for Terminal, **F2** for Settings, **F3** for Notes, **F4** for Files, **F5** for Browser or **F6** for the network panel. Use **Alt+Tab** to switch apps and **Esc** to minimize the current view or cancel a drag. Terminal runs TezzShell in a window. Use the wheel, Page Up and Page Down to browse history. Type `desktop` or `exit` to hide Terminal. The Start menu asks for a second click before restarting.
+Write the raw image to a spare USB with an imaging tool. Writing replaces the contents of the selected USB. Select the UEFI USB entry via the one-time boot menu. The 0.1.4 test images require firmware that accepts unsigned EFI applications. The signed 0.1.0 image is a separate release.
+
+At the TEZZOS UEFI menu press **3** for a recovery shell, **2** for a safe desktop, or **1** for normal startup (automatic after three seconds). Recovery modes use a polled built-in PS/2 keyboard and RAM. They skip USB, persistent storage and network initialization. Type `desktop` in the recovery shell to test the GUI. [Laptop retest steps](docs/tezz_desktop.md#laptop-retest).
+
+Normal startup opens Notes on a supported framebuffer. Open the app menu at the lower left or press **F1** for Terminal, **F2** for Settings, **F3** for Notes, **F4** for Files, **F5** for Browser or **F6** for the network panel. Use **Alt+Tab** to switch apps and **Esc** to minimize the current view or cancel a drag. Terminal runs TezzShell in a window. Use the wheel, Page Up and Page Down to browse history. Type `desktop` or `exit` to hide Terminal. The Start menu asks for a second click before restarting.
 
 The desktop favors quick input on software-rendered displays. Moving a window draws an outline by default. Select live dragging in Settings to see window contents during the move. [Desktop controls and test results](docs/tezz_desktop.md#desktop-controls).
 
 Browser is a TezzNative text reader for small HTTP pages. Press **Ctrl+L**, enter an `http://` URL and press Enter. Requests run alongside desktop input. Only use public test data on an isolated network. There is no HTTPS, JavaScript or application sandbox.
 
-Press **Ctrl+S** or select **Save note** to store a note at `/home/desktop-note.txt`. Attach a dedicated TEZZFS volume to keep it across boots. The boot USB alone provides no persistent storage. Run `lsblk` to check the home volume.
+Press **Ctrl+S** or select **Save note** to store a note at `/home/desktop-note.txt`. Attach a dedicated TEZZFS volume to keep it across boots. Settings also saves wallpaper, activity light and dragging preferences in `/home/.tezz-settings` on a mounted volume. The boot USB alone provides no persistent storage. Run `lsblk` to check the home volume.
 
 Run `net` for Ethernet and DHCP status. The emulated Intel 82540EM passed DHCP and reconnect tests. The experimental Intel I219-LM (8086:15D7) driver needs a physical test. Run `wifi` for adapter, subsystem and firmware information. The Intel 8265 firmware is included. Wireless scanning, authentication and association remain unavailable. See the [hardware retest guide](docs/tezz_desktop.md#laptop-retest).
 
@@ -26,18 +31,20 @@ Use `gpuinfo` for the detected PCI display controller and the actual framebuffer
 
 ## Build from source
 
-Use the [matching TezzNative source checkout](https://github.com/TezzCorp-Pvt-Ltd/TezzNative/tree/0d96e7d7a95e05f958175cce2027d34b97ab7d1f) with the freestanding GUI runtime and the new `bare_net` and `bare_http` modules. Older SDKs without these modules cannot build this release. The kernel and UEFI loader build with TezzC, Clang, and LLD. ISO packaging uses Python 3 to create the EFI boot volume and xorriso to create the hybrid image. On Linux the build uses a native C compiler to build the bundled Limine BIOS installer.
+Use the [matching TezzNative source checkout](https://github.com/TezzCorp-Pvt-Ltd/TezzNative/tree/c81be82623787feefbd811c77a02ef443f72e48b) with the freestanding GUI runtime and the new `bare_net` and `bare_http` modules. Older SDKs without these modules cannot build this release. The kernel and UEFI loader build with TezzC, Clang, and LLD. ISO packaging uses Python 3 to create the EFI boot volume and xorriso to create the hybrid image. On Linux the build uses a native C compiler to build the bundled Limine BIOS installer.
 
 | Platform | Kernel ELF | Hybrid x64 ISO |
 | --- | --- | --- |
 | Windows | `./build.ps1` | `./build.ps1 -Iso` |
 | Linux or WSL | `bash build.sh` | `bash build.sh --iso` |
 
+On Windows, add `-UsbImage` to `build.ps1` to produce both `tezzos.iso` and `tezzos-usb.img`. The [TezzNative image writer](tools/uefi_usb.tn) builds a regular file and never selects a physical drive.
+
 The scripts find the SDK automatically when TEZZOS is under a TezzNative source checkout. On Windows use `-SdkRoot` and optionally `-TezzC` to select another SDK or compiler. On Linux set `TEZZ_OS_SDK` and optionally `TEZZC`. Both builders write the ISO and its SHA-256 sidecar to the build directory. Use `-OutputDir` on Windows or `TEZZ_OS_BUILD_DIR` on Linux to choose a separate output directory.
 
 The top-level build compiles `kernel/main.tn` with the x64 assembly emitter and links the freestanding `desktop/main.tn` lowering into the same ELF, `tezz-kernal.elf`. The module root is `lib/`; the kernel imports its operational shell and drivers from there.
 
-`boot/uefi.tn` implements ELF validation, loading, page-table construction, and the kernel handoff. The standard UEFI image reads `KERNAL.ELF` from its boot volume. The signed UEFI image carries the same ELF in its signed PE payload. A short assembly entry switches page tables and transfers control to the kernel.
+`boot/uefi.tn` implements ELF validation, loading, page-table construction, and the kernel handoff. The ISO's standard UEFI image reads `KERNAL.ELF` from its boot volume. The signed UEFI image carries the same ELF in its signed PE payload. A short assembly entry switches page tables and transfers control to the kernel.
 
 ## Secure Boot
 
@@ -55,7 +62,7 @@ TEZZ_OS_BUILD_DIR=build/signed \
 
 The verifier accepts `--secure-boot` with Secure Boot-capable OVMF firmware and a writable vars template already provisioned with a platform key and the signing certificate in `db`. It checks for Secure Boot in the guest and supports rejection cases.
 
-For a physical x64 boot, copy the ISO to a spare USB drive as a disk image, then select the corresponding UEFI USB entry from the machine's one-time boot menu. On the signed path, keep Secure Boot enabled and look for `TEZZOS: UEFI Secure Boot active` in the boot output. Check `version`, `gpuinfo`, and desktop input before recording a hardware pass. The previous 0.1.0 image reached the desktop via UEFI on an i5-6300U laptop with a 1366 by 768 framebuffer and PS/2 input. Restart failed there. The 0.1.3 image needs a physical retest.
+For a physical x64 boot, copy the ISO to a spare USB drive as a disk image, then select the corresponding UEFI USB entry from the machine's one-time boot menu. On the signed path, keep Secure Boot enabled and look for `TEZZOS: UEFI Secure Boot active` in the boot output. Check `version`, `gpuinfo`, and desktop input before recording a hardware pass. The previous 0.1.0 image reached the desktop via UEFI on an i5-6300U laptop with a 1366 by 768 framebuffer and PS/2 input. Restart failed there. The 0.1.4 image needs a physical retest.
 
 ## Persistent home directory
 
@@ -83,7 +90,7 @@ For the signed image, pass `--firmware` and `--vars` with a matching Secure Boot
 
 ## Verify the desktop
 
-The [0.1.3 verification record](https://tezznative.org/download/tezzos/0.1.3/release.json) lists the tested paths. The desktop suite checks GUI startup, the timer, editor input, drag and resize, window switching, VFS save and readback, repeated clear, scrolling and display reporting. Add `--ethernet --restart` for DHCP link recovery and a complete guest reboot or `--inventory --menu-restart` for an unsupported PCI device and the two-click menu command.
+The [0.1.4 verification record](https://tezznative.org/download/tezzos/0.1.4/release.json) lists the tested paths. The desktop suite checks GUI startup, the timer, editor input, drag and resize, window switching, VFS save and readback, repeated clear, scrolling and display reporting. Add `--ethernet --restart` for DHCP link recovery and a complete guest reboot or `--inventory --menu-restart` for an unsupported PCI device and the two-click menu command.
 
 ```sh
 python scratch/test_uefi_vm.py build/tezzos.iso --out build/verify-bios
@@ -130,7 +137,7 @@ The optional `--usb` flag runs with the i8042 controller disabled and adds a boo
 | Input and timing | Interrupt-driven i8042 input, bounded polling, optional serial input, xHCI root-port keyboards and relative mice. Hotplug produces a desktop notice and a PC speaker chime. | Physical USB and speaker validation, hubs and richer HID reports. |
 | Memory | Boot memory-map-based physical allocation, a kernel heap, and four-level kernel page mapping for MMIO. | Process address spaces, full memory protection, and multi-core support. |
 | OS services | TezzShell, VFS, Files, Notes, Settings, text Browser, SATA/AHCI and experimental USB mass storage. | Physical USB persistence, NVMe, process isolation and executable loading. |
-| Network | Intel 82540EM DHCPv4, PCI inventory and experimental I219 support. ARP, IPv4, DNS A and asynchronous HTTP GET tested in QEMU. | Wireless transport, broader Ethernet coverage, IPv6, concurrent connections and HTTPS. |
+| Network | Intel 82540EM DHCPv4, PCI inventory and experimental I219 support. ARP, IPv4, DNS A, four TCP channels, link-local IPv6 and asynchronous HTTP GET. | Wireless transport, broader Ethernet coverage, routed IPv6, AAAA lookup and HTTPS. |
 | Architecture | x86-64 kernel and x64 ISO. | Native ARM64 kernel port. |
 
 Architectural details and the platform references are in [Desktop and hardware integration](docs/tezz_desktop.md).

@@ -33,14 +33,17 @@ struct PciDevice:
   bar1:int
   irq:int
 
-static let g_pci_bus:[int;32]
-static let g_pci_dev:[int;32]
-static let g_pci_func:[int;32]
-static let g_pci_vid:[int;32]
-static let g_pci_did:[int;32]
-static let g_pci_cid:[int;32]
-static let g_pci_scid:[int;32]
-static let g_pci_bar0:[int;32]
+static let g_pci_bus:[int;128]
+static let g_pci_dev:[int;128]
+static let g_pci_func:[int;128]
+static let g_pci_vid:[int;128]
+static let g_pci_did:[int;128]
+static let g_pci_cid:[int;128]
+static let g_pci_scid:[int;128]
+static let g_pci_bar0:[int;128]
+static let g_queue:[u8;256]
+static let g_queued:[u8;256]
+static let g_tail:int
 static let g_dev_count:int = 0
 static let g_inited:int    = 0
 
@@ -69,39 +72,74 @@ fn write_32(bus:int, dev:int, func:int, offset:int, val:int) -> int:
   sys_outl(PCI_CONFIG_DATA, val)
   ret 0
 
+// Keep the legacy root-bus probes and visit each additional downstream
+// bus once, even if a bridge reports a loop or a duplicate secondary bus.
+fn _enqueue(bus:int) -> int:
+  if bus < 0 || bus >= 256 || g_tail >= 256: ret 0
+  unsafe:
+    if g_queued[bus] != 0: ret 0
+    g_queued[bus] = 1 as u8
+    g_queue[g_tail] = bus as u8
+  g_tail += 1
+  ret 1
+
+fn _queue_bridge(bus:int, numbers:int) -> int:
+  primary:int = numbers & 255
+  secondary:int = (numbers >> 8) & 255
+  subordinate:int = (numbers >> 16) & 255
+  if primary != bus || secondary == 0 || secondary == bus || secondary > subordinate: ret 0
+  ret _enqueue(secondary)
+
+fn _reset_queue() -> int:
+  g_tail = 0
+  i:int = 0
+  while i < 256:
+    unsafe: g_queued[i] = 0 as u8
+    if i < 8: _enqueue(i)
+    i += 1
+  ret 0
+
 fn scan() -> int:
   g_dev_count = 0
+  _reset_queue()
+  head:int = 0
   bus:int = 0
-  while bus < 8:
+  while head < g_tail && g_dev_count < len(g_pci_bus):
+    unsafe: bus = g_queue[head] as int
+    head += 1
     dev:int = 0
-    while dev < 32:
+    while dev < 32 && g_dev_count < len(g_pci_bus):
       // Check function 0 first
-      vendor:int = read_16(bus, dev, 0, 0)
+      id:int = read_32(bus, dev, 0, 0)
+      vendor:int = id & 65535
       if vendor != 0xFFFF && vendor != 0:
         hdr:int = read_8(bus, dev, 0, 14)
         max_func:int = 1
         if (hdr & 0x80) != 0: max_func = 8 // Multi-function
 
         func:int = 0
-        while func < max_func:
-          v:int = read_16(bus, dev, func, 0)
+        while func < max_func && g_dev_count < len(g_pci_bus):
+          if func != 0: id = read_32(bus, dev, func, 0)
+          v:int = id & 65535
           if v != 0xFFFF && v != 0:
-            if g_dev_count < 32:
-              unsafe:
-                g_pci_bus[g_dev_count]  = bus
-                g_pci_dev[g_dev_count]  = dev
-                g_pci_func[g_dev_count] = func
-                g_pci_vid[g_dev_count]  = v
-                g_pci_did[g_dev_count]  = read_16(bus, dev, func, 2)
-                g_pci_cid[g_dev_count]  = read_8(bus, dev, func, 11)
-                g_pci_scid[g_dev_count] = read_8(bus, dev, func, 10)
-                g_pci_bar0[g_dev_count] = read_32(bus, dev, func, 0x10)
-              g_dev_count = g_dev_count + 1
+            category:int = read_16(bus, dev, func, 10)
+            if category == 0x0604 && (read_8(bus, dev, func, 14) & 127) == 1:
+              _queue_bridge(bus,read_32(bus,dev,func,0x18))
+            unsafe:
+              g_pci_bus[g_dev_count]  = bus
+              g_pci_dev[g_dev_count]  = dev
+              g_pci_func[g_dev_count] = func
+              g_pci_vid[g_dev_count]  = v
+              g_pci_did[g_dev_count]  = (id >> 16) & 65535
+              g_pci_cid[g_dev_count]  = category >> 8
+              g_pci_scid[g_dev_count] = category & 255
+              g_pci_bar0[g_dev_count] = read_32(bus, dev, func, 0x10)
+            g_dev_count = g_dev_count + 1
           func = func + 1
       dev = dev + 1
-    bus = bus + 1
 
   g_inited = 1
+  if g_dev_count == len(g_pci_bus): serial.log("PCI", "Device inventory at capacity")
   serial.log("PCI", "Bus scan complete")
   ret g_dev_count
 

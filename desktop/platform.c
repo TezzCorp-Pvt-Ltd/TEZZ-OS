@@ -6,7 +6,7 @@
 /* The assembly kernel uses Win64 calls and eight-byte Tezz integers. */
 extern const struct {
     int64_t memory_fields[6];
-    uint64_t address, width, height, pitch, bpp, format;
+    uint64_t address, width, height, pitch, bpp, format, boot_mode, loader;
 } g_bootinfo;
 extern int64_t TEZZ_ABI pmem__alloc_n(int64_t);
 extern int64_t TEZZ_ABI pmem__free_n(int64_t, int64_t);
@@ -311,6 +311,10 @@ extern const char *TEZZ_ABI tezz_wifi_name(void);
 
 
 int64_t tezz_desktop_restart(void){return shell___cmd_reboot();}
+int64_t tezz_recovery(void){ return g_bootinfo.boot_mode != 0; }
+int64_t tezz_write_preferences(const char *data){
+    return vfs__vfs_write_file("/home/.tezz-settings", data);
+}
 int64_t tezz_storage(void){ return vfs__volume_status(); }
 int64_t tezz_link(void){ return tezz_net_info(0); }
 

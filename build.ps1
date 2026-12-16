@@ -3,6 +3,7 @@ param(
     [string]$SdkRoot,
     [string]$OutputDir = "build",
     [switch]$Iso,
+    [switch]$UsbImage,
     [switch]$Run
 )
 
@@ -72,7 +73,7 @@ try {
     Invoke-BuildTool ld.lld (@("-m", "elf_x86_64", "-T", "tools/linker.ld") + $objects + @("-o", $elf))
     Write-Host "TEZZ KERNAL x64 $elf"
 
-    if ($Iso -or $Run) {
+    if ($Iso -or $Run -or $UsbImage) {
         $efiTarget = "--target=x86_64-pc-windows-msvc"
         $efiSource = Join-Path $out "uefi.c"
         $efi = Join-Path $out "BOOTX64.EFI"
@@ -87,6 +88,27 @@ try {
         Invoke-BuildTool clang @($efiTarget, "-c", "boot/uefi_entry.s", "-o", $efiEntry)
         Invoke-BuildTool lld-link @("/nodefaultlib", "/subsystem:efi_application", "/entry:tezz_efi_entry",
             "/machine:x64", "/opt:ref", "/out:$efi", $efiCore, $efiPlatform, $efiEntry)
+        if ($UsbImage) {
+            # Keep a self-contained EFI payload separate from the ISO's loader.
+            $payload = Join-Path $out "embedded.s"
+            $embedded = Join-Path $out "embedded.obj"
+            $adapter = Join-Path $out "embedded-platform.obj"
+            $standalone = Join-Path $out "standalone.efi"
+            $builder = Join-Path $out "uefi_usb.exe"
+            $usb = Join-Path $out "tezzos-usb.img"
+            $pending = Join-Path $out ("usb-" + [Guid]::NewGuid().ToString("N") + ".img")
+            Invoke-BuildTool python @("tools/efi_payload.py", $elf, $payload)
+            Invoke-BuildTool clang @($efiTarget, "-c", $payload, "-o", $embedded)
+            Invoke-BuildTool clang ($efiFlags + @("-fno-builtin", "-DTEZZ_EFI_EMBED_KERNEL", "-c", "boot/uefi_platform.c", "-o", $adapter))
+            Invoke-BuildTool lld-link @("/nodefaultlib", "/subsystem:efi_application", "/entry:tezz_efi_entry",
+                "/machine:x64", "/opt:ref", "/out:$standalone", $efiCore, $adapter, $efiEntry, $embedded)
+            Invoke-BuildTool $TezzC @("buildexe", "tools/uefi_usb.tn", $builder)
+            Invoke-BuildTool $builder @($standalone, "vendor/intel/LICENCE.iwlwifi-firmware", $pending)
+            Move-Item -LiteralPath $pending -Destination $usb -Force
+            $digest = (Get-FileHash -Algorithm SHA256 -LiteralPath $usb).Hash.ToLowerInvariant()
+            Set-Content -LiteralPath "$usb.sha256" -Value "$digest  tezzos-usb.img" -Encoding Ascii
+            Write-Host "UEFI FAT32 USB image $usb"
+        }
         $stage = Join-Path $out "iso-x64"
         New-Item -ItemType Directory -Force -Path "$stage/boot/limine","$stage/EFI/BOOT" | Out-Null
         $legacyElf = Join-Path $stage "boot/tezzos.elf"
