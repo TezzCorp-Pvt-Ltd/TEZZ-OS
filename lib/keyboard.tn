@@ -231,7 +231,7 @@ fn _buf_pop(ev:*KeyEvent) -> int:
 
 // ─── Scancode decoder ────────────────────────────────────────────
 
-fn _decode_scancode(scan:int) -> int:
+fn _decode_scancode(scan:int, local:bool) -> int:
   // E0 prefix for extended keys (must check raw scan before bitmasking)
   if scan == 0xE0:
     g_extended = 1
@@ -295,19 +295,19 @@ fn _decode_scancode(scan:int) -> int:
       g_modifiers = g_modifiers ^ MOD_CAPSLOCK
       if (g_modifiers & MOD_CAPSLOCK) != 0: g_leds = g_leds | 4
       else:                                  g_leds = g_leds & 3
-      _update_leds()
+      if local: _update_leds()
       ret 0
     if sc == 0x45:  // NumLock
       g_modifiers = g_modifiers ^ MOD_NUMLOCK
       if (g_modifiers & MOD_NUMLOCK) != 0: g_leds = g_leds | 2
       else:                                 g_leds = g_leds & 5
-      _update_leds()
+      if local: _update_leds()
       ret 0
     if sc == 0x46:  // ScrollLock
       g_modifiers = g_modifiers ^ MOD_SCROLLLOCK
       if (g_modifiers & MOD_SCROLLLOCK) != 0: g_leds = g_leds | 1
       else:                                    g_leds = g_leds & 6
-      _update_leds()
+      if local: _update_leds()
       ret 0
 
   // Function keys
@@ -361,7 +361,7 @@ fn poll() -> int:
   // Device replies and bytes from the auxiliary port are kept out of the decoder.
   scan:int = ps2.keyboard_byte()
   if scan >= 0 && scan != 0xfa && scan != 0xfe && scan != 0xff:
-    _decode_scancode(scan)
+    _decode_scancode(scan,true)
     ret 1
 
   // 2. Check serial COM1 port
@@ -394,7 +394,8 @@ fn poll() -> int:
       ret 1
   ret 0
 
-fn inject_scan(scan:int) -> int: ret _decode_scancode(scan)
+// A USB lock key must not wait for an unrelated PS/2 controller ACK.
+fn inject_scan(scan:int) -> int: ret _decode_scancode(scan,false)
 
 fn has_event() -> int:
   poll()

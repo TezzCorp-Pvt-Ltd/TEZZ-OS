@@ -9,6 +9,7 @@ extern int64_t TEZZ_ABI tezz_ahci_write(int64_t lba, int64_t count, void *buffer
 extern int64_t TEZZ_ABI tezz_ahci_flush(void);
 
 extern int64_t TEZZ_ABI tezz_usb_msc_next(void);
+extern int64_t TEZZ_ABI tezz_usb_prepare_storage(void);
 extern void TEZZ_ABI tezz_usb_msc_reset(void);
 extern int64_t TEZZ_ABI tezz_usb_msc_read(int64_t lba, int64_t count, void *buffer);
 extern int64_t TEZZ_ABI tezz_usb_msc_write(int64_t lba, int64_t count, void *buffer);
@@ -179,6 +180,7 @@ static uint32_t crc32_ieee(const uint8_t *data, unsigned len) {
 
 int64_t TEZZ_ABI tezz_usb_make_persist(void) {
     if (vfs__volume_status() == 1) return 1;
+    if (tezz_usb_prepare_storage() != 0) return -2;
     tezz_usb_msc_reset();
     int64_t secs;
     while ((secs = tezz_usb_msc_next()) > 0) {

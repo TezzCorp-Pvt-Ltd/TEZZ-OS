@@ -59,8 +59,8 @@ let COLOR_WHITE:int         = 15
 
 let TEZZOS_VERSION_MAJOR:int = 0
 let TEZZOS_VERSION_MINOR:int = 1
-let TEZZOS_VERSION_PATCH:int = 6
-let TEZZOS_VERSION_STR:str   = "0.1.6"
+let TEZZOS_VERSION_PATCH:int = 7
+let TEZZOS_VERSION_STR:str   = "0.1.7"
 let TEZZOS_BUILD_ARCH:str    = "x86_64"
 
 // ─────────────────────────────────────────────────────────────────
@@ -105,6 +105,7 @@ extern fn _tezzos_entry() -> void  // raw ELF entry — see boot stub
 extern fn tezz_desktop_run() -> int
 extern fn tezz_framebuffer_ready() -> int
 extern fn tezz_usb_init(input_only:int) -> int
+extern fn tezz_usb_finish_boot(keep_home:int) -> int
 extern fn tezz_usb_has_mouse() -> int
 
 fn bss_clear() -> int:
@@ -176,6 +177,7 @@ fn hardware_init() -> int:
   if g_bootinfo.boot_mode == 0:
     vga.print("[7/7] Looking for a TEZZFS home volume\n")
     vfs.mount_home()
+    tezz_usb_finish_boot((vfs.volume_status() == 1) as int)
   // Capture keys and AUX bytes even while copying a large frame. The
   // foreground still polls both queues when an IRQ fails to arrive.
   pic.enable_irq(1)
@@ -254,7 +256,7 @@ fn kmain() -> int:
     serial.log("Display", "No supported framebuffer; using the serial console")
     vga.init_serial()
   vga.set_color(COLOR_LIGHT_CYAN, COLOR_BLACK)
-  vga.print("TEZZOS 0.1.6   /   TEZZ KERNAL x64\n")
+  vga.print("TEZZOS 0.1.7   /   TEZZ KERNAL x64\n")
   vga.set_color(COLOR_LIGHT_GREY, COLOR_BLACK)
   if g_bootinfo.loader == 1 && g_bootinfo.boot_mode == 0:
     vga.print("If startup stops here, restart and press 2 or 3 at the TEZZOS menu.\n\n")
@@ -413,7 +415,7 @@ fn boot_banner() -> int:
   vga.set_color(COLOR_WHITE, COLOR_BLACK)
   vga.print("║  Version: ")
   vga.set_color(COLOR_LIGHT_GREEN, COLOR_BLACK)
-  vga.print("0.1.6")
+  vga.print("0.1.7")
   vga.set_color(COLOR_WHITE, COLOR_BLACK)
   vga.print("  ")
   vga.set_color(COLOR_YELLOW, COLOR_BLACK)

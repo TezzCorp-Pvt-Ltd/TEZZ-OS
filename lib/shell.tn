@@ -623,12 +623,12 @@ fn _cmd_version() -> int:
   vga.set_color(COLOR_WHITE, COLOR_BLACK)
   vga.print(" version ")
   vga.set_color(COLOR_LIGHT_GREEN, COLOR_BLACK)
-  vga.print("0.1.6")
+  vga.print("0.1.7")
   vga.print("\n")
   vga.set_color(g_fg, g_bg)
   vga.print("  Architecture : x86_64\n")
   vga.print("  Built with   : TezzNative v1.0.0\n")
-  vga.print("  Kernel       : TEZZ KERNAL v0.1.6\n")
+  vga.print("  Kernel       : TEZZ KERNAL v0.1.7\n")
   vga.print("  Boot         : ")
   vga.print(boot_status.name())
   vga.print("\n")
@@ -782,14 +782,14 @@ fn _cmd_neofetch() -> int:
   vga.set_color(COLOR_WHITE, COLOR_BLACK)
   vga.print("   OS: ")
   vga.set_color(COLOR_LIGHT_GREEN, COLOR_BLACK)
-  vga.print("TEZZOS 0.1.6\n")
+  vga.print("TEZZOS 0.1.7\n")
 
   vga.set_color(COLOR_LIGHT_CYAN, COLOR_BLACK)
   vga.print("  ╚══██╔══╝██╔════╝╚══███╔╝╚══███╔╝")
   vga.set_color(COLOR_WHITE, COLOR_BLACK)
   vga.print("   Kernel: ")
   vga.set_color(COLOR_LIGHT_GREEN, COLOR_BLACK)
-  vga.print("TEZZ KERNAL v0.1.6\n")
+  vga.print("TEZZ KERNAL v0.1.7\n")
 
   vga.set_color(COLOR_LIGHT_CYAN, COLOR_BLACK)
   vga.print("     ██║   █████╗    ███╔╝   ███╔╝ ")
@@ -1278,6 +1278,9 @@ fn _cmd_lstxt(path:str) -> int:
 
 fn _cmd_mkpersist() -> int:
   res:int = tezz_usb_make_persist()
+  if res == -2:
+    vga.print("USB device changed or busy. Check usb before retrying.\n")
+    ret 1
   if res == 1:
     vga.print("Persistent TEZZFS /home is already mounted.\n")
     ret 0
@@ -1789,6 +1792,18 @@ fn _cmd_usb() -> int:
   vga.print_int(tezz_usb_info(5))
   vga.print("   Mouse reports: ")
   vga.print_int(tezz_usb_info(7))
+  vga.print("\nUSB poll max ms: ")
+  vga.print_int(tezz_usb_info(8))
+  vga.print("   >=8 ms: ")
+  vga.print_int(tezz_usb_info(9))
+  vga.print("   Hub slices: ")
+  vga.print_int(tezz_usb_info(12))
+  vga.print("\nPort events: ")
+  vga.print_int(tezz_usb_info(10))
+  vga.print("   Timeouts: ")
+  vga.print_int(tezz_usb_info(11))
+  vga.print("   Idle reports: ")
+  vga.print_int(tezz_usb_info(13))
   port:int = 1
   while port <= tezz_usb_info(0):
     stage:int = tezz_usb_info(256+port)
@@ -1801,6 +1816,8 @@ fn _cmd_usb() -> int:
       if stage == 8: vga.print("active")
       else if stage == 6: vga.print("unsupported interface")
       else if stage == 9: vga.print("report transfer failed")
+      else if stage == 10: vga.print("storage parked")
+      else if stage == 11: vga.print("slot quarantined")
       else:
         vga.print("stopped at stage ")
         vga.print_int(stage)

@@ -170,3 +170,24 @@ tezz_invalidate_page:
     invlpg (%rcx)
     xorl %eax, %eax
     ret
+
+/* SysV C to C only. Hotplug runs on the same CPU, outside the ISR.
+   Save the nonvolatile registers and return address on the outgoing stack.
+   Interrupts may arrive on either stack. */
+.global tezz_usb_switch
+tezz_usb_switch:
+    pushq %rbp
+    pushq %rbx
+    pushq %r12
+    pushq %r13
+    pushq %r14
+    pushq %r15
+    movq %rsp, (%rdi)
+    movq %rsi, %rsp
+    popq %r15
+    popq %r14
+    popq %r13
+    popq %r12
+    popq %rbx
+    popq %rbp
+    ret

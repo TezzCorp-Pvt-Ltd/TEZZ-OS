@@ -54,7 +54,7 @@ typedef struct {
     uint64_t msc_sectors;
     uint8_t keyboard[8];
     int buttons;
-    int active;
+    int active, quarantined;
 } Device;
 
 static uint8_t *registers, *operational, *interrupter, *doorbells;
@@ -70,10 +70,34 @@ static unsigned controller_stage, mouse_reports;
 static uint8_t probe_stage[256], retries[256];
 static uint32_t device_ids[256];
 
+/* One cooperative root-hub worker. Only the foreground dispatches events.
+   Boot and explicit filesystem requests may still wait synchronously. */
+extern void tezz_usb_switch(uintptr_t *save, uintptr_t next);
+static _Alignas(16) uintptr_t hub_stack[4096];
+static uintptr_t hub_sp, caller_sp;
+static int in_hub, hub_pending;
+static int64_t next_scan_allowed, wake_at, peak_poll_ms;
+static unsigned port_events, timeouts, slow_polls, ignored_reports, poll_slices;
+static struct {
+    unsigned type;
+    uint64_t parameter;
+    int ready;
+    Trb reply;
+} pending;
+
+static void hub_yield(int64_t when){
+    wake_at = when;
+    tezz_usb_switch(&hub_sp,caller_sp);
+}
+
 // Some physical host controllers cannot service MMIO immediately after reset.
 // Delay by the clock with a second bound if the platform clock stops.
 static void settle(unsigned ms){
     int64_t start = pit__uptime_ms();
+    if(in_hub){
+        hub_yield(start + ms);
+        return;
+    }
     for(unsigned i = 0; i < ms * 50000u && pit__uptime_ms() - start < ms; ++i)
         __asm__ volatile("pause");
 }
@@ -114,8 +138,10 @@ static int wait_bits(const uint8_t *base, unsigned offset, uint32_t mask, uint32
         uint32_t state = read32(base,offset);
         if(state == UINT32_MAX) return 0;
         if((state & mask) == value) return 1;
-        __asm__ volatile("pause");
+        if(in_hub) hub_yield(pit__uptime_ms() + 1);
+        else __asm__ volatile("pause");
     } while(--budget && pit__uptime_ms() < deadline);
+    ++timeouts;
     return 0;
 }
 
@@ -162,6 +188,19 @@ static int event(Trb *out){
 
 static int completion_ms(unsigned type, uint64_t parameter, Trb *result, int timeout_ms){
     int64_t deadline = pit__uptime_ms() + timeout_ms;
+    if(in_hub){
+        pending.type = type;
+        pending.parameter = parameter;
+        pending.ready = 0;
+        hub_yield(deadline);
+        pending.type = 0;
+        if(!pending.ready){
+            ++timeouts;
+            return 0;
+        }
+        if(result) *result = pending.reply;
+        return pending.reply.status >> 24;
+    }
     unsigned budget = (unsigned)timeout_ms * 50000u;
     do {
         Trb entry;
@@ -174,11 +213,8 @@ static int completion_ms(unsigned type, uint64_t parameter, Trb *result, int tim
         }
         __asm__ volatile("pause");
     } while(--budget && pit__uptime_ms() < deadline);
+    ++timeouts;
     return 0;
-}
-
-static int completion(unsigned type, uint64_t parameter, Trb *result){
-    return completion_ms(type, parameter, result, 2000);
 }
 
 static int command(unsigned type, unsigned slot, uint64_t parameter, Trb *result){
@@ -297,8 +333,9 @@ static int bulk_transfer_ms(Device *dev, unsigned ep, Ring *ring, uint64_t phys,
 
 static int scsi_command_ms(Device *dev, const uint8_t *cdb, unsigned cdb_len, uint64_t data_phys, unsigned data_len, int dir_in, int timeout_ms){
     if(!msc_dma || cdb_len > 16) return -1;
-    uint8_t *cbw = msc_dma;
-    uint8_t *csw = msc_dma + 64;
+    /* Per-slot DMA keeps a suspended storage probe independent of /home IO. */
+    uint8_t *cbw = dev->memory->descriptor;
+    uint8_t *csw = cbw + 64;
     memset(cbw, 0, 31);
     uint32_t tag = ++msc_tag;
     cbw[0] = 0x55; cbw[1] = 0x53; cbw[2] = 0x42; cbw[3] = 0x43;
@@ -309,7 +346,7 @@ static int scsi_command_ms(Device *dev, const uint8_t *cdb, unsigned cdb_len, ui
     cbw[13] = 0;
     cbw[14] = (uint8_t)cdb_len;
     memcpy(cbw + 15, cdb, cdb_len);
-    if(!bulk_transfer_ms(dev, dev->bulk_out_ep, &dev->bulk_out, msc_dma_phys, 31, 0, timeout_ms)) return -1;
+    if(!bulk_transfer_ms(dev, dev->bulk_out_ep, &dev->bulk_out, physical(cbw), 31, 0, timeout_ms)) return -1;
     if(data_len){
         unsigned ep = dir_in ? dev->endpoint : dev->bulk_out_ep;
         Ring *ring = dir_in ? &dev->interrupt : &dev->bulk_out;
@@ -317,7 +354,7 @@ static int scsi_command_ms(Device *dev, const uint8_t *cdb, unsigned cdb_len, ui
     }
     memset(csw, 0, 16);
     unsigned got = 0;
-    if(!bulk_transfer_ms(dev, dev->endpoint, &dev->interrupt, msc_dma_phys + 64, 13, &got, timeout_ms) || got < 13) return -1;
+    if(!bulk_transfer_ms(dev, dev->endpoint, &dev->interrupt, physical(csw), 13, &got, timeout_ms) || got < 13) return -1;
     if(csw[0] != 0x55 || csw[1] != 0x53 || csw[2] != 0x42 || csw[3] != 0x53) return -1;
     uint32_t rtag = (uint32_t)csw[4] | ((uint32_t)csw[5] << 8) | ((uint32_t)csw[6] << 16) | ((uint32_t)csw[7] << 24);
     if(rtag != tag) return -1;
@@ -329,6 +366,7 @@ static int scsi_command(Device *dev, const uint8_t *cdb, unsigned cdb_len, uint6
 }
 
 static int init_msc(Device *dev){
+    const uint8_t *cap = dev->memory->descriptor + 128;
     if(!msc_dma){
         int64_t phys = pmem__alloc_n(MSC_DMA_PAGES);
         if(phys <= 0) return 0;
@@ -338,19 +376,18 @@ static int init_msc(Device *dev){
     uint8_t cdb[16];
     memset(cdb, 0, sizeof(cdb));
     cdb[0] = 0x12; cdb[4] = 36;
-    if(scsi_command_ms(dev, cdb, 6, msc_dma_phys + 4096, 36, 1, 600) != 0) return 0;
+    if(scsi_command_ms(dev, cdb, 6, physical(cap), 36, 1, 600) != 0) return 0;
     for(int attempt = 0; attempt < 2; ++attempt){
         memset(cdb, 0, sizeof(cdb));
         if(scsi_command_ms(dev, cdb, 6, 0, 0, 1, 500) == 0) break;
         memset(cdb, 0, sizeof(cdb));
         cdb[0] = 0x03; cdb[4] = 18;
-        scsi_command_ms(dev, cdb, 6, msc_dma_phys + 4096, 18, 1, 500);
+        scsi_command_ms(dev, cdb, 6, physical(cap), 18, 1, 500);
         if(attempt == 1) return 0;
     }
     memset(cdb, 0, sizeof(cdb));
     cdb[0] = 0x25;
-    if(scsi_command_ms(dev, cdb, 10, msc_dma_phys + 4096, 8, 1, 600) != 0) return 0;
-    const uint8_t *cap = msc_dma + 4096;
+    if(scsi_command_ms(dev, cdb, 10, physical(cap), 8, 1, 600) != 0) return 0;
     uint32_t last_lba = ((uint32_t)cap[0] << 24) | ((uint32_t)cap[1] << 16) | ((uint32_t)cap[2] << 8) | cap[3];
     uint32_t blk_sz = ((uint32_t)cap[4] << 24) | ((uint32_t)cap[5] << 16) | ((uint32_t)cap[6] << 8) | cap[7];
     if(blk_sz != 512 || last_lba == 0 || last_lba == 0xffffffffu) return 0;
@@ -541,6 +578,7 @@ static void release_input(Device *dev){
 }
 
 static void detach(Device *dev, int mark_dirty){
+    if(dev->quarantined) return;
     int was_active = dev->active;
     release_input(dev);
     /* A slot can still own DMA after a failed Disable Slot command. */
@@ -548,16 +586,21 @@ static void detach(Device *dev, int mark_dirty){
         dma->dcbaa[dev->slot] = 0;
         *dev = (Device){0};
         if(mark_dirty && was_active) ports_dirty = 1;
+    }else{
+        /* Never retry a wedged slot from every input poll or reuse its DMA. */
+        dev->quarantined = 1;
+        probe_stage[dev->port] = 11;
     }
 }
 
 static void probe_port(unsigned port, unsigned index, uint32_t state){
     unsigned offset = root_port(port);
+    int parked = probe_stage[port] == 10;
     attempted_port[port] = 1;
     probe_stage[port] = 1;
     device_ids[port] = 0;
     unsigned speed = (state >> 10) & 15;
-    if(speed < 4 || !(state & PORT_ENABLED)){
+    if(speed < 4 || !(state & PORT_ENABLED) || parked){
         write32(operational,offset,(state & PORT_WRITABLE) | PORT_RESET);
         if(!wait_bits(operational,offset,PORT_RESET | PORT_ENABLED,PORT_ENABLED,250)) return;
         settle(12);
@@ -595,9 +638,11 @@ static void probe_port(unsigned port, unsigned index, uint32_t state){
 static void reconcile_ports(int initial){
     ports_dirty = 0;
     int64_t now = pit__uptime_ms();
-    next_port_check = now + 250;
+    next_port_check = now + 1000;
     int probed = 0;
     for(unsigned port = 1; port <= port_count; ++port){
+        if(!initial && port > 1 && (port - 1) % 4 == 0) hub_yield(0);
+        now = pit__uptime_ms();
         unsigned offset = root_port(port);
         uint32_t state = read32(operational,offset);
         if(state == UINT32_MAX) continue;
@@ -616,8 +661,9 @@ static void reconcile_ports(int initial){
         }
         if(existing && (!existing->active || !connected || changed)){
             detach(existing, 1);
-            if(existing->slot) continue;
-            existing = 0;
+            if(existing->slot) probe_stage[port] = 11;
+            /* Never probe from a PORTSC snapshot taken before a wait. */
+            continue;
         }
         if(existing || !connected || attempted_port[port] || ((state >> 10) & 15) > 5) continue;
         if(!initial && probed){
@@ -637,11 +683,56 @@ static void reconcile_ports(int initial){
                 retries[port] = 1;
                 attempted_port[port] = 0;
                 settle_until[port] = pit__uptime_ms() + 250;
+                if(next_port_check > settle_until[port]) next_port_check = settle_until[port];
             }
             probed = 1;
             break;
         }
     }
+}
+
+static _Noreturn void hub_worker(void){
+    for(;;){
+        reconcile_ports(0);
+        next_scan_allowed = pit__uptime_ms() + 16;
+        hub_pending = 0;
+        hub_yield(0);
+    }
+}
+
+/* The loader is already resident. Drop unused storage slots once, leaving
+   the mounted home disk and all HID slots alone. No disk writes here. */
+int64_t TEZZ_ABI tezz_usb_finish_boot(int64_t keep_home){
+    for(unsigned i = 0; i < DEVICES; ++i){
+        Device *dev = &devices[i];
+        if(!dev->active || dev->protocol != 0x50 || (keep_home && (int)i == msc_active_dev)) continue;
+        unsigned port = dev->port;
+        detach(dev,0);
+        if(!dev->slot){
+            probe_stage[port] = 10;
+            attempted_port[port] = 1;
+            serial__log("USB","Unused storage slot released");
+        }
+    }
+    return 0;
+}
+
+/* Explicit mkpersist can reclaim parked drives. Do not compete with a
+   pending hub command, or act on a different stick after a port change. */
+int64_t TEZZ_ABI tezz_usb_prepare_storage(void){
+    if(hub_pending || ports_dirty) return -1;
+    for(unsigned port = 1; port <= port_count; ++port){
+        if(probe_stage[port] != 10) continue;
+        uint32_t state = read32(operational,root_port(port));
+        if(!(state & PORT_CONNECTED) || (state & PORT_CONNECT_CHANGE)) return -1;
+        for(unsigned i = 0; i < DEVICES; ++i){
+            if(devices[i].slot) continue;
+            probe_port(port,i,state);
+            break;
+        }
+        if(probe_stage[port] != 8) return -1;
+    }
+    return 0;
 }
 
 int64_t TEZZ_ABI tezz_usb_init(int64_t input_only){
@@ -733,13 +824,21 @@ static void keyboard(Device *dev, const uint8_t *report){
 
 static void dispatch_event(const Trb *message){
     unsigned type = (message->control >> TYPE_SHIFT) & 63;
-    if(type == PORT_EVENT) ports_dirty = 1;
+    if(pending.type && pending.type == type && pending.parameter == message->parameter){
+        pending.reply = *message;
+        pending.ready = 1;
+        return;
+    }
+    if(type == PORT_EVENT){
+        ++port_events;
+        ports_dirty = 1;
+    }
     if(type != TRANSFER_EVENT) return;
     unsigned slot = message->control >> 24, code = message->status >> 24;
     unsigned residue = message->status & 0xffffff;
     for(unsigned index = 0; index < DEVICES; ++index){
         Device *dev = &devices[index];
-        if(!dev->active || dev->slot != slot || dev->transfer != message->parameter) continue;
+        if(!dev->active || dev->protocol == 0x50 || dev->slot != slot || dev->transfer != message->parameter) continue;
         if((code != SUCCESS && code != SHORT_PACKET) || residue > dev->packet ||
            !(read32(operational,root_port(dev->port)) & PORT_CONNECTED)){
             probe_stage[dev->port] = 9;
@@ -752,9 +851,11 @@ static void dispatch_event(const Trb *message){
         if(dev->protocol == 1 && length >= 8) keyboard(dev,report);
         else if(dev->protocol == 2 && length >= 3){
             ++mouse_reports;
-            dev->buttons = report[0] & 7;
-            mouse__inject_relative((int8_t)report[1],(int8_t)report[2],mouse_buttons(),
-                                   length >= 4 ? -(int8_t)report[3] : 0);
+            int buttons = report[0] & 7, wheel = length >= 4 ? -(int8_t)report[3] : 0;
+            if(buttons != dev->buttons || report[1] || report[2] || wheel){
+                dev->buttons = buttons;
+                mouse__inject_relative((int8_t)report[1],(int8_t)report[2],mouse_buttons(),wheel);
+            }else ++ignored_reports;
         }
         arm_report(dev);
         return;
@@ -763,10 +864,31 @@ static void dispatch_event(const Trb *message){
 
 int64_t TEZZ_ABI tezz_usb_poll(void){
     if(!port_count) return 0;
+    int64_t start = pit__uptime_ms();
     unsigned before = mouse_attaches;
     Trb message;
-    for(unsigned i = 0; i < RING_SIZE && event(&message); ++i) dispatch_event(&message);
-    if(ports_dirty || pit__uptime_ms() >= next_port_check) reconcile_ports(0);
+    for(unsigned i = 0; i < 16 && event(&message); ++i){
+        dispatch_event(&message);
+        if((i & 3) == 3 && pit__uptime_ms() > start) break;
+    }
+    if(!hub_pending && start >= next_scan_allowed && (ports_dirty || start >= next_port_check)){
+        if(!hub_sp){
+            /* Six saved registers, return PC, then SysV entry alignment. */
+            uintptr_t *frame = hub_stack + sizeof(hub_stack)/sizeof(*hub_stack) - 8;
+            frame[6] = (uintptr_t)hub_worker;
+            hub_sp = (uintptr_t)frame;
+        }
+        hub_pending = 1;
+    }
+    if(hub_pending && (start >= wake_at || (pending.type && pending.ready))){
+        ++poll_slices;
+        in_hub = 1;
+        tezz_usb_switch(&caller_sp,hub_sp);
+        in_hub = 0;
+    }
+    int64_t elapsed = pit__uptime_ms() - start;
+    if(elapsed > peak_poll_ms) peak_poll_ms = elapsed;
+    if(elapsed >= 8) ++slow_polls;
     return before != mouse_attaches;
 }
 
@@ -777,6 +899,12 @@ int64_t tezz_mouse_attaches(void){ return mouse_attaches; }
 int64_t TEZZ_ABI tezz_usb_info(int64_t field){
     if(field == 6) return controller_stage;
     if(field == 7) return mouse_reports;
+    if(field == 8) return peak_poll_ms;
+    if(field == 9) return slow_polls;
+    if(field == 10) return port_events;
+    if(field == 11) return timeouts;
+    if(field == 12) return poll_slices;
+    if(field == 13) return ignored_reports;
     if(field > 256 && field <= 256 + port_count) return probe_stage[field - 256];
     if(field > 512 && field <= 512 + port_count) return device_ids[field - 512];
     if(field == 0) return port_count;

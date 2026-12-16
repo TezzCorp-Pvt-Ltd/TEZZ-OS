@@ -4,19 +4,21 @@
 
 ### Latitude 5480 input and desktop
 
-Use the [single-partition USB image](https://tezznative.org/download/tezzos/0.1.6/tezzos-usb.img) for this test. The UEFI loader contains the same TEZZ KERNAL as the ISO. It does not need to open a separate kernel file on the USB. It prefers the console display, preserves compatible panel modes and tries lower resolutions in recovery. The 0.1.6 images are unsigned.
+Use the [single-partition USB image](https://tezznative.org/download/tezzos/0.1.7/tezzos-usb.img) for this test. The UEFI loader contains the same TEZZ KERNAL as the ISO. It does not need to open a separate kernel file on the USB. It prefers the console display, preserves compatible panel modes and tries lower resolutions in recovery. The 0.1.7 images are unsigned.
 
-On the Latitude, the built-in keyboard and touchpad worked intermittently in 0.1.5 and the wired mouse did not work. The physical cause is still unconfirmed. Use these comparisons to separate slow painting, lost input and USB initialization.
+On the Latitude 5480, removing the boot pendrive after startup restored smooth input. Reconnecting it left input smooth. This points to a startup interaction. The specific firmware or driver trigger remains unconfirmed.
 
-1. Press F12 at the Dell logo and select the **UEFI** USB entry. Choose **5** at the TEZZOS menu. This starts the desktop with basic PS/2 input and skips USB takeover, storage and networking. Type a sentence in Notes and drag the title bar. An external USB mouse is not expected to work in this mode.
-2. Reboot with **1**. Try the same actions, then plug a wired mouse directly into a USB port. Move it and click Start. Press F1 and run `mouse` and `usb`. Move both pointing devices and repeat the commands. A photo of both outputs helps diagnose the next failure. Leave Ethernet off during this comparison.
-3. For a reduced USB test, choose **2**. It uses polled input and USB without storage or networking. **3** starts this configuration in Terminal. Enter `desktop` to open the GUI. **4** skips USB and pointer initialization for keyboard-only recovery.
+1. Press F12 at the Dell logo, select the **UEFI** USB entry and choose **1**. Leave the pendrive connected. Type a sentence in Notes, move the pointer and drag the title bar. Try a wired mouse plugged directly into the laptop.
+2. Press **F1**, run `version` to confirm 0.1.7, then run `usb` and `mouse`. Repeat after moving both pointers and typing for 30 seconds. Photograph both outputs if input still stalls. Leave Ethernet off for this comparison. Keep any mounted storage connected.
+3. Compare with **2** for polled input and USB without storage or networking, then **5** for basic PS/2 input with USB takeover skipped. A USB mouse will be unavailable in **5**. **3** opens the safe Terminal. **4** provides keyboard-only recovery.
 4. To test the experimental I219 in normal mode, press F6 and Enter. If input stops, record whether this happened before or after Connect and whether the blue light next to the clock kept blinking.
 
 ### Reading the input counters
 
 - `mouse` shows the keyboard scanning acknowledgement, i8042 interrupt count, errors, keyboard bytes and auxiliary bytes. A zero interrupt count is normal in polled recovery. Increasing byte counts with poor response point to a problem after capture. The display counters show the number of pixels written and requested by desktop repaint operations, excluding cursor overlays.
 - `usb` shows root ports, detected VID/PID pairs and the number of mouse reports. An active device with an increasing report count is sending data. A keyboard or pad on the built-in PS/2 controller does not contribute to USB counts.
+- `storage parked` means the loader finished with an unused drive and the controller released its slot. A USB drive hosting a mounted TEZZFS volume should remain active. `slot quarantined` means the controller failed to confirm a slot release. The driver keeps its memory reserved until reboot.
+- `USB poll max ms` and `>=8 ms` report the longest foreground USB poll and the number taking at least eight milliseconds. These exclude the initial scan and explicit disk operations. Rising port events while the hardware is still suggest a noisy port. Timeouts include boot and runtime waits. Hub slices count resumptions of the port worker.
 - With no active xHCI controller, setup stages 0 through 5 mean no controller selected, PCI BAR, mapping or ownership, halt, reset, and queue setup respectively. Per-port stages 1 through 5 mean reset, slot, address, device descriptor and configuration descriptor. Stage 7 means endpoint or device configuration. An unsupported interface can also be a storage device intentionally skipped during recovery.
 
 ### Normal desktop checks
@@ -61,6 +63,14 @@ In one QEMU q35 software-display comparison, the host injected 24 keys per app t
 The [freestanding network modules](https://github.com/TezzCorp-Pvt-Ltd/TezzNative/blob/c81be82623787feefbd811c77a02ef443f72e48b/docs/FREESTANDING_NETWORK.md) use kernel Ethernet frames and monotonic milliseconds. Only one HTTP exchange runs at a time. The 64 KiB limit includes the headers. The browser lays out basic HTML as text with printable ASCII glyphs. It supports a limited set of type, class, ID and inline CSS rules for text, whitespace, visibility and alignment. Scripts stay inert. There is no TLS, general CSS layout or process isolation. The transport has four TCP channels and link-local IPv6. Browser uses channel zero. Use test pages without private data.
 
 Run `tezzc run scratch/test_native_network.tn --bc` from the TEZZOS checkout to exercise parsing without a NIC. For a QEMU end-to-end test, use an e1000 adapter and user networking on a test machine. The restricted network in the README allows DHCP but blocks external browsing. With a local HTTP test server on the host loopback interface at port 18089 and unrestricted QEMU user networking, open `http://10.0.2.2:18089/`. Check that a redirect to a chunked HTML page loads, follow a link, then start a four-second delayed response. Press F1 and run `version` before the page completes.
+
+## 0.1.7 USB input verification
+
+The foreground now drains up to 16 xHCI events per poll, checking elapsed time every four. Root-port management runs on a separate stack on the same CPU. It yields on reset, settling, command, descriptor and storage probe waits. Each scan yields after four ports and runs at most one new probe. Boot discovery and explicit storage operations still wait synchronously. A failed slot release cannot start a repeated disable loop.
+
+The [release record](https://tezznative.org/download/tezzos/0.1.7/release.json) covers BIOS and UEFI tests. One QEMU run kept a mouse connected while removing and reconnecting a virtual boot drive. Cumulative mouse reports reached 36, 72 and 108 across those three stages. Each stage accepted a keyboard command. The maximum observed USB poll was 1 ms with no timeouts. This measures USB polling in that guest, not end-to-end input latency on the Dell.
+
+In a separate run, six mouse reconnects and twelve PS/2 commands completed with zero i8042 errors. Storage checks restored a note and preferences across cold boots on both USB and SATA. On a disposable extended image the explicit persistence command reclaimed the parked drive. The isolated driver test in `scratch/test_xhci.c` withholds slot and reset replies while delivering mouse input. It also tests event bursts and interleaved disk and hub replies.
 
 ## 0.1.6 verification
 
