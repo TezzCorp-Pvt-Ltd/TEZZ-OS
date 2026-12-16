@@ -621,12 +621,12 @@ fn _cmd_version() -> int:
   vga.set_color(COLOR_WHITE, COLOR_BLACK)
   vga.print(" version ")
   vga.set_color(COLOR_LIGHT_GREEN, COLOR_BLACK)
-  vga.print("0.1.4")
+  vga.print("0.1.5")
   vga.print("\n")
   vga.set_color(g_fg, g_bg)
   vga.print("  Architecture : x86_64\n")
   vga.print("  Built with   : TezzNative v1.0.0\n")
-  vga.print("  Kernel       : TEZZ KERNAL v0.1.4\n")
+  vga.print("  Kernel       : TEZZ KERNAL v0.1.5\n")
   vga.print("  Boot         : ")
   vga.print(boot_status.name())
   vga.print("\n")
@@ -780,14 +780,14 @@ fn _cmd_neofetch() -> int:
   vga.set_color(COLOR_WHITE, COLOR_BLACK)
   vga.print("   OS: ")
   vga.set_color(COLOR_LIGHT_GREEN, COLOR_BLACK)
-  vga.print("TEZZOS 0.1.4\n")
+  vga.print("TEZZOS 0.1.5\n")
 
   vga.set_color(COLOR_LIGHT_CYAN, COLOR_BLACK)
   vga.print("  ╚══██╔══╝██╔════╝╚══███╔╝╚══███╔╝")
   vga.set_color(COLOR_WHITE, COLOR_BLACK)
   vga.print("   Kernel: ")
   vga.set_color(COLOR_LIGHT_GREEN, COLOR_BLACK)
-  vga.print("TEZZ KERNAL v0.1.4\n")
+  vga.print("TEZZ KERNAL v0.1.5\n")
 
   vga.set_color(COLOR_LIGHT_CYAN, COLOR_BLACK)
   vga.print("     ██║   █████╗    ███╔╝   ███╔╝ ")
@@ -2153,7 +2153,7 @@ fn _dispatch(line:str) -> int:
 // ─── Main shell input loop ───────────────────────────────────────
 
 fn _handle_mouse() -> int:
-  if mouse.available() == 0: ret 0
+  // USB reports enter the same queue even on machines without an AUX port.
   if mouse.has_event() == 0: ret 0
   ev:MouseEvent
   if mouse.read_event(&ev) != 0: ret 0

@@ -24,6 +24,7 @@ import "sys"
 import "vga"
 import "fb"
 import "ps2"
+import "pit"
 
 extern fn tezz_irq_save() -> int
 extern fn tezz_irq_restore(flags:int) -> int
@@ -124,7 +125,8 @@ let MOUSE_SENSITIVITY:int = 8  // divide raw delta by this
 
 fn _ps2_wait_write() -> int:
   t:int = 500000
-  while t > 0:
+  deadline:int = pit.uptime_ms() + 50
+  while t > 0 && pit.uptime_ms() < deadline:
     if (sys.sys_inb(PS2_STATUS) & 2) == 0: ret 0
     sys.sys_inb(0x80)
     t = t - 1
@@ -132,28 +134,52 @@ fn _ps2_wait_write() -> int:
 
 fn _ps2_wait_read() -> int:
   t:int = 500000
-  while t > 0:
+  deadline:int = pit.uptime_ms() + 50
+  while t > 0 && pit.uptime_ms() < deadline:
     if (sys.sys_inb(PS2_STATUS) & 1) != 0: ret 0
     sys.sys_inb(0x80)
     t = t - 1
   ret (0 - 1)
 
 fn _mouse_send(cmd:int) -> int:
-  _ps2_wait_write()
+  if _ps2_wait_write() < 0: ret -1
   sys.sys_outb(PS2_CMD, PS2_CMD_MOUSE_WRITE)
-  _ps2_wait_write()
+  if _ps2_wait_write() < 0: ret -1
   sys.sys_outb(PS2_DATA, cmd)
   ret 0
 
-fn _mouse_read() -> int:
-  t:int = 1000000
-  while t > 0:
-    st:int = sys.sys_inb(PS2_STATUS)
-    if (st & 1) != 0:
-      ret sys.sys_inb(PS2_DATA)
-    sys.sys_inb(0x80)
-    t = t - 1
-  ret (0 - 1)
+// AUX replies and keyboard scans share port 0x60. Only consume AUX bytes.
+fn _mouse_read(timeout:int) -> int:
+  deadline:int = pit.uptime_ms() + timeout
+  budget:int = timeout * 30000
+  while budget > 0 && pit.uptime_ms() < deadline:
+    reply:int = ps2.mouse_byte()
+    if reply >= 0: ret reply
+    budget -= 1
+  ret -1
+
+fn _command(cmd:int) -> int:
+  tries:int = 2
+  while tries > 0:
+    if _mouse_send(cmd) < 0: ret 0
+    reply:int = _mouse_read(120)
+    if reply == MOUSE_ACK: ret 1
+    if reply != MOUSE_CMD_RESEND: ret 0
+    tries -= 1
+  ret 0
+
+fn _rate(rate:int) -> int:
+  if _command(MOUSE_CMD_SET_SAMPLE_RATE) == 0: ret 0
+  ret _command(rate)
+
+fn _wheel_probe() -> int:
+  if _rate(200) == 0: ret 0
+  if _rate(100) == 0: ret 0
+  if _rate(80) == 0: ret 0
+  if _command(MOUSE_CMD_GET_DEVICE_ID) == 0: ret 0
+  id:int = _mouse_read(120)
+  if id == 3 || id == 4: g_has_wheel = 1
+  ret id >= 0
 
 fn _buf_push(ev:*MouseEvent) -> int:
   next:int = (g_mbuf_tail + 1) % MOUSE_BUF_SIZE
@@ -298,6 +324,8 @@ fn inject_relative(dx:int, dy:int, new_buttons:int, scroll:int) -> int:
 
 fn init() -> int:
   g_available = 0
+  g_inited = 0
+  g_buttons = 0
   g_has_wheel = 0
   g_pkt_byte  = 0
   g_mbuf_head = 0
@@ -307,8 +335,8 @@ fn init() -> int:
   g_mouse_px  = 640
   g_mouse_py  = 400
   if vga.is_fb() != 0:
-    g_mouse_px = fb.width() / 2
-    g_mouse_py = fb.height() / 2
+    g_mouse_px = fb.screen_width() / 2
+    g_mouse_py = fb.screen_height() / 2
 
   if sys.sys_inb(PS2_STATUS) == 0xff: ret 0
 
@@ -324,71 +352,38 @@ fn init() -> int:
   // 2. Enable keyboard port (0xAE) and mouse auxiliary port (0xA8)
   if _ps2_wait_write() < 0: ret 0
   sys.sys_outb(PS2_CMD, 0xAE)
-  _ps2_wait_write()
+  if _ps2_wait_write() < 0: ret 0
   sys.sys_outb(PS2_CMD, PS2_CMD_ENABLE_MOUSE)
 
   // 3. Enable interrupts (IRQ1 + IRQ12) and enable clocks in controller config
-  _ps2_wait_write()
+  if _ps2_wait_write() < 0: ret 0
   sys.sys_outb(PS2_CMD, PS2_CMD_READ_CFG)
   if _ps2_wait_read() < 0: ret 0
   cfg:int = sys.sys_inb(PS2_DATA)
   cfg = cfg | 3        // bit0=IRQ1 (kbd), bit1=IRQ12 (mouse)
   cfg = cfg & 0xCF     // clear bit4 (enable kbd clock), clear bit5 (enable mouse clock)
-  _ps2_wait_write()
+  if _ps2_wait_write() < 0: ret 0
   sys.sys_outb(PS2_CMD, PS2_CMD_WRITE_CFG)
-  _ps2_wait_write()
+  if _ps2_wait_write() < 0: ret 0
   sys.sys_outb(PS2_DATA, cfg)
 
-  // 4. Reset mouse (with fallback to SET_DEFAULTS for laptops/touchpads)
-  _mouse_send(MOUSE_CMD_RESET)
-  resp:int = _mouse_read()
-  if resp == MOUSE_ACK:
-    bat:int = _mouse_read()
-    _mouse_read() // device ID
-  else:
-    // If RESET timed out, try SET_DEFAULTS (0xF6) directly
-    _mouse_send(MOUSE_CMD_SET_DEFAULTS)
-    // A missing auxiliary port must not trigger every wheel and rate timeout.
-    if _mouse_read() != MOUSE_ACK: ret 0
-
-  // 5. Try IntelliMouse scroll wheel probe (magic sample rates: 200, 100, 80)
-  _mouse_send(MOUSE_CMD_SET_SAMPLE_RATE)
-  _mouse_read()
-  _mouse_send(200)
-  _mouse_read()
-
-  _mouse_send(MOUSE_CMD_SET_SAMPLE_RATE)
-  _mouse_read()
-  _mouse_send(100)
-  _mouse_read()
-
-  _mouse_send(MOUSE_CMD_SET_SAMPLE_RATE)
-  _mouse_read()
-  _mouse_send(80)
-  _mouse_read()
-
-  _mouse_send(MOUSE_CMD_GET_DEVICE_ID)
-  _mouse_read()
-  dev_id:int = _mouse_read()
-  if dev_id == 3 || dev_id == 4:
-    g_has_wheel = 1
-
-  // 6. Set sample rate 60Hz and resolution 2 (4 counts/mm)
-  _mouse_send(MOUSE_CMD_SET_SAMPLE_RATE)
-  _mouse_read()
-  _mouse_send(60)
-  _mouse_read()
-
-  _mouse_send(MOUSE_CMD_SET_RESOLUTION)
-  _mouse_read()
-  _mouse_send(2)
-  _mouse_read()
-
-  // 7. Enable data reporting (stream mode 0xF4)
-  _mouse_send(MOUSE_CMD_STREAM_MODE)
-  resp_stream:int = _mouse_read()
-
-  if resp_stream != MOUSE_ACK: ret 0
+  // A laptop pad can take longer than an ordinary ACK to finish self-test.
+  ps2.clear_mouse()
+  ready:int = 0
+  if _command(MOUSE_CMD_RESET) != 0:
+    if _mouse_read(850) == MOUSE_BAT:
+      if _mouse_read(120) >= 0: ready = 1
+  if ready == 0:
+    // Some emulated touchpads only implement the stream commands.
+    ready = _command(MOUSE_CMD_SET_DEFAULTS)
+  if ready != 0:
+    if _wheel_probe() == 0:
+      _command(MOUSE_CMD_SET_DEFAULTS)
+    else:
+      _rate(60)
+      if _command(MOUSE_CMD_SET_RESOLUTION) != 0: _command(2)
+  // Always attempt streaming even if optional initialization was rejected.
+  if _command(MOUSE_CMD_STREAM_MODE) == 0: ret 0
   g_available = 1
   g_inited    = 1
   _cursor_show()

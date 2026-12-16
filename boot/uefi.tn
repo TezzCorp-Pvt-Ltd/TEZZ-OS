@@ -181,16 +181,18 @@ fn prepare_memory_map(raw:int, pointers:int, records:int, count:int, stride:int)
     ret 0
 
 fn choose_mode() -> int:
-    efi_message("TEZZOS 0.1.4    Choose a startup mode")
+    efi_message("TEZZOS 0.1.5    Choose a startup mode")
     efi_message("  1  Desktop (default in 3 seconds)")
-    efi_message("  2  Safe desktop    /    built-in keyboard, RAM storage, offline")
-    efi_message("  3  Recovery terminal    /    enter desktop to try the safe GUI")
+    efi_message("  2  Safe desktop      /  PS/2 and USB input, RAM only, offline")
+    efi_message("  3  Recovery terminal /  PS/2 and USB input, type desktop for GUI")
+    efi_message("  4  Minimal terminal  /  built-in keyboard only, no USB probe")
     remaining:int = 150
     while remaining > 0:
         key:int = efi_read_choice()
         if key == 49 || key == 13: ret 0
         if key == 50: ret 1
         if key == 51: ret 2
+        if key == 52: ret 3
         remaining -= 1
     ret 0
 

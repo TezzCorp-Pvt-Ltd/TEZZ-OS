@@ -65,6 +65,7 @@ static Ring commands;
 static Device devices[DEVICES];
 static unsigned entry_size, event_index, event_cycle, port_count, slot_count, port_power_control;
 static int ports_dirty;
+static int hid_only;
 static uint8_t attempted_port[256], held_keys[384];
 static int64_t next_port_check, settle_until[256];
 static unsigned mouse_changes, mouse_attaches;
@@ -97,10 +98,13 @@ static uint64_t physical(const void *ptr){
 
 static int wait_bits(const uint8_t *base, unsigned offset, uint32_t mask, uint32_t value, int ms){
     int64_t deadline = pit__uptime_ms() + ms;
+    unsigned budget = (unsigned)ms * 50000u;
     do {
-        if((read32(base,offset) & mask) == value) return 1;
+        uint32_t state = read32(base,offset);
+        if(state == UINT32_MAX) return 0;
+        if((state & mask) == value) return 1;
         __asm__ volatile("pause");
-    } while(pit__uptime_ms() < deadline);
+    } while(--budget && pit__uptime_ms() < deadline);
     return 0;
 }
 
@@ -147,6 +151,7 @@ static int event(Trb *out){
 
 static int completion_ms(unsigned type, uint64_t parameter, Trb *result, int timeout_ms){
     int64_t deadline = pit__uptime_ms() + timeout_ms;
+    unsigned budget = (unsigned)timeout_ms * 50000u;
     do {
         Trb entry;
         if(event(&entry)){
@@ -157,7 +162,7 @@ static int completion_ms(unsigned type, uint64_t parameter, Trb *result, int tim
             dispatch_event(&entry);
         }
         __asm__ volatile("pause");
-    } while(pit__uptime_ms() < deadline);
+    } while(--budget && pit__uptime_ms() < deadline);
     return 0;
 }
 
@@ -209,7 +214,7 @@ static int find_endpoint(Device *dev, unsigned length){
                 protocol = record[7];
                 boot_proto = record[6];
                 dev->interface = record[2];
-            }else if(size >= 9 && record[3] == 0 && record[5] == 8 && record[6] == 6 && record[7] == 0x50){
+            }else if(!hid_only && size >= 9 && record[3] == 0 && record[5] == 8 && record[6] == 6 && record[7] == 0x50){
                 msc_iface = 1;
                 dev->interface = record[2];
             }
@@ -560,9 +565,11 @@ static void reconcile_ports(int initial){
     ports_dirty = 0;
     int64_t now = pit__uptime_ms();
     next_port_check = now + 250;
+    int probed = 0;
     for(unsigned port = 1; port <= port_count; ++port){
         unsigned offset = root_port(port);
         uint32_t state = read32(operational,offset);
+        if(state == UINT32_MAX) continue;
         if(state & PORT_CHANGES) write32(operational,offset,state & (PORT_WRITABLE | PORT_CHANGES));
         int connected = (state & PORT_CONNECTED) != 0;
         int changed = (state & PORT_CONNECT_CHANGE) != 0;
@@ -580,17 +587,22 @@ static void reconcile_ports(int initial){
             existing = 0;
         }
         if(existing || !connected || attempted_port[port] || ((state >> 10) & 15) > 5) continue;
+        if(!initial && probed){
+            if(next_port_check > now + 20) next_port_check = now + 20;
+            continue;
+        }
         if(now < settle_until[port]){
             if(next_port_check > settle_until[port]) next_port_check = settle_until[port];
             continue;
         }
         for(unsigned index = 0; index < DEVICES; ++index){
-            if(!devices[index].slot){ probe_port(port,index,state); break; }
+            if(!devices[index].slot){ probe_port(port,index,state); probed = 1; break; }
         }
     }
 }
 
-int64_t TEZZ_ABI tezz_usb_init(void){
+int64_t TEZZ_ABI tezz_usb_init(int64_t input_only){
+    hid_only = input_only != 0;
     for(int64_t i = 0, count = pci__get_count(); i < count; ++i){
         int64_t bus = pci__get_bus(i), dev = pci__get_dev(i), fn = pci__get_func(i);
         uint32_t class = (uint32_t)pci__read_32(bus,dev,fn,8);

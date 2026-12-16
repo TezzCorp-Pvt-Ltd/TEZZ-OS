@@ -124,11 +124,14 @@ def region(frame, x, y, width, height):
                     for row in range(y, y + height))
 
 
-def verify(guest, usb, empty_usb, loader):
+def verify(guest, usb, empty_usb, loader, intel_usb=False):
     guest.until(lambda: "[Desktop] First frame" in guest.log(), "GUI boot")
     assert "[TEZZ KERNAL] Boot sequence started" in guest.log()
     assert f"[Boot] {loader}" in guest.log(), guest.log()
-    assert "PIT timer delivery verified" in guest.log(), "TEZZOS did not receive a hardware timer IRQ"
+    if intel_usb:
+        assert "Intel USB platform, using polled input and TSC" in guest.log()
+    else:
+        assert "PIT timer delivery verified" in guest.log(), "TEZZOS did not receive a hardware timer IRQ"
     if usb:
         if empty_usb:
             assert "xHCI boot keyboard attached" not in guest.log(), guest.log()
@@ -286,7 +289,7 @@ def verify(guest, usb, empty_usb, loader):
     assert region(guest.capture(), *text_rect) == region(live, *text_rect), "Page Down"
     guest.type("version\n")
     guest.until(lambda: "TezzNative v1.0.0" in guest.log(), "current compiler version")
-    guest.until(lambda: "Kernel       : TEZZ KERNAL v0.1.4" in guest.log(), "kernel name")
+    guest.until(lambda: "Kernel       : TEZZ KERNAL v0.1.5" in guest.log(), "kernel name")
     guest.type("cat /boot/kernel.info\n")
     guest.until(lambda: "Image        : /boot/tezz-kernal.elf" in guest.log(), "kernel image path")
     guest.until(lambda: f"Bootloader   : {loader}" in guest.log(), "boot metadata")
@@ -298,6 +301,49 @@ def verify(guest, usb, empty_usb, loader):
     guest.until(lambda: "Package operation unavailable on this kernel." in guest.log(), "package failure status")
 
 
+def verify_recovery(guest, choice, usb):
+    guest.until(lambda: "Choose a startup mode" in guest.log(), "menu")
+    guest.capture("menu")
+    guest.key(str(choice))
+    if choice in (3, 4):
+        guest.until(lambda: "Recovery Terminal ready" in guest.log(), "recovery terminal")
+        sleep(0.4)
+        guest.type("version\n")
+        guest.until(lambda: "TEZZOS version 0.1.5" in guest.log(), "version")
+        before = guest.capture("shell")
+        if choice == 4:
+            assert "Minimal keyboard recovery" in guest.log() and "[USB]" not in guest.log()
+            return ["minimal terminal", "keyboard version command"]
+        w, h = before[:2]
+        guest.move(64, 48)
+        guest.until(lambda: region(guest.capture(), w//2+64, h//2+48, 12, 16) !=
+                    region(before, w//2+64, h//2+48, 12, 16), "shell pointer movement")
+        guest.type("desktop\n")
+    guest.until(lambda: "[Desktop] First frame" in guest.log(), "safe desktop")
+    assert "Recovery input ready" in guest.log() and "mass storage attached" not in guest.log()
+    assert "DHCP lease" not in guest.log() and "Mounted persistent" not in guest.log()
+    if usb:
+        assert "xHCI boot mouse attached" in guest.log()
+        guest.reconnect("tezz-mouse", 2)
+    else:
+        assert "PS/2 pointer ready" in guest.log()
+    w, h, _ = guest.capture("recovery")
+    guest.move_to(22, h-22, w, h)
+    before = region(guest.capture(), 24, h-200, 120, 96)
+    guest.click()
+    guest.until(lambda: region(guest.capture(), 24, h-200, 120, 96) != before, "Start click")
+    guest.click()
+    guest.until(lambda: region(guest.capture(), 24, h-200, 120, 96) == before, "Start dismissal")
+    guest.key("f1")
+    sleep(0.5)
+    guest.type("gpuinfo\n")
+    guest.until(lambda: "Rendering:" in guest.log(), "F1 Terminal and gpuinfo")
+    guest.capture("running")
+    return (["recovery terminal pointer", "version", "desktop"] if choice == 3 else []) + [
+        "safe desktop", "no storage attachment", "Start click", "F1 Terminal", "gpuinfo"
+    ] + (["xHCI mouse reconnect"] if usb else [])
+
+
 def main():
     args = argparse.ArgumentParser(description=__doc__)
     args.add_argument("image", type=Path)
@@ -307,6 +353,8 @@ def main():
                       help="Offer a 1366x768 GOP mode and check the selected framebuffer against scanout")
     args.add_argument("--firmware", type=Path)
     args.add_argument("--vars", type=Path)
+    args.add_argument("--recovery", type=int, choices=(2, 3, 4), help="Test a UEFI recovery menu choice")
+    args.add_argument("--intel-usb", action="store_true", help="Add an Intel USB controller to exercise polling")
     args.add_argument("--secure-boot", action="store_true", help="Run with OVMF SMM Secure Boot and enrolled UEFI variables")
     args.add_argument("--expect-secure-rejection", choices=("firmware", "external-kernel"))
     args.add_argument("--ethernet", action="store_true", help="Exercise 82540EM DHCP and link recovery")
@@ -323,6 +371,10 @@ def main():
     args.add_argument("--expect-uefi-error", choices=("invalid-kernel", "missing-kernel"))
     args.add_argument("--timeout", type=float, default=85)
     settings = args.parse_args()
+    if settings.recovery and (not settings.firmware or settings.empty_usb or settings.storage or
+                              settings.ethernet or settings.inventory or settings.restart or settings.menu_restart or
+                              settings.expect_uefi_error or settings.secure_boot or (settings.usb and settings.recovery == 4)):
+        args.error("--recovery requires UEFI, ordinary input and no normal-mode tests")
     if bool(settings.firmware) != bool(settings.vars):
         args.error("--firmware and --vars are required together")
     if settings.secure_boot and not settings.firmware:
@@ -359,6 +411,8 @@ def main():
         if settings.secure_boot:
             args.error("Secure Boot test runs offline")
         command += ["-netdev", "user,id=switch0,restrict=on", "-device", "e1000,netdev=switch0,id=wired"]
+    if settings.intel_usb:
+        command += ["-device", "ich9-usb-ehci1"]
     if settings.usb or settings.usb_storage:
         command += ["-device", "qemu-xhci,id=xhci"]
         if settings.usb and not settings.empty_usb:
@@ -388,7 +442,9 @@ def main():
         with Popen(command, stdin=PIPE, stdout=PIPE, stderr=log) as process:
             try:
                 guest = Guest(process, destination, settings.timeout)
-                if settings.expect_secure_rejection:
+                if settings.recovery:
+                    checks = verify_recovery(guest, settings.recovery, settings.usb)
+                elif settings.expect_secure_rejection:
                     rejection = {
                         "firmware": ("Security Violation", "rejected probably by Secure Boot"),
                         "external-kernel": ("Secure Boot requires a signed loader with an embedded kernel",),
@@ -412,7 +468,7 @@ def main():
                         w, h, _ = guest.capture("panel")
                         geometry = f"FB width: 0x{w:016X}  height: 0x{h:016X}"
                         assert geometry in guest.log(), f"scanout and GOP disagree, expected {geometry}"
-                    verify(guest, settings.usb, settings.empty_usb, loader)
+                    verify(guest, settings.usb, settings.empty_usb, loader, settings.intel_usb)
                     if settings.ethernet:
                         guest.until(lambda: "DHCP lease acquired" in guest.log(), "DHCP")
                         guest.type("net\n")
@@ -450,6 +506,11 @@ def main():
                     process.stdin.close()
                 except OSError:
                     pass
+    if settings.recovery:
+        print(json.dumps({"status": "pass", "choice": settings.recovery, "checks": checks,
+                          "input": "xhci-hid" if settings.usb else "i8042",
+                          "image_sha256": sha256(image.read_bytes()).hexdigest()}, indent=2))
+        return
     if settings.expect_uefi_error or settings.expect_secure_rejection:
         print(json.dumps({"status": "pass", "rejected": settings.expect_uefi_error or settings.expect_secure_rejection,
                           "image_sha256": sha256(image.read_bytes()).hexdigest()}))
@@ -457,6 +518,7 @@ def main():
     print(json.dumps({"status": "pass", "image_sha256": sha256(image.read_bytes()).hexdigest(),
                       "firmware": "uefi" if settings.firmware else "bios",
                       "loader": loader,
+                      "polling_platform": settings.intel_usb,
                       "secure_boot": settings.secure_boot,
                       "requested_panel": "1366x768" if settings.panel_1366 else "default",
                       "persistent_storage": bool(settings.storage),

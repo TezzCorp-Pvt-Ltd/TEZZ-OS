@@ -19,6 +19,7 @@ extern fn tezz_write_preferences(data:str) -> int
 extern fn tezz_storage() -> int
 extern fn tezz_desktop_surface(out:int) -> int
 extern fn tezz_desktop_poll(out:int) -> int
+extern fn tezz_nic_manual() -> int
 extern fn tezz_desktop_micros() -> int
 extern fn tezz_desktop_wait(timeout:int) -> void
 extern fn tezz_desktop_present(x:int, y:int, width:int, height:int) -> int
@@ -791,6 +792,9 @@ fn main() -> int:
         next_step:int = 0
         network_due:int = tezz_desktop_micros()+250000
         if compositor.tezz_recovery() != 0: bare_net.connect(false)
+        else if tezz_nic_manual() != 0:
+            bare_net.connect(false)
+            compositor.tezz_network_log("Intel PCH Ethernet waiting for Connect")
         while true:
             now:int = tezz_desktop_micros()
             handled:int = 0

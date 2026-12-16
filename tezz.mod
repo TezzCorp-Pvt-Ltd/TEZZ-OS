@@ -1,5 +1,5 @@
 name = tezzos
-version = 0.1.4
+version = 0.1.5
 module_root = lib
 dep.sys = 0.1.0
 dep.serial = 0.1.0

@@ -63,6 +63,8 @@ static void fixture(uint32_t id) {
 int main(void) {
     const uint32_t i219 = 0x15D78086, em = 0x100E8086;
     fixture(i219);
+    assert(tezz_nic_manual() && tezz_nic_did() == 0x15D7);
+    assert(!tezz_nic_present() && !allocations && !ticks && !config[1]);
     device[EXTCNF_CTRL/4] = 32;
     device[RXCTL/4] = 0x1234;
     assert(!tezz_nic_start() && !allocations && !tezz_nic_present());
@@ -100,6 +102,7 @@ int main(void) {
     assert(!tezz_nic_link_up());
 
     fixture(em);
+    assert(!tezz_nic_manual() && !allocations && !ticks);
     assert(tezz_nic_start() && tezz_nic_link_up());
     assert(device[MTA/4] == (1u << 16));
     assert(device[MTA/4+43] == (1u << 7)); /* 0x5678 >> 4 */

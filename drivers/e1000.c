@@ -128,6 +128,22 @@ static int ensure_pci_d0(int b, int d, int f) {
     return cap == 0;
 }
 
+/* Inventory only. PCH LAN reset and DMA must wait for an explicit Connect. */
+int64_t tezz_nic_manual(void) {
+    if (regs) return 0;
+    for (int i = 0; i < pci__get_count(); ++i) {
+        uint32_t id = (uint32_t)pci__read_32(pci__get_bus(i), pci__get_dev(i), pci__get_func(i), 0);
+        int pch = 0;
+        const char *label;
+        if (!match_device(id, &pch, &label)) continue;
+        nic_vid = (uint16_t)id;
+        nic_did = (uint16_t)(id >> 16);
+        nic_label = label;
+        return pch;
+    }
+    return 0;
+}
+
 int tezz_nic_start(void) {
     if (regs) return 1;
     for (int i = 0; i < pci__get_count(); i++) {

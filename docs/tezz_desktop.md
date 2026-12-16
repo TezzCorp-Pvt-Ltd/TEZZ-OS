@@ -2,14 +2,16 @@
 
 ## Laptop retest
 
-### Latitude 5480 black screen
+### Latitude 5480 input and desktop
 
-Use the [single-partition USB image](https://tezznative.org/download/tezzos/0.1.4/tezzos-usb.img) for this test. The UEFI loader contains the same TEZZ KERNAL as the ISO. It does not need to open a separate kernel file on the USB. It prefers the console display, preserves compatible panel modes and tries lower resolutions in recovery. The 0.1.4 images are unsigned.
+Use the [single-partition USB image](https://tezznative.org/download/tezzos/0.1.5/tezzos-usb.img) for this test. The UEFI loader contains the same TEZZ KERNAL as the ISO. It does not need to open a separate kernel file on the USB. It prefers the console display, preserves compatible panel modes and tries lower resolutions in recovery. The 0.1.5 images are unsigned.
 
-1. At the Dell logo use F12 and choose the **UEFI** entry for the USB. If the TEZZOS menu never appears, record whether the firmware shows an error, restarts, or stays black. The desktop has not been confirmed to start at this point.
-2. During the three-second TEZZOS menu press **3** on the built-in keyboard. Run `version` and `gpuinfo`, then type `desktop`. Press F1 once Notes appears. The recovery path skips USB, disk mounting, PCI driver initialization and network startup. It polls the built-in keyboard without enabling hardware interrupts.
-3. On a separate boot choose **2** for the safe desktop. It uses the same reduced hardware path. Peripherals that rely on xHCI will be unavailable in both recovery modes.
-4. Boot normally with **1**. If startup stops, photograph the last visible line. Progress is printed before optional device probes. Ethernet setup starts after the initial desktop update. Record the actual PCI IDs from this laptop before drawing conclusions about driver support.
+The Latitude reached Notes with a stationary pointer on option 1 in 0.1.4. Options 2 and 3 accepted keyboard input because they skipped both mouse drivers. The cause of the option 1 freeze is still unconfirmed.
+
+1. Press F12 at the Dell logo and choose the **UEFI** entry for the USB. Press **2** at the TEZZOS menu. Move the touchpad, click Start, then test a wired USB mouse plugged directly into the laptop. Press F1 and run `mouse` and `usb`. Take a photo of the output if a device fails.
+2. Choose **3** on another boot. Check pointer movement over Terminal, type `version` and then `desktop`. Both recovery paths use polled PS/2 and USB keyboard and mouse input, skip mass-storage attachment and leave networking off. The touchpad needs PS/2 compatibility. I2C-only touchpads still need a separate driver.
+3. Choose **1** for the normal desktop. Test typing and pointer motion before connecting Ethernet. Intel USB platforms use polled input and the TSC clock to avoid dependence on legacy interrupt routing. The experimental I219 starts only when you choose Connect. Press F6 and Enter to try it. If the system stops responding, record whether this happened before or after Connect and whether the blue light next to the clock kept blinking.
+4. If the USB probe itself stalls, choose **4** for a minimal built-in keyboard Terminal without USB or pointing-device initialization.
 
 ### Normal desktop checks
 
@@ -17,7 +19,7 @@ Repeat these checks on the Latitude or the previous i5-6300U laptop. No serial c
 
 1. In Notes, type and edit text. Watch the small blue indicator beside the taskbar clock. If input stops, record whether the indicator keeps blinking and whether F1 opens Terminal. This helps distinguish a lost input stream from a stalled desktop.
 2. Press F1 and run `usb`. Plug a USB mouse directly into the laptop, move it, then disconnect and reconnect it. Look for the notification and compare the counts from `usb`. A rising two-note sound uses the PC speaker. Machines that only route audio through an HD Audio codec may be silent. The driver supports boot-protocol mice on xHCI root ports. External hubs and some composite receivers need additional support.
-3. Run `wifi` and `net`. Record the PCI subsystem ID and firmware status. For wired testing, connect Ethernet and check for a DHCP lease. The physical Intel I219-LM (8086:15D7) path is experimental. QEMU exercised DHCP reconnect with the Intel 82540EM.
+3. Run `wifi` and `net`. Record the PCI subsystem ID and firmware status. For wired testing, connect the cable, select Connect in the network panel and check for a DHCP lease. The physical Intel I219-LM (8086:15D7) path is experimental. QEMU exercised DHCP reconnect with the Intel 82540EM.
 
 4. Press F6. If a lease is present, disconnect and reconnect with Enter. Check whether the IP address, gateway and DNS reappear. Open Browser with F5, press Enter to load the default HTTP page and immediately switch back to Notes to check typing.
 5. Try moving a window in outline and live modes. Leave the activity light on for freeze reports. Record the mode, input device, last action and whether the clock advances.
@@ -54,13 +56,13 @@ The [freestanding network modules](https://github.com/TezzCorp-Pvt-Ltd/TezzNativ
 
 Run `tezzc run scratch/test_native_network.tn --bc` from the TEZZOS checkout to exercise parsing without a NIC. For a QEMU end-to-end test, use an e1000 adapter and user networking on a test machine. The restricted network in the README allows DHCP but blocks external browsing. With a local HTTP test server on the host loopback interface at port 18089 and unrestricted QEMU user networking, open `http://10.0.2.2:18089/`. Check that a redirect to a chunked HTML page loads, follow a link, then start a four-second delayed response. Press F1 and run `version` before the page completes.
 
-## 0.1.4 verification
+## 0.1.5 verification
 
-The [release record](https://tezznative.org/download/tezzos/0.1.4/release.json) separates the x64 ISO and USB checks. QEMU emulates the display and network interface. A successful run does not establish that the Latitude panel, firmware, I219 or Intel 8265 works. The current desktop still composites in software, and all built-in apps share kernel privileges.
+The [release record](https://tezznative.org/download/tezzos/0.1.5/release.json) separates the x64 ISO and USB checks. QEMU emulates the display and network interface. A successful run does not establish that the Latitude panel, firmware, I219 or Intel 8265 works. The current desktop still composites in software, and all built-in apps share kernel privileges.
 
 With QEMU VGA requesting 1366 × 768, OVMF reported a pitch of 5464 bytes but the captured display was 1360 pixels wide. That combination produced diagonal bands. The loader now prefers an aligned alternative when available. The same QEMU test selected 1280 × 800 and showed readable Terminal output with COM1 disabled. This is one reproducible display fault. The cause of the original physical black screen remains unconfirmed.
 
-Add `--panel-1366 --usb-storage` to the UEFI verifier command with `tezzos-usb.img` to compare the kernel's reported geometry with the captured frame and exercise the desktop. Verify the recovery modes separately with the built-in keyboard. The USB image path does not require the host USB drive.
+Add `--panel-1366 --usb-storage` to the UEFI verifier command with `tezzos-usb.img` to compare the kernel's reported geometry with the captured frame and exercise the desktop. Run the UEFI USB verifier separately with `--recovery 2`, `--recovery 3` and `--recovery 4`. Repeat 2 and 3 with `--usb` to disable PS/2 and exercise xHCI alone. For normal startup add `--intel-usb` to exercise polling with a virtual Intel USB controller. The USB image path does not require the host USB drive.
 
 Run these checks in the TEZZ-OS directory with the matching SDK.
 
