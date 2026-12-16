@@ -1,4 +1,5 @@
 import "event"
+import "./calendar.tn"
 import "bare_net"
 import "frame"
 import "gui"
@@ -11,7 +12,9 @@ extern fn tezz_terminal_bind(addr:int, width:int, height:int, initial:int) -> in
 extern fn tezz_terminal_input(event:int) -> int
 extern fn tezz_terminal_tick(focused:int) -> int
 extern fn tezz_desktop_restart() -> int
-extern fn tezz_clock() -> str
+extern fn tezz_calendar() -> int
+extern fn tezz_battery(now:int) -> int
+extern fn tezz_phone() -> int
 extern fn tezz_take_wired_request() -> int
 extern fn tezz_link() -> int
 extern fn tezz_wallpaper(x:int,y:int,width:int,height:int) -> int
@@ -67,7 +70,11 @@ struct Desktop:
     blink:bool
     link:int
     update_at:int
-    clock:str
+    twelve:bool
+    region:int
+    quarters:int
+    power:int
+    phone:int
     active:int
     drag:int
     resizing:bool
@@ -220,7 +227,7 @@ fn toggle_net_popup(desktop:*Desktop, show:bool) -> int:
         if show && !desktop[0].net_popup:
             desktop[0].net_choice = 0
             desktop[0].wifi_details = false
-        if desktop[0].net_popup != show && _mark(desktop,TzRect{x:desktop[0].screen.width-216,y:desktop[0].screen.height-44,w:150,h:44}) < 0: ret -1
+        if desktop[0].net_popup != show && _mark(desktop,TzRect{x:desktop[0].screen.width-265,y:desktop[0].screen.height-44,w:100,h:44}) < 0: ret -1
         desktop[0].net_popup = show
         pop:TzRect = _net_popup_rect(desktop[0].screen.width,desktop[0].screen.height)
         ret _mark(desktop,TzRect{x:pop.x-2,y:pop.y-2,w:pop.w+4,h:pop.h+4})
@@ -241,10 +248,20 @@ fn service_network(now:int) -> int:
             snapshot[0] = 4
             ret 0
         action:int = tezz_take_wired_request()
-        if action != 0: _wired_enable(action == 1)
+        if action == 3:
+            if tezz_phone() == 1: _wired_enable(true)
+        else if action != 0: _wired_enable(action == 1)
         tezz_wifi_step(now)
         want:bool = bare_net.is_enabled()
         stage:int = tezz_nic_step(want as int)
+        if stage == 5:
+            bare_net.connect(false)
+            bare_net.reset_adapter()
+            want = false
+            stage = 0
+        else if stage == 4:
+            bare_net.reset_adapter()
+            stage = tezz_nic_step(want as int)
         acquired:int = 0
         if want && stage == 1: acquired = bare_net.poll(now)
         i:int = 0
@@ -291,17 +308,20 @@ fn desktop_tick(desktop:*Desktop, now:int) -> int:
             focused:bool = desktop[0].active == 2 && desktop[0].menu == 0 && !desktop[0].net_popup
             if _terminal_damage(desktop,tezz_terminal_tick(focused as int)) < 0: ret -1
         link:int = tezz_link()
-        if now >= desktop[0].update_at || desktop[0].link != link:
-            changed:bool = desktop[0].link != link
+        power:int = tezz_battery(now/1000)
+        phone:int = tezz_phone()
+        if now >= desktop[0].update_at || desktop[0].link != link || desktop[0].power != power || desktop[0].phone != phone:
+            changed:bool = desktop[0].link != link || desktop[0].phone != phone
+            desktop[0].phone = phone
+            desktop[0].power = power
             desktop[0].update_at = now + 1000000
-            desktop[0].clock = tezz_clock()
+            calendar.update(tezz_calendar(),desktop[0].twelve,desktop[0].region,desktop[0].quarters)
             desktop[0].link = link
             desktop[0].blink = !desktop[0].blink
             if changed && desktop[0].net_popup && _mark(desktop,_net_popup_rect(desktop[0].screen.width,desktop[0].screen.height)) < 0: ret -1
             width:int = desktop[0].screen.width
             if width >= 640:
-                if changed: ret _mark(desktop,TzRect{x:width-216,y:desktop[0].screen.height-44,w:216,h:44})
-                ret _mark(desktop,TzRect{x:width-90,y:desktop[0].screen.height-34,w:86,h:24})
+                ret _mark(desktop,TzRect{x:width-265,y:desktop[0].screen.height-44,w:265,h:44})
         ret 0
 
 fn _route(desktop:*Desktop, index:int, input:GuiEvent) -> int:
@@ -359,17 +379,14 @@ fn _maximize(desktop:*Desktop, index:int) -> int:
 fn _resize_drag(desktop:*Desktop, index:int, dx:int, dy:int, primary:bool) -> int:
     unsafe:
         origin:TzRect = desktop[0].drag_start
-        maximum_w:int = frame._tz_min(760, desktop[0].screen.width - origin.x)
-        maximum_h:int = frame._tz_min(340, desktop[0].screen.height - origin.y - _task_height())
-        if index >= 2:
-            maximum_w = desktop[0].screen.width - origin.x
-            maximum_h = desktop[0].screen.height - origin.y - _task_height()
+        maximum_w:int = desktop[0].screen.width - origin.x
+        maximum_h:int = desktop[0].screen.height - origin.y - _task_height()
         minimum_h:int = 130
         if index == 0: minimum_h = 176
         minimum_w:int = 256
         if index == 1:
-            minimum_w = 362
-            minimum_h = 224
+            minimum_w = 500
+            minimum_h = 350
         if index == 3:
             minimum_w = 560
             minimum_h = 405
@@ -387,7 +404,7 @@ fn _resize_drag(desktop:*Desktop, index:int, dx:int, dy:int, primary:bool) -> in
         ret 0
 
 fn _tab_width(width:int) -> int:
-    ret frame._tz_min(112,(width-268)/5)
+    ret frame._tz_min(112,(width-317)/5)
 
 fn _menu_rect(height:int) -> TzRect:
     ret TzRect{x:8,y:height-300,w:240,h:248}
@@ -523,7 +540,8 @@ fn desktop_input(desktop:*Desktop, input:*GuiEvent) -> int:
                 index:int = (event.x-52)/tab
                 if index == active: ret _hide(desktop, index, true)
                 ret _focus(desktop, index)
-            if down && event.x >= desktop[0].screen.width - 216 && event.x < desktop[0].screen.width - 68:
+            if down && event.x >= desktop[0].screen.width - 165: ret _focus(desktop,1)
+            if down && event.x >= desktop[0].screen.width - 265:
                 ret toggle_net_popup(desktop,!desktop[0].net_popup)
             ret 0
         if active < 0: ret 0
@@ -712,11 +730,11 @@ fn desktop_paint(desktop:*Desktop, clip:*TzRect) -> int:
                         if _text_c(screen,clip,x+5,top+16,desktop[0].views[i].title,0xF4FAFF,12) < 0: ret -1
                     else if _text(screen,clip,x+(tab-5-label)/2,top+15,desktop[0].views[i].title) < 0: ret -1
                 i += 1
-            if width >= 640 && clip[0].x+clip[0].w > width-216:
+            if width >= 640 && clip[0].x+clip[0].w > width-265:
                 tray:int = 0x182A40
                 if desktop[0].net_popup: tray = 0x22466B
-                if _panel(screen,clip,TzRect{x:width-214,y:top+5,w:144,h:34},0x426689,tray) < 0: ret -1
-                if _panel(screen,clip,TzRect{x:width-65,y:top+5,w:60,h:34},0x426689,0x182A40) < 0: ret -1
+                if _panel(screen,clip,TzRect{x:width-263,y:top+5,w:95,h:34},0x426689,tray) < 0: ret -1
+                if _panel(screen,clip,TzRect{x:width-100,y:top+5,w:95,h:34},0x426689,0x182A40) < 0: ret -1
                 link:str = "Net: Offline"
                 if !bare_net.is_enabled(): link = "Net: Off"
                 else if desktop[0].link == 1: link = "No cable"
@@ -724,11 +742,29 @@ fn desktop_paint(desktop:*Desktop, clip:*TzRect) -> int:
                 if desktop[0].link == 3: link = "Ethernet"
                 if desktop[0].link == 5: link = "Starting..."
                 if desktop[0].link == 6: link = "Unavailable"
-                if _text(screen,clip,width-204,top+14,link) < 0: ret -1
+                if desktop[0].phone == 1:
+                    if !bare_net.is_enabled(): link = "USB ready"
+                    else if desktop[0].link == 3: link = "USB online"
+                if _text_c(screen,clip,width-256,top+16,link,0xF4FAFF,12) < 0: ret -1
                 hb_color:int = 0x2D425E
                 if desktop[0].blink && !desktop[0].quiet: hb_color = 0x59D6FF
-                if _fill(screen,clip,TzRect{x:width-86,y:top+19,w:6,h:6},hb_color) < 0: ret -1
-                if _text(screen,clip,width-56,top+14,desktop[0].clock) < 0: ret -1
+                if _fill(screen,clip,TzRect{x:width-181,y:top+19,w:6,h:6},hb_color) < 0: ret -1
+                if _panel(screen,clip,TzRect{x:width-164,y:top+5,w:60,h:34},0x426689,0x182A40) < 0: ret -1
+                pct:int = calendar.percent(desktop[0].power)
+                tone:int = 0xBACBDC
+                if pct >= 0 && pct <= 15: tone = 0xFFB880
+                if (desktop[0].power & 512) != 0: tone = 0x8CE6CD
+                if pct >= 0 && desktop[0].power < 256:
+                    if _text_c(screen,clip,width-150,top+8,"At boot",tone,10) < 0: ret -1
+                else:
+                    if _panel(screen,clip,TzRect{x:width-145,y:top+9,w:21,h:9},tone,0x182A40) < 0: ret -1
+                    if _fill(screen,clip,TzRect{x:width-124,y:top+11,w:2,h:5},tone) < 0: ret -1
+                    if pct > 0 && _fill(screen,clip,TzRect{x:width-143,y:top+11,w:(17*pct+99)/100,h:5},tone) < 0: ret -1
+                if _text_c(screen,clip,width-148,top+22,calendar.battery(desktop[0].power),tone,11) < 0: ret -1
+                clock_x:int = width-78
+                if desktop[0].twelve: clock_x = width-89
+                if _text_c(screen,clip,clock_x,top+8,calendar.time(),0xF4FAFF,12) < 0: ret -1
+                if _text_c(screen,clip,width-84,top+23,calendar.date(),0xBACBDC,11) < 0: ret -1
         if desktop[0].menu != 0:
             menu:TzRect = _menu_rect(screen[0].height)
             if _fill(screen,clip,menu,0x182A43) < 0: ret -1
@@ -775,8 +811,10 @@ fn desktop_paint(desktop:*Desktop, clip:*TzRect) -> int:
             if _text_c(screen,clip,pop.x+22,pop.y+78,radio,0xF4FAFF,13) < 0: ret -1
             if _text_c(screen,clip,pop.x+22,pop.y+102,why,0xFFD0B4,12) < 0: ret -1
             if _panel(screen,clip,TzRect{x:pop.x+12,y:pop.y+142,w:320,h:124},0x426689,0x1D3048) < 0: ret -1
-            if _text_c(screen,clip,pop.x+22,pop.y+150,"Ethernet",0x8CE6CD,14) < 0: ret -1
-            if _text_c(screen,clip,pop.x+244,pop.y+151,tezz_net_pci_str(),0xBACBDC,12) < 0: ret -1
+            medium:str = "Ethernet"
+            if desktop[0].phone == 1: medium = "USB tether"
+            if _text_c(screen,clip,pop.x+22,pop.y+150,medium,0x8CE6CD,14) < 0: ret -1
+            if desktop[0].phone == 0 && _text_c(screen,clip,pop.x+244,pop.y+151,tezz_net_pci_str(),0xBACBDC,12) < 0: ret -1
             if _text_c(screen,clip,pop.x+22,pop.y+174,tezz_net_adapter(),0xF4FAFF,13) < 0: ret -1
             eth_state:str = "Offline"
             action:str = "Disable Ethernet"
@@ -791,6 +829,11 @@ fn desktop_paint(desktop:*Desktop, clip:*TzRect) -> int:
             else if desktop[0].link == 6:
                 eth_state = "Ethernet unavailable"
                 action = "Retry Ethernet"
+            if desktop[0].phone == 1:
+                action = "Disable USB"
+                if !bare_net.is_enabled():
+                    action = "Enable USB"
+                    eth_state = "Phone ready"
             if tezz_recovery() != 0: action = "Safe mode"
             if desktop[0].link == 3 && bare_net.is_enabled():
                 if _text_c(screen,clip,pop.x+22,pop.y+196,"IP",0xBACBDC,12) < 0: ret -1

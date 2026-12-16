@@ -10,6 +10,7 @@
 extern void __attribute__((sysv_abi)) tezz_usb_switch(uintptr_t *, uintptr_t);
 #include "../drivers/xhci.c"
 
+void tezz_nic_tether(const TezzUsbEther *adapter){ assert(!adapter); }
 static Dma mock;
 static uint32_t mmio[1024], db[256], intr[16];
 static int64_t now;

@@ -2,6 +2,7 @@
  * Single-threaded polling from the kernel/desktop loop. */
 #include <stddef.h>
 #include <stdint.h>
+#include "usb_ether.h"
 
 #define ABI __attribute__((ms_abi))
 
@@ -38,6 +39,14 @@ static uint8_t *buffers, nic_mac[6];
 static unsigned rx_head, tx_tail;
 static uint16_t nic_vid, nic_did;
 static const char *nic_label = "None";
+static const TezzUsbEther *tether;
+static int tether_changed, tether_enabled;
+
+void tezz_nic_tether(const TezzUsbEther *adapter) {
+    tether = adapter;
+    tether_enabled = 0;
+    tether_changed = 1;
+}
 
 #define REG(offset) regs[(offset) / 4]
 
@@ -107,6 +116,7 @@ static int ensure_pci_d0(int b, int d, int f) {
 
 /* Inventory only. PCH LAN reset and DMA must wait for an explicit Connect. */
 int64_t tezz_nic_manual(void) {
+    if (tether) return 0;
     if (regs) return 0;
     for (int i = 0; i < pci__get_count(); ++i) {
         uint32_t id = (uint32_t)pci__read_32(pci__get_bus(i), pci__get_dev(i), pci__get_func(i), 0);
@@ -189,9 +199,9 @@ static int begin_probe(void) {
 }
 
 static int configure_rings(void);
-int tezz_nic_start(void) { return probe.phase == READY && !probe.paused; }
+int tezz_nic_start(void) { return tether ? tether_enabled : probe.phase == READY && !probe.paused; }
 
-int64_t tezz_nic_step(int64_t want) {
+static int64_t intel_step(int64_t want) {
     if (probe.phase == READY) {
         // Keep the DMA allocation pinned across disconnect. Never recycle
         // buffers that the controller can still address.
@@ -404,6 +414,21 @@ static int configure_rings(void) {
     return 1;
 }
 
+int64_t tezz_nic_step(int64_t want) {
+    if (tether_changed) {
+        tether_changed = 0;
+        /* Invalidate the old DHCP, DAD, neighbor and TCP state before
+         * exposing frames with a different local address. */
+        if (!tether && tezz_nic_manual()) return 5;
+        return 4;
+    }
+    if (!tether) return intel_step(want);
+    /* Keep servicing a pending Intel reset, including its quiet period. */
+    intel_step(0);
+    tether_enabled = !!want;
+    return tether_enabled;
+}
+
 int tezz_nic_is_pch(void) {
     for (int i = 0; i < pci__get_count(); i++) {
         int b = pci__get_bus(i), d = pci__get_dev(i), f = pci__get_func(i);
@@ -418,19 +443,22 @@ int tezz_nic_is_pch(void) {
 int tezz_nic_present(void) { return tezz_nic_start(); }
 int tezz_nic_link_up(void) {
     if (!tezz_nic_start()) return 0;
+    if (tether) return 1;
     uint32_t status = REG(STATUS);
     return status != UINT32_MAX && (status & 2u) != 0;
 }
-const char *tezz_nic_name(void) { return nic_label; }
-uint16_t tezz_nic_vid(void) { return nic_vid; }
-uint16_t tezz_nic_did(void) { return nic_did; }
+const char *tezz_nic_name(void) { return tether ? "USB tether (RNDIS)" : nic_label; }
+uint16_t tezz_nic_vid(void) { return tether ? tether->vendor : nic_vid; }
+uint16_t tezz_nic_did(void) { return tether ? tether->product : nic_did; }
 
 void tezz_nic_mac(uint8_t out[6]) {
+    if (tether) { memcpy(out, tether->mac, 6); return; }
     for (int i = 0; i < 6; ++i) out[i] = nic_mac[i];
 }
 
 int tezz_nic_send(const uint8_t *frame, unsigned len) {
     if (!tezz_nic_start() || !frame || len < 14 || len > 1514) return -1;
+    if (tether) return tether->send(frame, len);
     unsigned slot = tx_tail;
     /* A full ring applies backpressure. Never spin on the desktop thread. */
     if (!(tx[slot].status & 1)) return -1;
@@ -448,6 +476,7 @@ int tezz_nic_send(const uint8_t *frame, unsigned len) {
 
 int tezz_nic_recv(uint8_t *out, unsigned max_len) {
     if (!tezz_nic_start() || !out) return 0;
+    if (tether) return tether->recv(out, max_len);
     for (unsigned tries = 0; tries < COUNT; ++tries) {
         if (!(rx[rx_head].status & 1)) return 0;
         unsigned slot = rx_head;

@@ -389,7 +389,7 @@ fn _cmd_help() -> int:
   vga.set_color(g_fg, g_bg)
   vga.print("Show this help message\n")
   vga.print("  desktop     Return to the desktop (F1 opens Terminal)\n")
-  vga.print("  net         Ethernet status. Use net connect or net off\n")
+  vga.print("  net         Status. Use net tether, net connect or net off\n")
   vga.set_color(COLOR_WHITE, COLOR_BLACK)
   vga.print("  clear       ")
   vga.set_color(g_fg, g_bg)
@@ -626,12 +626,12 @@ fn _cmd_version() -> int:
   vga.set_color(COLOR_WHITE, COLOR_BLACK)
   vga.print(" version ")
   vga.set_color(COLOR_LIGHT_GREEN, COLOR_BLACK)
-  vga.print("0.1.12")
+  vga.print("0.1.13")
   vga.print("\n")
   vga.set_color(g_fg, g_bg)
   vga.print("  Architecture : x86_64\n")
   vga.print("  Built with   : TezzNative v1.0.0\n")
-  vga.print("  Kernel       : TEZZ KERNAL v0.1.12\n")
+  vga.print("  Kernel       : TEZZ KERNAL v0.1.13\n")
   vga.print("  Boot         : ")
   vga.print(boot_status.name())
   vga.print("\n")
@@ -785,14 +785,14 @@ fn _cmd_neofetch() -> int:
   vga.set_color(COLOR_WHITE, COLOR_BLACK)
   vga.print("   OS: ")
   vga.set_color(COLOR_LIGHT_GREEN, COLOR_BLACK)
-  vga.print("TEZZOS 0.1.12\n")
+  vga.print("TEZZOS 0.1.13\n")
 
   vga.set_color(COLOR_LIGHT_CYAN, COLOR_BLACK)
   vga.print("  ╚══██╔══╝██╔════╝╚══███╔╝╚══███╔╝")
   vga.set_color(COLOR_WHITE, COLOR_BLACK)
   vga.print("   Kernel: ")
   vga.set_color(COLOR_LIGHT_GREEN, COLOR_BLACK)
-  vga.print("TEZZ KERNAL v0.1.12\n")
+  vga.print("TEZZ KERNAL v0.1.13\n")
 
   vga.set_color(COLOR_LIGHT_CYAN, COLOR_BLACK)
   vga.print("     ██║   █████╗    ███╔╝   ███╔╝ ")
@@ -1812,6 +1812,15 @@ fn _cmd_usb(arg:str) -> int:
   vga.print("   Idle reports: ")
   vga.print_int(tezz_usb_info(13))
   port:int = 1
+  vga.print("\nUSB RNDIS active / RX / TX / dropped: ")
+  vga.print_int(tezz_usb_info(14))
+  vga.print(" / ")
+  vga.print_int(tezz_usb_info(15))
+  vga.print(" / ")
+  vga.print_int(tezz_usb_info(16))
+  vga.print(" / ")
+  vga.print_int(tezz_usb_info(17))
+  vga.print("\n")
   while port <= tezz_usb_info(0):
     stage:int = tezz_usb_info(256+port)
     if stage > 0:
@@ -1944,7 +1953,8 @@ fn _ipv4(value:int) -> int:
 fn _network() -> int:
   state:int = tezz_net_info(0)
   if state == 4:
-    vga.print("Ethernet disabled. Plug in a cable and run net connect.\n")
+    if tezz_usb_info(14) == 1: vga.print("USB phone ready. Run net tether.\n")
+    else: vga.print("Ethernet disabled. Plug in a cable and run net connect.\n")
     if tezz_wifi_info(0) != 0: hw.print_wifi()
     ret 0
   if state == 5:
@@ -2039,14 +2049,19 @@ fn _dispatch(line:str) -> int:
         arg:str = (&g_word1[0]) as str
         if _str_eq(arg,"connect") != 0: action = 1
         if _str_eq(arg,"off") != 0: action = 2
+        if _str_eq(arg,"tether") != 0: action = 3
       if action == 0 || has_arg2 != 0:
-        vga.print("Use net, net connect or net off.\n")
+        vga.print("Use net, net tether, net connect or net off.\n")
+        ret 1
+      if action == 3 && tezz_usb_info(14) != 1:
+        vga.print("No RNDIS phone detected. Attach a USB data cable and enable USB tethering.\n")
         ret 1
       if g_windowed == 0 || tezz_net_request(action) != 0:
         vga.print("Use Terminal in normal desktop mode for Ethernet.\n")
         ret 1
       if action == 1: vga.print("Ethernet requested. Connect the cable and run net for DHCP status.\n")
-      else: vga.print("Ethernet stop requested.\n")
+      else if action == 3: vga.print("USB tether requested. Run net for DHCP status.\n")
+      else: vga.print("Network stop requested.\n")
       ret 0
     ret _network()
   if g_windowed != 0 && (_str_eq(cmd, "desktop") != 0 || _str_eq(cmd, "exit") != 0): ret 101

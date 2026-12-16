@@ -92,7 +92,7 @@ _tezzos_entry:
     jne .Llimine
     movq %r8, %rsi
     leaq g_bootinfo(%rip), %rdi
-    movl $14, %ecx
+    movl $15, %ecx
     rep movsq
 
     /* Own the segment descriptors before installing the kernel IDT. */

@@ -34,6 +34,7 @@ import "pci"
 import "cpu"
 import "ata"
 import "boot_status"
+import "battery"
 
 let COLOR_BLACK:int         = 0
 let COLOR_BLUE:int          = 1
@@ -60,7 +61,7 @@ let COLOR_WHITE:int         = 15
 let TEZZOS_VERSION_MAJOR:int = 0
 let TEZZOS_VERSION_MINOR:int = 1
 let TEZZOS_VERSION_PATCH:int = 8
-let TEZZOS_VERSION_STR:str   = "0.1.12"
+let TEZZOS_VERSION_STR:str   = "0.1.13"
 let TEZZOS_BUILD_ARCH:str    = "x86_64"
 
 // ─────────────────────────────────────────────────────────────────
@@ -82,6 +83,7 @@ struct BootInfo:
   fb_format:int             // Limine memory model and RGB mask sizes and shifts
   boot_mode:int             // 0 normal, 1 safe desktop, 2 safe terminal, 3 minimal terminal, 4 laptop desktop
   loader:int                // 1 for TEZZOS UEFI, 0 for Limine
+  battery_sample:int        // UEFI percentage + 1, zero if unavailable
 
 // Populated by the boot stub before kmain() is called
 let g_bootinfo:BootInfo
@@ -152,6 +154,7 @@ fn hardware_init() -> int:
   if g_bootinfo.boot_mode == 0:
     vga.print("[4/7] PCI devices and storage controllers\n")
     hw.init()
+    battery.startup(g_bootinfo.battery_sample)
     vga.print("[5/7] USB controller and devices\n")
     tezz_usb_init(0)
   else:
@@ -257,7 +260,7 @@ fn kmain() -> int:
     serial.log("Display", "No supported framebuffer; using the serial console")
     vga.init_serial()
   vga.set_color(COLOR_LIGHT_CYAN, COLOR_BLACK)
-  vga.print("TEZZOS 0.1.12   /   TEZZ KERNAL x64\n")
+  vga.print("TEZZOS 0.1.13   /   TEZZ KERNAL x64\n")
   vga.set_color(COLOR_LIGHT_GREY, COLOR_BLACK)
   if g_bootinfo.loader == 1 && g_bootinfo.boot_mode == 0:
     vga.print("If startup stops here, restart and press 2 or 3 at the TEZZOS menu.\n\n")
@@ -416,7 +419,7 @@ fn boot_banner() -> int:
   vga.set_color(COLOR_WHITE, COLOR_BLACK)
   vga.print("║  Version: ")
   vga.set_color(COLOR_LIGHT_GREEN, COLOR_BLACK)
-  vga.print("0.1.12")
+  vga.print("0.1.13")
   vga.set_color(COLOR_WHITE, COLOR_BLACK)
   vga.print("  ")
   vga.set_color(COLOR_YELLOW, COLOR_BLACK)

@@ -1,0 +1,71 @@
+// Optional Smart Battery read-word transactions on an enabled Intel
+// Sunrise Point/Kaby Lake SMBus controller. No bus reconfiguration,
+// scanning, charger writes, forced ownership or busy-waiting.
+import "sys"
+import "pci"
+
+static let port:int
+static let initial:int
+static let live:int
+static let due:int
+static let pending:int
+static let charge:int
+
+fn startup(boot_sample:int) -> int:
+  if boot_sample >= 1 && boot_sample <= 101: initial = boot_sample
+  i:int = 0
+  while i < pci.get_count():
+    id:int = pci.get_device_id(i)
+    if pci.get_vendor_id(i) == 0x8086 && (id == 0x9d23 || id == 0xa123 || id == 0xa2a3) && pci.get_class_id(i) == 12 && pci.get_subclass_id(i) == 5:
+      b:int = pci.get_bus(i)
+      d:int = pci.get_dev(i)
+      f:int = pci.get_func(i)
+      bar:int = pci.read_32(b,d,f,32)
+      if (bar & 31) != 1 || bar < 0x401 || bar >= 65536: ret 0
+      if (pci.read_16(b,d,f,4) & 1) == 0 || (pci.read_8(b,d,f,64) & 7) != 1: ret 0
+      port = bar & 0xffe0
+      ret 1
+    i += 1
+  ret 0
+
+fn _fail() -> int:
+  port = 0
+  live = 0
+  pending = 0
+  ret initial
+
+// 1..101 = at boot, 256+ = live, bit 9 charging, bit 10 discharging.
+fn poll(now:int) -> int:
+  if port == 0: ret initial
+  if pending == 0 && now < due: ret live
+  status:int = sys.sys_inb(port)
+  if pending == 0:
+    if (status & 0xdf) != 0 || (sys.sys_inb(port+13) & 3) != 0: ret _fail()
+    pending = 13
+  else:
+    if (status & 0x41) != 0 || (status & 0x1e) == 0:
+      if now >= due: ret _fail()
+      ret live
+    sys.sys_outb(port,status & 0x1e)
+    if (status & 0x1c) != 0: ret _fail()
+    word:int = sys.sys_inb(port+5) | (sys.sys_inb(port+6) << 8)
+    if pending == 13:
+      if word > 100: ret _fail()
+      charge = word
+      pending = 9
+    else if pending == 9:
+      if word < 2000 || word > 30000: ret _fail()
+      pending = 10
+    else:
+      live = 256 + charge
+      if word > 0 && word < 32768: live += 512
+      if word > 32768: live += 1024
+      due = now + 30000
+      pending = 0
+      ret live
+  // Smart Battery address 0x0b, read only. SOC, voltage, signed current.
+  sys.sys_outb(port+4,23)
+  sys.sys_outb(port+3,pending)
+  sys.sys_outb(port+2,0x4c)
+  due = now + 100
+  ret live

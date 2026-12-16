@@ -10,6 +10,7 @@ extern fn tezz_iwl8265_size() -> int
 static let g_image_ok:int
 static let g_iwl8265:int
 static let g_wifi_index:int = -1
+static let g_phy_sku:int
 
 fn _u32(addr:int) -> int:
   unsafe:
@@ -108,11 +109,16 @@ fn _validated_block(base:int,size:int,image:int,number:int,out:*FirmwareBlock) -
 // Keep the two separator records distinct from real upload destinations.
 // This validates the container layout only, without executing any firmware.
 fn inspect_8265(base:int, size:int) -> int:
+  if _image_phy(base,size) == 0: ret 0
+  ret 1
+
+fn _image_phy(base:int, size:int) -> int:
   if base == 0 || size < 88 || size > 4194304: ret 0
   if _u32(base) != 0 || _u32(base+4) != 0x0a4c5749: ret 0
   if _u32(base+72) != 36: ret 0
   pos:int = 88
   cpus:int = 0
+  phy:int = 0
   stages:[int;2]
   sections:[int;2]
   unsafe:
@@ -126,6 +132,10 @@ fn inspect_8265(base:int, size:int) -> int:
     bytes:int = _u32(base+pos+4)
     pos += 8
     if bytes > size - pos: ret 0
+    if kind == 23:
+      if bytes != 4 || phy != 0: ret 0
+      phy = _u32(base+pos)
+      if phy != 0x330018: ret 0
     if kind == 27:
       if bytes != 4 || cpus != 0: ret 0
       cpus = _u32(base+pos)
@@ -148,11 +158,11 @@ fn inspect_8265(base:int, size:int) -> int:
           if bytes - 4 != _section_size(stages[index],sections[index],index): ret 0
           sections[index] += 1
     pos += (bytes + 3) & ~3
-  if pos != size || cpus != 2: ret 0
+  if pos != size || cpus != 2 || phy == 0: ret 0
   unsafe:
     if stages[0] != 2 || stages[1] != 2: ret 0
     if sections[0] != 2 || sections[1] != 2: ret 0
-  ret 1
+  ret phy
 
 static let g_pci_command:int
 static let g_wifi_id:int
@@ -171,7 +181,7 @@ fn radio_prepare() -> int:
 
 fn radio_init_test() -> int:
   if g_iwl8265 == 0 || g_image_ok == 0 || iwl8265.state() != 6: ret -1
-  ret iwl_boot.begin(g_wifi_index,iwl8265.transport_base())
+  ret iwl_boot.begin(g_wifi_index,iwl8265.transport_base(),g_phy_sku)
 
 fn firmware_status() -> str: ret iwl_boot.status()
 fn completed_blocks() -> int: ret iwl_boot.count()
@@ -179,6 +189,18 @@ fn reset_before() -> int: ret iwl_boot.initial_reset()
 fn reset_after() -> int: ret iwl_boot.current_reset()
 fn last_irq() -> int: ret iwl_boot.irq()
 fn last_flow() -> int: ret iwl_boot.fh()
+fn cpu_one() -> int: ret iwl_boot.first_cpu()
+fn cpu_two() -> int: ret iwl_boot.second_cpu()
+fn section_status() -> int: ret iwl_boot.section_status()
+fn rx_status() -> int: ret iwl_boot.receive_status()
+fn rx_pointer() -> int: ret iwl_boot.receive_pointer()
+fn rx_done() -> int: ret iwl_boot.completed_rx()
+fn last_header() -> int: ret iwl_boot.last_header()
+fn last_opcode() -> int: ret iwl_boot.last_opcode()
+fn alive_result() -> int: ret iwl_boot.alive_result()
+fn scheduler_base() -> int: ret iwl_boot.scheduler_base()
+fn lmac_version() -> int: ret iwl_boot.lmac_version()
+fn umac_version() -> int: ret iwl_boot.umac_version()
 
 fn radio_stop() -> int:
   if iwl_boot.state() < 0: ret -1
@@ -252,8 +274,11 @@ fn init() -> int:
   g_wifi_candidate = 0
   g_wifi_index = -1
   g_iwl8265 = 0
-  g_image_ok = inspect_8265(tezz_iwl8265_image(),tezz_iwl8265_size())
-  if g_image_ok != 0: serial.log("Firmware", "Intel 8265 API 36 container OK")
+  g_phy_sku = _image_phy(tezz_iwl8265_image(),tezz_iwl8265_size())
+  g_image_ok = 0
+  if g_phy_sku != 0:
+    g_image_ok = 1
+    serial.log("Firmware", "Intel 8265 API 36 container OK")
   else: serial.log("Firmware", "Invalid Intel 8265 image")
   index:int = 0
   while index < pci.get_count():

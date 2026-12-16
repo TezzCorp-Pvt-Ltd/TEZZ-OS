@@ -9,6 +9,7 @@ extern fn efi_read_choice() -> int
 extern fn efi_framebuffer(out:*int, recovery:int) -> int
 extern fn efi_memory_map(address:int, capacity:int, out:*int) -> int
 extern fn efi_leave(key:int) -> int
+extern fn efi_battery() -> int
 extern fn efi_trampoline() -> int
 extern fn efi_enter(trampoline:int, root:int, entry:int, info:int) -> int
 
@@ -40,6 +41,7 @@ struct BootInfo:
     fb_format:int
     boot_mode:int
     loader:int
+    battery_sample:int
 
 fn read_le(address:int, width:int) -> int:
     unsafe:
@@ -181,7 +183,7 @@ fn prepare_memory_map(raw:int, pointers:int, records:int, count:int, stride:int)
     ret 0
 
 fn choose_mode() -> int:
-    efi_message("TEZZOS 0.1.12    Choose a startup mode")
+    efi_message("TEZZOS 0.1.13    Choose a startup mode")
     efi_message("  1  Desktop (default in 3 seconds)")
     efi_message("  2  Safe desktop      /  PS/2 and USB input, RAM only, offline")
     efi_message("  3  Recovery terminal /  PS/2 and USB input, type desktop for GUI")
@@ -244,6 +246,7 @@ fn main() -> int:
         info[0].fb_format = framebuffer[4]
         info[0].boot_mode = mode
         info[0].loader = 1
+        if mode == 0: info[0].battery_sample = efi_battery()
         efi_message("TEZZOS: switching to TEZZ KERNAL")
         meta:[int;3]
         attempt:int = 0

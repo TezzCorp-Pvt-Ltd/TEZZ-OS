@@ -26,6 +26,35 @@ static let settle:int
 static let SW_RESET:int = 0x80
 static let MASTER_DISABLED:int = 0x100
 static let STOP_MASTER:int = 0x200
+static let cpu_one:int
+static let cpu_two:int
+static let load_status:int
+static let rx_status:int
+static let rx_done:int
+static let rx_pointer:int
+static let rx_header:int
+static let rx_opcode:int
+static let alive_status:int
+static let scd_base:int
+static let lmac_major:int
+static let umac_major:int
+static let phy_config:int
+static let outcome:str = ""
+// 35 receive/staging pages and 31 independent TX rings of 256 x 128 B.
+static let DMA_PAGES:int = 283
+
+fn first_cpu() -> int: ret cpu_one
+fn second_cpu() -> int: ret cpu_two
+fn section_status() -> int: ret load_status
+fn receive_status() -> int: ret rx_status
+fn receive_pointer() -> int: ret rx_pointer
+fn completed_rx() -> int: ret rx_done
+fn last_header() -> int: ret rx_header
+fn last_opcode() -> int: ret rx_opcode
+fn alive_result() -> int: ret alive_status
+fn scheduler_base() -> int: ret scd_base
+fn lmac_version() -> int: ret lmac_major
+fn umac_version() -> int: ret umac_major
 
 fn initial_reset() -> int: ret reset_before
 fn current_reset() -> int: ret reset_after
@@ -42,6 +71,37 @@ fn _prph(reg:int,value:int) -> int:
   _write(0x444,0x03000000 | (reg & 0xfffff))
   ret _write(0x44c,value)
 
+fn _read_prph(reg:int) -> int:
+  _write(0x448,0x03000000 | (reg & 0xfffff))
+  ret _read(0x450)
+
+fn _set(reg:int,bits:int) -> bool:
+  old:int = _read(reg)
+  if old == 0xffffffff: ret false
+  ret _write(reg,old | bits) == 0
+
+// CSR_HW_IF_CONFIG_REG on the 8000 family uses type/dash/step in bits
+// 10..15. The PHY_SKU TLV orders these differently (type/step/dash).
+fn phy_bits(sku:int) -> int:
+  ret ((sku & 3) << 10) | ((sku & 12) << 12) | ((sku & 48) << 8)
+
+// Intel 8000 APM sequence, iwlwifi/pcie/trans.c and mvm/ops.c.
+// Preserve unrelated CSR state. Radio kill is still checked on each turn.
+fn _link_setup() -> bool:
+  if _write(0x88,0x20) != 0: ret false
+  if !_set(0x100,0x800000) || !_set(0x240,0xffff0000): ret false
+  if !_set(0,0x80000) || !_set(0x3c,2): ret false
+  ret true
+
+fn _power_setup() -> bool:
+  config:int = _read(0)
+  rev:int = _read(0x28)
+  if config == 0xffffffff || (config & 0x400000) == 0 || rev != 0x230: ret false
+  _write(0,(config & ~0xff0f) | (rev & 15) | phy_bits(phy_config))
+  _write(0x5c,2)
+  _write(0x5c,4)
+  ret true
+
 fn _disable() -> bool:
   if iwl_io.read_word(nic,0) != 0x8086 || iwl_io.read_word(nic,2) != 0x24fd: ret false
   if iwl_io.write_word(nic,4,original) != 0: ret false
@@ -56,6 +116,16 @@ fn _quarantine() -> int:
 
 fn _stop(now:int,reason:str) -> int:
   report = reason
+  if dma != 0:
+    // Capture while the host still owns the peripheral bus. Sampling
+    // after STOP_MASTER would describe shutdown instead of firmware boot.
+    reset_after = _read(0x20)
+    if reset_after == 0xffffffff: ret _quarantine()
+    cpu_one = _read_prph(0xa01e30)
+    cpu_two = _read_prph(0xa01e34)
+    load_status = _read(0x1af0)
+    rx_status = _read(0x1c44)
+    rx_pointer = _read(0x1bcc)
   _write(0x1e20,0)
   _write(0x1c00,0)
   reset:int = _read(0x20)
@@ -77,15 +147,30 @@ fn clear_result() -> int:
   blocks = 0
   cause = 0
   flow = 0
+  cpu_one = 0
+  cpu_two = 0
+  load_status = 0
+  rx_status = 0
+  rx_done = 0
+  rx_pointer = 0
+  rx_header = 0
+  rx_opcode = 0
+  alive_status = 0
+  scd_base = 0
+  lmac_major = 0
+  umac_major = 0
+  outcome = ""
   ret 0
 
 fn _refuse(reason:str) -> int:
   report = reason
   ret -1
 
-fn begin(id:int,csr:int) -> int:
+fn begin(id:int,csr:int,sku:int) -> int:
   if phase != 0 || csr == 0 || id < 0: ret -1
   clear_result()
+  if sku != 0x330018: ret _refuse("Unsupported Intel PHY configuration")
+  phy_config = sku
   nic = id
   base = csr
   original = iwl_io.read_word(id,4)
@@ -104,6 +189,9 @@ fn begin(id:int,csr:int) -> int:
   stopping = false
   read_index = 0
   cpu = 0
+  extended = 0
+  part = 0
+  end_section = false
   phase = 1
   report = "Waiting for NIC access"
   // MASTER_DISABLED is a status bit. A previous owner may have stopped
@@ -153,7 +241,9 @@ fn _recover(now:int) -> int:
   control:int = _read(0x24)
   if control == 0xffffffff: ret _abort_start("Intel clock unreadable")
   if phase == 12:
-    _write(0x88,0x20)
+    // The reset erased APM configuration. Restore it before INIT_DONE
+    // allows the MAC to clock up, as required by the 8000 transport.
+    if !_link_setup(): ret _abort_start("Wi-Fi link setup unavailable")
     _write(0x24,control | 4)
     settle = now + 2
     limit = now + 50
@@ -169,10 +259,28 @@ fn _recover(now:int) -> int:
   report = "Waiting for NIC access"
   ret phase
 
+// FH_MEM_CBBC has three disjoint address ranges. Configure the scheduler
+// before releasing the firmware CPUs. No command or RF TX is submitted here.
+fn _tx_bases() -> bool:
+  _prph(0xa02c10,0)
+  _write(0x197c,(dma+8192) >> 4)
+  q:int = 0
+  while q < 31:
+    reg:int = 0x19d0+q*4
+    if q >= 20: reg = 0x1b20+(q-20)*4
+    else if q >= 16: reg = 0x1bf0+(q-16)*4
+    _write(reg,(dma+(35+8*q)*4096) >> 8)
+    q += 1
+  scheduler:int = _read_prph(0xa02da8)
+  if scheduler == 0xffffffff: ret false
+  _prph(0xa02da8,scheduler | 0x40001)
+  ret _set(0xa8,0x800fffff)
+
 // Page 0 holds 32 receive descriptors and their writeback at +1024.
 // Page 1 is the upload buffer, page 2 is keep-warm, pages 3..34 are RX.
+// The remaining pages back the initially inactive firmware TX queues.
 fn _ring() -> int:
-  dma = iwl_io.reserve(35)
+  dma = iwl_io.reserve(DMA_PAGES)
   if dma == 0: ret -1
   unsafe:
     table:*u32 = iwl_io.cpu_ptr(dma) as *u32
@@ -186,13 +294,15 @@ fn _ring() -> int:
   _write(0x1bc8,0)
   _write(0x1bc4,dma >> 8)
   _write(0x1bc0,(dma+1024) >> 4)
-  _write(0x197c,(dma+8192) >> 4)
+  if !_tx_bases(): ret -1
   _write(0x008,0xffffffff)
   _write(0x010,0xffffffff)
-  _write(0x05c,6)
   if iwl_io.write_word(nic,4,original | 4) != 0 || iwl_io.read_word(nic,4) != (original | 4): ret -1
   _write(0x1c00,0x80501114)
+  iwl_io.set_coalescing(base)
   _write(0x1bc8,24)
+  _write(0x05c,2)
+  _write(0x05c,2)
   _prph(0x300c,0x01000000)
   ret 0
 
@@ -206,22 +316,36 @@ fn alive_page(addr:int) -> int:
       p:*u32 = (addr+pos) as *u32
       header:int = p[0] as int
       if header == 0 || header == 0x55550000: ret 0
+      rx_header = header
       bytes:int = header & 0x3fff
       if bytes < 4 || bytes+pos+4 > 4096: ret -1
-      if (p[1] as int & 65535) == 1:
+      rx_opcode = p[1] as int
+      if (rx_opcode & 65535) == 1:
         if bytes != 72 && bytes != 120: ret -1
-        if (p[2] as int & 65535) != 0xcafe: ret -1
+        alive_status = p[2] as int & 65535
+        if alive_status != 0xcafe: ret -1
+        // ALIVE v3/v4 LMAC and UMAC data, fw/api/alive.h. These are
+        // diagnostics, never interpret a firmware value as a CPU pointer.
+        lmac_major = p[3] as int
+        scd_base = p[12] as int
+        umac_major = p[15] as int
+        if bytes == 120: umac_major = p[27] as int
         ret 1
       pos += (bytes+67) & ~63
   ret 0
 
 fn _receive() -> int:
   end:int = iwl_io.read_csr(iwl_io.cpu_ptr(dma),1024) & 4095
+  rx_done = end
   if end > 24 || end < read_index: ret -1
-  if end <= read_index: ret 0
-  ptr:int = iwl_io.cpu_ptr(dma+(3+read_index)*4096)
-  read_index += 1
-  ret alive_page(ptr)
+  // Several notifications may arrive in one writeback. The ring is
+  // deliberately bounded and never reuses firmware-owned memory.
+  while read_index < end:
+    ptr:int = iwl_io.cpu_ptr(dma+(3+read_index)*4096)
+    read_index += 1
+    result:int = alive_page(ptr)
+    if result != 0: ret result
+  ret 0
 
 fn submit(now:int,src:int,dest:int,bytes:int,which:int,section:int,last:bool) -> int:
   if phase != 4: ret -1
@@ -235,8 +359,7 @@ fn submit(now:int,src:int,dest:int,bytes:int,which:int,section:int,last:bool) ->
   if iwl_io.stage(dma+4096,src,bytes) != 0: ret _stop(now,"Firmware staging failed")
   extended = 0
   if dest >= 0x40000 && dest <= 0x57fff:
-    _write(0x448,0x03001ff8)
-    extended = _read(0x450)
+    extended = _read_prph(0xa01ff8)
     if extended == 0xffffffff: ret _stop(now,"Firmware address error")
     _prph(0xa01ff8,extended | 1)
     extended += 1
@@ -254,9 +377,21 @@ fn finish(now:int,valid:bool) -> int:
   if phase != 4: ret -1
   if !valid || cpu != 1 || part != 3 || !end_section: ret _stop(now,"Incomplete INIT image")
   _write(0x1af0,0xffffffff)
+  // Flush the posted section notification before releasing MAC access.
+  // The firmware can now enter its own power state while we poll DRAM.
+  control:int = _read(0x24)
+  if control == 0xffffffff: ret _quarantine()
+  _write(0x24,control & ~8)
   limit = now+2000
   phase = 6
   report = "Waiting for INIT ALIVE"
+  ret phase
+
+fn _retake(now:int,control:int,reason:str) -> int:
+  outcome = reason
+  _write(0x24,control | 8)
+  phase = 7
+  limit = now+50
   ret phase
 
 fn step(now:int,csr:int) -> int:
@@ -271,7 +406,7 @@ fn step(now:int,csr:int) -> int:
   if phase == 9:
     if now < limit: ret phase
     if iwl_io.read_word(nic,4) != original: ret _quarantine()
-    if dma != 0: iwl_io.release(dma,35)
+    if dma != 0 && iwl_io.release(dma,DMA_PAGES) != 0: ret _quarantine()
     dma = 0
     phase = 0
     ret 0
@@ -293,15 +428,33 @@ fn step(now:int,csr:int) -> int:
       ret 0
     wake:int = _read(0x24)
     if wake == 0xffffffff: ret _quarantine()
+    if (reset_before & (SW_RESET | STOP_MASTER | MASTER_DISABLED)) == 0:
+      if !_link_setup(): ret _abort_start("Wi-Fi link setup unavailable")
+    if !_power_setup(): ret _abort_start("Wi-Fi interface unavailable")
     _write(0x24,wake | 8)
     limit = now+50
     phase = 2
     ret phase
   control:int = _read(0x24)
   if control == 0xffffffff: ret _quarantine()
+  if phase == 6:
+    // CSR interrupt latches and host memory remain accessible while the
+    // peripheral bus is released. Do not access PRPH or FH registers here.
+    cause = _read(8)
+    flow = _read(16)
+    if cause == 0xffffffff || flow == 0xffffffff: ret _quarantine()
+    if stopping: ret _retake(now,control,"Firmware startup cancelled")
+    if (control & 0x08000000) == 0: ret _retake(now,control,"Wireless radio blocked by hardware")
+    if (cause & 0x22000000) != 0 || (flow & 0x80000000) != 0: ret _retake(now,control,"Intel firmware device error")
+    alive:int = _receive()
+    if alive == 1: ret _retake(now,control,"INIT ALIVE received / test complete")
+    if alive < 0: ret _retake(now,control,"Invalid INIT reply")
+    if now >= limit: ret _retake(now,control,"INIT ALIVE timed out")
+    ret phase
   if (control & 0x1d) != 13:
-    if phase == 2 && now < limit: ret phase
+    if (phase == 2 || phase == 7) && now < limit: ret phase
     ret _quarantine()
+  if phase == 7: ret _stop(now,outcome)
   if stopping: ret _stop(now,"Firmware startup cancelled")
   if (control & 0x08000000) == 0: ret _stop(now,"Wireless radio blocked by hardware")
   if phase == 2:
@@ -336,13 +489,10 @@ fn step(now:int,csr:int) -> int:
     if extended != 0: _prph(0xa01ff8,extended-1)
     if end_section:
       mask:int = (1 << (part+1))-1
-      if cpu != 0: mask = 0xffff | (mask << 16)
-      _write(0x1af0,mask)
+      if cpu != 0: mask = mask << 16
+      recorded:int = _read(0x1af0)
+      if recorded == 0xffffffff: ret _stop(now,"Intel section status invalid")
+      _write(0x1af0,recorded | mask)
     blocks += 1
     phase = 4
-  else if phase == 6:
-    alive:int = _receive()
-    if alive == 1: ret _stop(now,"INIT ALIVE received / test complete")
-    if alive < 0: ret _stop(now,"Invalid INIT reply")
-    if now >= limit: ret _stop(now,"INIT ALIVE timed out")
   ret phase

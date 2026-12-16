@@ -1,0 +1,138 @@
+// Display preferences are relative to the machine clock. No CMOS writes.
+static let clock_text:[u8;16]
+static let date_text:[u8;16]
+static let offset_text:[u8;16]
+static let charge_text:[u8;12]
+
+fn _two(p:*u8, value:int) -> int:
+    unsafe:
+        p[0] = (48 + value/10) as u8
+        p[1] = (48 + value%10) as u8
+        ret 0
+
+fn days(year:int, month:int) -> int:
+    if month == 2:
+        if year%400 == 0 || (year%4 == 0 && year%100 != 0): ret 29
+        ret 28
+    if month == 4 || month == 6 || month == 9 || month == 11: ret 30
+    ret 31
+
+fn update(raw:int, twelve:bool, region:int, quarters:int) -> int:
+    year:int = raw >> 40
+    month:int = (raw >> 32) & 255
+    day:int = (raw >> 24) & 255
+    hour:int = (raw >> 16) & 255
+    minute:int = (raw >> 8) & 255
+    sec:int = raw & 255
+    if year < 2000 || year > 2099 || month < 1 || month > 12 || day < 1 || day > days(year,month): ret -1
+    if hour > 23 || minute > 59 || sec > 59 || quarters < -48 || quarters > 56: ret -1
+    total:int = hour*60 + minute + quarters*15
+    if total < 0:
+        total += 1440
+        day -= 1
+        if day == 0:
+            month -= 1
+            if month == 0:
+                month = 12
+                year -= 1
+            day = days(year,month)
+    if total >= 1440:
+        total -= 1440
+        day += 1
+        if day > days(year,month):
+            day = 1
+            month += 1
+            if month > 12:
+                month = 1
+                year += 1
+    hour = total/60
+    unsafe:
+        t:*u8 = &clock_text[0]
+        d:*u8 = &date_text[0]
+        t[2] = 58 as u8
+        t[5] = 58 as u8
+        t[8] = 0 as u8
+        if twelve:
+            t[8] = 32 as u8
+            t[9] = 65 as u8
+            if hour >= 12: t[9] = 80 as u8
+            t[10] = 77 as u8
+            t[11] = 0 as u8
+            hour = hour%12
+            if hour == 0: hour = 12
+        _two(t,hour)
+        _two(t+3,total%60)
+        _two(t+6,sec)
+        if region == 0:
+            _two(d,year/100)
+            _two(d+2,year%100)
+            d[4] = 45 as u8
+            _two(d+5,month)
+            d[7] = 45 as u8
+            _two(d+8,day)
+        else:
+            if region == 1:
+                _two(d,month)
+                _two(d+3,day)
+            else:
+                _two(d,day)
+                _two(d+3,month)
+            d[2] = 47 as u8
+            if region == 3: d[2] = 45 as u8
+            d[5] = d[2]
+            _two(d+6,year/100)
+            _two(d+8,year%100)
+        d[10] = 0 as u8
+    ret 0
+
+fn time() -> str:
+    unsafe:
+        if clock_text[0] == 0: ret "--:--:--"
+        ret (&clock_text[0]) as str
+
+fn date() -> str:
+    unsafe:
+        if date_text[0] == 0: ret "No RTC"
+        ret (&date_text[0]) as str
+
+fn offset(quarters:int) -> str:
+    if quarters == 0: ret "RTC local"
+    unsafe:
+        p:*u8 = &offset_text[0]
+        p[0] = 82 as u8
+        p[1] = 84 as u8
+        p[2] = 67 as u8
+        p[3] = 32 as u8
+        p[4] = 43 as u8
+        if quarters < 0:
+            p[4] = 45 as u8
+            quarters = 0-quarters
+        _two(p+5,quarters/4)
+        p[7] = 58 as u8
+        _two(p+8,(quarters%4)*15)
+        p[10] = 0 as u8
+        ret p as str
+
+fn percent(sample:int) -> int:
+    if sample >= 1 && sample <= 101: ret sample-1
+    if (sample & 256) != 0 && (sample & 255) <= 100: ret sample & 255
+    ret -1
+
+fn battery(sample:int) -> str:
+    n:int = percent(sample)
+    if n < 0: ret "N/A"
+    if n == 100: ret "100%"
+    unsafe:
+        p:*u8 = &charge_text[0]
+        _two(p,n)
+        p[2] = 37 as u8
+        p[3] = 0 as u8
+        if n < 10: ret (p+1) as str
+        ret p as str
+
+fn source(sample:int) -> str:
+    if percent(sample) < 0: ret "Battery unavailable"
+    if sample < 256: ret "At boot"
+    if (sample & 512) != 0: ret "Charging"
+    if (sample & 1024) != 0: ret "Discharging"
+    ret "Idle"

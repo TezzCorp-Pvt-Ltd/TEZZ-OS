@@ -2,6 +2,7 @@ import "event"
 import "bare_http"
 import "bare_net"
 import "./lib/browser.tn"
+import "./lib/calendar.tn"
 import "./lib/files.tn"
 import "frame"
 import "gui"
@@ -40,7 +41,8 @@ static let close_id:int
 static let panel_id:int
 static let headline_id:int
 static let subtitle_id:int
-static let system_labels:[int;6]
+static let note_preview:[int;16]
+static let system_labels:[int;17]
 
 static let fm_panel_id:int
 static let fm_path_id:int
@@ -54,10 +56,10 @@ static let fm_del_id:int
 static let fm_prev_btn_id:int
 static let fm_next_btn_id:int
 static let fm_status_id:int
-static let fm_row_ids:[int;10]
+static let fm_row_ids:[int;36]
 static let fm_prev_panel_id:int
 static let fm_prev_title_id:int
-static let fm_prev_ids:[int;11]
+static let fm_prev_ids:[int;44]
 static let preview_scroll:int
 static let confirm_delete:int = -1
 static let fm_scroll:int = 0
@@ -71,7 +73,7 @@ static let br_pgup_id:int
 static let br_pgdn_id:int
 static let br_status_id:int
 static let br_page_panel_id:int
-static let br_lines:[int;14]
+static let br_lines:[int;56]
 static let br_scroll:int = 0
 
 fn label(tree:*TzWidgetTree, text:str, x:int, y:int, width:int, height:int, size:int, color:int) -> int:
@@ -103,7 +105,7 @@ fn small_button(tree:*TzWidgetTree, key:int, text:str, x:int, y:int, width:int, 
         id:int = tzgui.controls.control_mount(tree,key,&spec,&control)
         if id <= 0: ret -1
         style:TzWidgetStyle = TzWidgetStyle{bg:0x26384B,fg:0xEDF6FA,border_color:0x46677B,border_width:1,radius:6,font_size:13,focus_color:0x94EBD2}
-        if key < 20 || key >= 30: style.text_align = 1
+        if key < 30: style.text_align = 1
         if primary:
             style.bg = 0x2364C7
             style.border_color = 0x448AF3
@@ -149,7 +151,42 @@ fn clip_read(ctx:*char,p:*char,cap:int) -> int:
 fn hooks() -> TzRetainedClipboard:
     ret TzRetainedClipboard{read:clip_read,write:clip_write}
 
+// The editor remains a single line. Tall views show the rest of a long
+// note below the controls, without changing selection or the stored bytes.
+fn note_reflow(tree:*TzWidgetTree,text:str) -> int:
+    unsafe:
+        p:*u8 = text as *u8
+        width:int = tree[0].width-56
+        cols:int = _min(100,_max(12,width/11))
+        rows:int = _min(len(note_preview),(tree[0].height-234)/22)
+        if text == 0 || gui.gui_text_measure(text,16,500,"") <= width-32: rows = 0
+        pos:int = 0
+        i:int = 0
+        while i < len(note_preview):
+            show:bool = i < rows && p[pos] != 0
+            id:int = note_preview[i]
+            if show:
+                end:int = pos
+                gap:int = pos
+                while end-pos < cols && p[end] != 0:
+                    if p[end] == 32: gap = end
+                    end += 1
+                if p[end] != 0 && gap > pos: end = gap
+                while end > pos && (p[end] as int & 192) == 128: end -= 1
+                if end == pos: break
+                line:[char;101]
+                memcpy(&line[0],(p+pos) as *char,end-pos)
+                line[end-pos] = 0 as char
+                if tzgui.widgets.widget_set_text_copy(tree,id,(&line[0]) as str) < 0: ret -1
+                pos = end
+                while p[pos] == 32: pos += 1
+            if tzgui.widgets.widget_set_visible(tree,id,show) < 0: ret -1
+            i += 1
+        ret 0
+
 fn edited(id:int,text:str,ctx:*char) -> int:
+    unsafe:
+        if status_id > 0 && window.tree.height >= 256: note_reflow(&window.tree,text)
     if note_pending: ret 0
     note_pending = true
     unsafe:
@@ -180,21 +217,48 @@ fn activate(view:*TzAppWindow, id:int) -> int:
         ret set_status(view,"Saved to /home/desktop-note.txt",0x8CE6CD)
     ret 0
 
+// The framebuffer stays at the same DPI on maximize. The generic tree
+// scales the original design, but these apps reflow at fixed pixel metrics.
+fn fixed_metrics(tree:*TzWidgetTree) -> int:
+    unsafe:
+        i:int = 0
+        while i < tree[0].capacity:
+            w:*TzWidget = &tree[0].widgets[i]
+            if w[0].alive != 0:
+                w[0].font_size = w[0].design_font_size
+                w[0].border_width = w[0].design_border_width
+                w[0].radius = w[0].design_radius
+                w[0].pad_top = w[0].design_pad_top
+                w[0].pad_bottom = w[0].design_pad_bottom
+                w[0].pad_left = w[0].design_pad_left
+                w[0].pad_right = w[0].design_pad_right
+            i += 1
+        ret 0
+
 fn arrange_notes(view:*TzAppWindow, resized:bool) -> int:
     if !resized: ret 0
     unsafe:
         tree:*TzWidgetTree = &view[0].tree
+        fixed_metrics(tree)
         height:int = tree[0].height
         width:int = tree[0].width - 56
-        half:int = (width - 10) / 2
+        half:int = _min(259,(width - 10) / 2)
+        actions:int = _min(136,height-80)
         if tzgui.layout.widget_update_bounds(tree,panel_id,12,0,width+32,height) < 0: ret -1
         if tzgui.layout.widget_update_bounds(tree,headline_id,28,14,width,32) < 0: ret -1
         if tzgui.layout.widget_update_bounds(tree,subtitle_id,28,52,width,20) < 0: ret -1
         if tzgui.widgets.widget_set_visible(tree,subtitle_id,height >= 210) < 0: ret -1
         if tzgui.layout.widget_update_bounds(tree,editor.widget,28,frame._tz_min(82,height-130),width,42) < 0: ret -1
-        if tzgui.layout.widget_update_bounds(tree,save_id,28,height-80,half,40) < 0: ret -1
-        if tzgui.layout.widget_update_bounds(tree,close_id,38+half,height-80,width-half-10,40) < 0: ret -1
-        ret tzgui.layout.widget_update_bounds(tree,status_id,28,height-32,width,20)
+        if tzgui.layout.widget_update_bounds(tree,save_id,28,actions,half,40) < 0: ret -1
+        if tzgui.layout.widget_update_bounds(tree,close_id,38+half,actions,half,40) < 0: ret -1
+        if tzgui.layout.widget_update_bounds(tree,status_id,28,actions+48,width,20) < 0: ret -1
+        i:int = 0
+        while i < len(note_preview):
+            if tzgui.layout.widget_update_bounds(tree,note_preview[i],28,222+i*22,width,20) < 0: ret -1
+            i += 1
+        note:[char;512]
+        if tzgui.retained_input.retained_input_get(&editor,&note[0],512) < 0: ret -1
+        ret note_reflow(tree,(&note[0]) as str)
 
 fn mount(tree:*TzWidgetTree) -> int:
     unsafe:
@@ -230,6 +294,11 @@ fn mount(tree:*TzWidgetTree) -> int:
         close_id = button(tree,3,"Open Terminal",x+half+10,y+height-80,width-half-10,false)
         status_id = label(tree,"Starting",x,y+height-32,width,20,12,0xBACBDC)
         if save_id <= 0 || close_id <= 0 || status_id <= 0: ret -1
+        i:int = 0
+        while i < len(note_preview):
+            note_preview[i] = label(tree,"",x,222+i*22,width,20,13,0xDDEAF5)
+            if tzgui.widgets.widget_set_visible(tree,note_preview[i],false) < 0: ret -1
+            i += 1
     ret 0
 
 // A small versioned record avoids evaluating arbitrary files as settings.
@@ -238,12 +307,24 @@ fn load_preferences() -> int:
     unsafe:
         path:str = "/home/.tezz-settings"
         node:int = files.tezz_fs_resolve(path)
-        if node < 0 || files.tezz_fs_size(node) != 4: ret 0
+        if node < 0: ret 0
+        size:int = files.tezz_fs_size(node)
+        if size != 4 && size != 7: ret 0
         data:str = files.tezz_fs_read(path)
-        if len(data) != 4: ret 0
+        if len(data) != size: ret 0
         p:*u8 = data as *u8
-        if p[0] != 84 || p[1] != 90 || p[2] != 49 || p[3] < 48 || p[3] > 55: ret 0
+        if p[0] != 84 || p[1] != 90: ret 0
         flags:int = (p[3] as int)-48
+        if size == 4:
+            if p[2] != 49 || flags < 0 || flags > 7: ret 0
+        else:
+            if p[2] != 50 || flags < 0 || flags > 15 || p[4] < 48 || p[4] > 51: ret 0
+            if p[5] < 48 || p[5] > 54 || p[6] < 48 || p[6] > 63: ret 0
+            q:int = ((p[5] as int)-48)*16 + (p[6] as int)-48-48
+            if q > 56: ret 0
+            desktop.quarters = q
+            desktop.region = (p[4] as int)-48
+            desktop.twelve = (flags&8) != 0
         desktop.simple_wall = (flags&1) != 0
         desktop.quiet = (flags&2) != 0
         desktop.outline_move = (flags&4) == 0
@@ -252,20 +333,43 @@ fn load_preferences() -> int:
 fn save_preferences(tree:*TzWidgetTree) -> int:
     if tezz_storage() != 1: ret 0
     unsafe:
-        record:[u8;5]
+        record:[u8;8]
         record[0] = 84 as u8
         record[1] = 90 as u8
-        record[2] = 49 as u8
+        record[2] = 50 as u8
         code:int = 48
         if desktop.simple_wall: code += 1
         if desktop.quiet: code += 2
         if !desktop.outline_move: code += 4
+        if desktop.twelve: code += 8
         record[3] = code as u8
-        record[4] = 0 as u8
+        record[4] = (48+desktop.region) as u8
+        record[5] = (48+(desktop.quarters+48)/16) as u8
+        record[6] = (48+(desktop.quarters+48)%16) as u8
+        record[7] = 0 as u8
         message:str = "Save failed  /  Session only"
-        if tezz_write_preferences((&record[0]) as str) == 4:
+        if tezz_write_preferences((&record[0]) as str) == 7:
             if files.tezz_fs_sync() == 0: message = "Saved to TEZZFS"
         ret tzgui.widgets.widget_set_text(tree,system_labels[1],message)
+
+fn clock_controls(tree:*TzWidgetTree) -> int:
+    unsafe:
+        format:str = "Clock   /   24 hour"
+        if desktop.twelve: format = "Clock   /   12 hour"
+        zone:str = "Region   /   ISO"
+        if desktop.region == 1: zone = "Region   /   United States"
+        if desktop.region == 2: zone = "Region   /   United Kingdom"
+        if desktop.region == 3: zone = "Region   /   India"
+        if tzgui.widgets.widget_set_text(tree,system_labels[6],format) < 0: ret -1
+        if tzgui.widgets.widget_set_text(tree,system_labels[7],zone) < 0: ret -1
+        ret tzgui.widgets.widget_set_text_copy(tree,system_labels[10],calendar.offset(desktop.quarters))
+
+fn refresh_system(tree:*TzWidgetTree) -> int:
+    unsafe:
+        if tzgui.widgets.widget_set_text_copy(tree,system_labels[11],calendar.time()) < 0: ret -1
+        if tzgui.widgets.widget_set_text_copy(tree,system_labels[12],calendar.date()) < 0: ret -1
+        if tzgui.widgets.widget_set_text_copy(tree,system_labels[13],calendar.battery(desktop.power)) < 0: ret -1
+        ret tzgui.widgets.widget_set_text(tree,system_labels[14],calendar.source(desktop.power))
 
 fn mount_system(tree:*TzWidgetTree) -> int:
     unsafe:
@@ -277,6 +381,17 @@ fn mount_system(tree:*TzWidgetTree) -> int:
         system_labels[3] = small_button(tree,22,"Activity light   /   On",16,103,width,31,false)
         system_labels[4] = small_button(tree,23,"Network connections",16,177,width,31,true)
         system_labels[5] = small_button(tree,24,"Drag windows   /   Outline",16,140,width,31,false)
+        system_labels[6] = small_button(tree,25,"Clock",16,66,180,32,false)
+        system_labels[7] = small_button(tree,26,"Region",16,106,180,32,false)
+        system_labels[8] = small_button(tree,27,"-15m",16,150,48,32,false)
+        system_labels[9] = small_button(tree,28,"+15m",70,150,48,32,false)
+        system_labels[10] = small_button(tree,29,"RTC local",124,150,110,32,false)
+        system_labels[11] = label(tree,"",16,220,200,28,21,0xF2F7FC)
+        system_labels[12] = label(tree,"",16,250,200,24,14,0xBACBDC)
+        system_labels[13] = label(tree,"",16,280,200,28,21,0xF2F7FC)
+        system_labels[14] = label(tree,"",16,310,200,22,13,0xBACBDC)
+        system_labels[15] = label(tree,"Desktop and power",16,46,200,22,14,0x8CE6CD)
+        system_labels[16] = label(tree,"Date and time",16,46,200,22,14,0x8CE6CD)
         if tezz_storage() == 1: tzgui.widgets.widget_set_text(tree,system_labels[1],"Preferences  /  TEZZFS")
         if desktop.simple_wall: tzgui.widgets.widget_set_text(tree,system_labels[2],"Wallpaper   /   Solid")
         if desktop.quiet: tzgui.widgets.widget_set_text(tree,system_labels[3],"Activity light   /   Off")
@@ -285,36 +400,74 @@ fn mount_system(tree:*TzWidgetTree) -> int:
         while i < len(system_labels):
             if system_labels[i] <= 0: ret -1
             i += 1
+        if clock_controls(tree) < 0: ret -1
+        ret layout_system(tree)
+
+fn layout_system(tree:*TzWidgetTree) -> int:
+    unsafe:
+        fixed_metrics(tree)
+        col:int = _min(394,(tree[0].width-52)/2)
+        left:int = (tree[0].width-2*col-20)/2
+        right:int = left+col+20
+        top:int = _min(72,_max(0,(tree[0].height-350)/4))
+        row:int = _min(52,_max(40,(tree[0].height-190)/4))
+        i:int = 0
+        while i < len(system_labels):
+            x:int = left
+            y:int = 76
+            w:int = col
+            h:int = row-7
+            if i == 1 || (i >= 6 && i <= 12) || i == 16: x = right
+            if i == 0 || i == 1:
+                y = 10
+                h = 28
+            if i >= 15:
+                y = 45
+                h = 22
+            if i == 3 || i == 7: y += row
+            if i == 5 || (i >= 8 && i <= 10): y += 2*row
+            if i == 4: y += 3*row
+            if i == 8 || i == 9:
+                w = 53
+                if i == 9: x += col-w
+            if i == 10:
+                x += 59
+                w -= 118
+            if i >= 11 && i <= 14:
+                y = 90+4*row
+                h = 32
+                if i == 12 || i == 14: y += 33
+            if tzgui.layout.widget_update_bounds(tree,system_labels[i],x,top+y,w,h) < 0: ret -1
+            i += 1
         ret 0
 
 fn arrange_system(view:*TzAppWindow, resized:bool) -> int:
     if !resized: ret 0
-    unsafe:
-        tree:*TzWidgetTree = &view[0].tree
-        i:int = 0
-        while i < len(system_labels):
-            bounds:TzRect
-            slot:int = tzgui.geometry._tree_widget_slot_by_id(tree,system_labels[i])
-            if slot < 0: ret -1
-            tzgui.geometry._tree_screen_rect(tree,slot,&bounds)
-            if tzgui.layout.widget_update_bounds(tree,system_labels[i],bounds.x,bounds.y,tree[0].width-32,bounds.h) < 0: ret -1
-            i += 1
-        ret 0
+    unsafe: ret layout_system(&view[0].tree)
+
+fn file_rows(h:int) -> int:
+    ret _max(1,_min(len(fm_row_ids),(h-126)/28))
+
+fn preview_rows(h:int) -> int:
+    ret _max(1,_min(len(fm_prev_ids),(h-157)/23))
 
 fn refresh_files(view:*TzAppWindow) -> int:
     unsafe:
         tree:*TzWidgetTree = &view[0].tree
         count:int = files.count()
-        if fm_scroll >= count: fm_scroll = 0
-        if fm_scroll < 0: fm_scroll = 0
+        rows:int = file_rows(tree[0].height)
+        visible:int = preview_rows(tree[0].height)
+        fm_scroll = _max(0,_min(fm_scroll,count-rows))
         if tzgui.widgets.widget_set_text_copy(tree,fm_path_id,files.path()) < 0: ret -1
-        if tzgui.widgets.widget_set_text_copy(tree,fm_status_id,files.status()) < 0: ret -1
+        status:str = files.status()
+        if confirm_delete >= 0: status = "Delete again to confirm"
+        if tzgui.widgets.widget_set_text_copy(tree,fm_status_id,status) < 0: ret -1
         sel:int = files.selected()
         i:int = 0
         while i < len(fm_row_ids):
             idx:int = fm_scroll + i
             id:int = fm_row_ids[i]
-            if idx < count:
+            if idx < count && i < rows:
                 if tzgui.widgets.widget_set_visible(tree,id,true) < 0: ret -1
                 if tzgui.widgets.widget_set_text_copy(tree,id,files.entry(idx)) < 0: ret -1
                 if idx == sel:
@@ -326,10 +479,10 @@ fn refresh_files(view:*TzAppWindow) -> int:
                 if tzgui.widgets.widget_set_text_copy(tree,id,"") < 0: ret -1
             i += 1
         pcount:int = files.preview_count()
-        preview_scroll = _max(0,_min(preview_scroll,pcount-len(fm_prev_ids)))
+        preview_scroll = _max(0,_min(preview_scroll,pcount-visible))
         j:int = 0
         while j < len(fm_prev_ids):
-            if j+preview_scroll < pcount:
+            if j+preview_scroll < pcount && j < visible:
                 if tzgui.widgets.widget_set_text_copy(tree,fm_prev_ids[j],files.preview_line(j+preview_scroll)) < 0: ret -1
             else:
                 if j == 0:
@@ -392,6 +545,7 @@ fn mount_files(tree:*TzWidgetTree) -> int:
             fm_prev_ids[j] = lid
             j += 1
         files.open("/home")
+        files.preview_width((rw-20)/9)
         fm_scroll = 0
         ret refresh_files(&files_view)
 
@@ -399,6 +553,7 @@ fn arrange_files(view:*TzAppWindow, resized:bool) -> int:
     if !resized: ret 0
     unsafe:
         tree:*TzWidgetTree = &view[0].tree
+        fixed_metrics(tree)
         w:int = tree[0].width
         h:int = tree[0].height
         tzgui.layout.widget_update_bounds(tree,fm_panel_id,0,0,w,h)
@@ -409,6 +564,12 @@ fn arrange_files(view:*TzAppWindow, resized:bool) -> int:
         tzgui.layout.widget_update_bounds(tree,fm_newfile_id,bx,38,72,34)
         tzgui.layout.widget_update_bounds(tree,fm_newdir_id,bx + 78,38,68,34)
         tzgui.layout.widget_update_bounds(tree,fm_sync_id,bx + 152,38,_max(48, w - bx - 166),34)
+        // Undo automatic design-space scaling on every toolbar control.
+        tzgui.layout.widget_update_bounds(tree,fm_up_id,14,78,60,30)
+        tzgui.layout.widget_update_bounds(tree,fm_refresh_id,80,78,78,30)
+        tzgui.layout.widget_update_bounds(tree,fm_del_id,164,78,72,30)
+        tzgui.layout.widget_update_bounds(tree,fm_prev_btn_id,242,78,58,30)
+        tzgui.layout.widget_update_bounds(tree,fm_next_btn_id,306,78,58,30)
         tzgui.layout.widget_update_bounds(tree,fm_status_id,374,84,_max(60, w - 388),20)
         left_w:int = (w - 36) / 2
         i:int = 0
@@ -424,7 +585,8 @@ fn arrange_files(view:*TzAppWindow, resized:bool) -> int:
         while j < len(fm_prev_ids):
             tzgui.layout.widget_update_bounds(tree,fm_prev_ids[j],rx + 10,144 + j * 23,rw - 20,20)
             j += 1
-        ret 0
+        files.preview_width((rw-20)/9)
+        ret refresh_files(view)
 
 fn activate_files(view:*TzAppWindow, id:int) -> int:
     unsafe:
@@ -448,7 +610,7 @@ fn activate_files(view:*TzAppWindow, id:int) -> int:
         if id == fm_del_id:
             if files.selected() >= 0 && confirm_delete != files.selected():
                 confirm_delete = files.selected()
-                tzgui.widgets.widget_set_text(&view[0].tree,fm_status_id,"Press Delete again to confirm")
+                tzgui.widgets.widget_set_text(&view[0].tree,fm_status_id,"Delete again to confirm")
                 ret 0
             confirm_delete = -1
             files.delete_selected()
@@ -457,10 +619,10 @@ fn activate_files(view:*TzAppWindow, id:int) -> int:
             files.sync()
             ret refresh_files(view)
         if id == fm_prev_btn_id:
-            fm_scroll = _max(0, fm_scroll - 10)
+            fm_scroll = _max(0, fm_scroll - file_rows(view[0].tree.height))
             ret refresh_files(view)
         if id == fm_next_btn_id:
-            if fm_scroll + 10 < files.count(): fm_scroll += 10
+            fm_scroll += file_rows(view[0].tree.height)
             ret refresh_files(view)
         i:int = 0
         while i < len(fm_row_ids):
@@ -472,6 +634,9 @@ fn activate_files(view:*TzAppWindow, id:int) -> int:
             i += 1
         ret 0
 
+fn browser_rows(h:int) -> int:
+    ret _max(1,_min(len(br_lines),(h-115)/23))
+
 fn refresh_browser(view:*TzAppWindow) -> int:
     unsafe:
         tree:*TzWidgetTree = &view[0].tree
@@ -480,7 +645,7 @@ fn refresh_browser(view:*TzAppWindow) -> int:
         if bare_http.busy(): action = "Stop"
         tzgui.widgets.widget_set_text(tree,br_go_id,action)
         total:int = browser.total()
-        visible:int = _max(1,_min(len(br_lines),(tree[0].height-115)/23))
+        visible:int = browser_rows(tree[0].height)
         max_sc:int = _max(0, total - visible)
         if br_scroll > max_sc: br_scroll = max_sc
         if br_scroll < 0: br_scroll = 0
@@ -538,6 +703,7 @@ fn arrange_browser(view:*TzAppWindow, resized:bool) -> int:
     if !resized: ret 0
     unsafe:
         tree:*TzWidgetTree = &view[0].tree
+        fixed_metrics(tree)
         w:int = tree[0].width
         h:int = tree[0].height
         tzgui.layout.widget_update_bounds(tree,br_panel_id,0,0,w,h)
@@ -567,10 +733,10 @@ fn activate_browser(view:*TzAppWindow, id:int) -> int:
             br_scroll = 0
             ret refresh_browser(view)
         if id == br_pgup_id:
-            br_scroll = _max(0, br_scroll - 10)
+            br_scroll = _max(0, br_scroll - _max(1,browser_rows(view[0].tree.height)-1))
             ret refresh_browser(view)
         if id == br_pgdn_id:
-            br_scroll += 10
+            br_scroll += _max(1,browser_rows(view[0].tree.height)-1)
             ret refresh_browser(view)
         ret 0
 
@@ -594,6 +760,13 @@ fn settings_action(view:*TzAppWindow,id:int) -> int:
             if desktop.outline_move: mode = "Drag windows   /   Outline"
             tzgui.widgets.widget_set_text(&view[0].tree,id,mode)
         if id == system_labels[4]: ret compositor.toggle_net_popup(&desktop,true)
+        if id == system_labels[6]: desktop.twelve = !desktop.twelve
+        if id == system_labels[7]: desktop.region = (desktop.region+1)%4
+        if id == system_labels[8]: desktop.quarters = _max(-48,desktop.quarters-1)
+        if id == system_labels[9]: desktop.quarters = _min(56,desktop.quarters+1)
+        if id == system_labels[10]: desktop.quarters = 0
+        desktop.update_at = 0
+        if clock_controls(&view[0].tree) < 0: ret -1
         ret save_preferences(&view[0].tree)
 
 fn _handle(input:*GuiEvent,now:int) -> int:
@@ -604,7 +777,7 @@ fn _handle(input:*GuiEvent,now:int) -> int:
         if active == 4 && e.kind == TZ_EVENT_BUTTON && e.key == 1 && (e.buttons&1) != 0 && !bare_http.busy():
             page:TzRect = desktop.views[4].bounds
             yy:int = e.y-page.y-106
-            if yy >= 0 && yy/23 < len(br_lines) && yy/23 < (page.h-115)/23 && e.x >= page.x+24 && e.x < page.x+page.w-24:
+            if yy >= 0 && yy/23 < browser_rows(page.h) && yy%23 < 20 && e.x >= page.x+24 && e.x < page.x+page.w-24:
                 link:str = browser.target(br_scroll+yy/23)
                 if len(link) > 0:
                     tzgui.retained_input.retained_input_set(&br_url_input,link)
@@ -620,7 +793,7 @@ fn _handle(input:*GuiEvent,now:int) -> int:
                 if active == 3:
                     confirm_delete = -1
                     if e.x-box.x > box.w/2: preview_scroll -= e.data/40
-                    else: fm_scroll = _max(0,_min(files.count()-10,fm_scroll-e.data/40))
+                    else: fm_scroll = _max(0,_min(files.count()-file_rows(box.h),fm_scroll-e.data/40))
                     ret refresh_files(&files_view)
         if e.kind == TZ_EVENT_KEY:
             if active == 0 && (e.mods&2) != 0 && e.key == 83: ret activate(&window,save_id)
@@ -759,10 +932,10 @@ fn main() -> int:
         notes_y:int = frame._tz_max(28,(surface.height - notes_height) / 2)
         notes_y = frame._tz_min(notes_y,surface.height - 44 - notes_height)
         notes:TzRect = TzRect{x:(surface.width - notes_width) / 2,y:notes_y,w:notes_width,h:notes_height}
-        info_width:int = frame._tz_min(surface.width,362)
+        info_width:int = frame._tz_min(surface.width,520)
         info_x:int = frame._tz_min(surface.width - info_width,notes.x + 112)
-        info_y:int = frame._tz_min(_max(28,surface.height - 268),notes.y + 42)
-        info:TzRect = TzRect{x:info_x,y:info_y,w:info_width,h:_min(224,surface.height-72)}
+        info_y:int = frame._tz_min(_max(28,surface.height - 394),notes.y + 42)
+        info:TzRect = TzRect{x:info_x,y:info_y,w:info_width,h:_min(350,surface.height-72)}
         if compositor.desktop_attach(&desktop,&app,&window,0,notes,"Notes",true) != 0: ret 3
         if compositor.desktop_attach(&desktop,&app,&system_view,1,info,"Settings",false) != 0: ret 3
         if compositor.attach_terminal(&desktop) < 0: ret 3
@@ -789,6 +962,7 @@ fn main() -> int:
         if tzgui.app.app_focus(&window,editor.widget) < 0: ret 5
         if tzgui.app.app_timer(&window,0,120,0,ready,0 as *char,0 as fn(*char)->int) <= 0: ret 6
         desktop.views[4].focus = br_url_input.widget
+        settings_visible:bool = false
         next_step:int = 0
         network_due:int = tezz_desktop_micros()+250000
         if compositor.tezz_recovery() != 0: bare_net.connect(false)
@@ -829,7 +1003,12 @@ fn main() -> int:
                 delay:int = tzgui.app.app_wait_timeout_ms(&app)
                 if delay < 0 || delay > 250: delay = 250
                 next_step = now + delay*1000
+            tick:int = desktop.update_at
             if compositor.desktop_tick(&desktop,now) < 0: ret 12
+            if desktop.views[1].visible && (tick != desktop.update_at || !settings_visible):
+                if refresh_system(&system_view.tree) < 0: ret 12
+                next_step = 0
+            settings_visible = desktop.views[1].visible
             if present() != 0: ret 11
             // Commit input and paint before taking one network service turn.
             if now >= network_due: compositor.service_network(tezz_desktop_micros()/1000)

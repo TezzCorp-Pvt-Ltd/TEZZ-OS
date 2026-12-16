@@ -350,7 +350,7 @@ extern int64_t TEZZ_ABI fb__scrollbar_release(void);
 extern int64_t TEZZ_ABI shell__window_key(int64_t,int64_t,int64_t);
 extern int64_t TEZZ_ABI shell__begin_window(void);
 extern int64_t TEZZ_ABI shell___redraw_input(void);
-extern int64_t TEZZ_ABI rtc__get_hour(void), TEZZ_ABI rtc__get_minute(void);
+extern int64_t TEZZ_ABI rtc__snapshot(void), TEZZ_ABI battery__poll(int64_t);
 extern int64_t TEZZ_ABI shell___cmd_reboot(void);
 extern int64_t TEZZ_ABI tezz_net_info(int64_t);
 extern const char *TEZZ_ABI tezz_net_adapter_name(void);
@@ -368,7 +368,7 @@ int64_t tezz_storage(void){ return vfs__volume_status(); }
    network service, alongside the panel, without polling the NIC on a key. */
 static int wired_request;
 int64_t TEZZ_ABI tezz_net_request(int64_t action){
-    if(tezz_recovery() || (action != 1 && action != 2)) return -1;
+    if(tezz_recovery() || (action != 1 && action != 2 && action != 3)) return -1;
     wired_request = (int)action;
     return 0;
 }
@@ -435,13 +435,10 @@ int64_t tezz_fs_mkdir(const char *p){ return vfs__vfs_mkdir(p); }
 int64_t tezz_fs_remove(const char *p){ return vfs__vfs_remove(p); }
 int64_t tezz_fs_sync(void){ return vfs__sync(); }
 
-const char *tezz_clock(void){
-    static char stamp[]="00:00";
-    unsigned hour=rtc__get_hour()%24, minute=rtc__get_minute()%60;
-    stamp[0]='0'+hour/10; stamp[1]='0'+hour%10;
-    stamp[3]='0'+minute/10; stamp[4]='0'+minute%10;
-    return stamp;
-}
+extern int64_t TEZZ_ABI tezz_usb_info(int64_t field);
+int64_t tezz_phone(void){ return tezz_usb_info(14)==1; }
+int64_t tezz_calendar(void){ return rtc__snapshot(); }
+int64_t tezz_battery(int64_t now){ return battery__poll(now); }
 int64_t TEZZ_ABI tezz_glyph(uintptr_t address,int64_t pitch,const uint8_t *mask,
                             uint32_t fg,uint32_t bg,int64_t scale){
     for(int y=0;y<16;y++){

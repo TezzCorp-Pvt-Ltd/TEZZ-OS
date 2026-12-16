@@ -8,6 +8,11 @@ static let writes:int
 static let samples:int
 static let violation:int
 static let fail:int
+static let queues:int
+static let scheduler:int
+static let doorbell:int
+static let coalesce:int
+static let restarting:bool
 
 fn setup(command:int, power:int, fault:int) -> int:
   writes = 0
@@ -16,6 +21,17 @@ fn setup(command:int, power:int, fault:int) -> int:
   fail = fault
   reserved = 0
   staged = 0
+  queues = 0
+  scheduler = 0
+  doorbell = 0
+  coalesce = 0
+  restarting = false
+  registers[0x88/4] = 0
+  registers[0xa8/4] = 0
+  registers[0x3c/4] = 0
+  registers[0x100/4] = 0
+  registers[0x240/4] = 0
+  registers[0x450/4] = 0
   registers[8] = 0
   registers[2] = 0
   registers[4] = 0
@@ -47,6 +63,7 @@ fn setup(command:int, power:int, fault:int) -> int:
   if fault == 21 || fault == 22: registers[8] = 0x80
   if fault == 25: registers[8] = 0xffffffff
   if fault == 26: registers[8] = 0x200
+  if fault >= 27: registers[8] = 0x111
   if fault == 1: words[1] = 0x1234
   if fault == 2: words[32] = 0x4005
   if fault == 3: words[9] = 0
@@ -90,7 +107,56 @@ fn read_csr(base:int, offset:int) -> int:
     registers[8] = 0
     ret value
   samples += 1
+  if offset == 0x450:
+    if reg(0x448) == 0x03001e30: ret 0xabc
+    if reg(0x448) == 0x03001e34: ret 0xdef
+    if reg(0x448) == 0x03002da8 && fail == 31: ret 0xffffffff
   ret reg(offset)
+
+fn set_coalescing(base:int) -> int:
+  if base != 0x8000 || reg(0x1c00) != 0x80501114: violation = 16
+  coalesce = 1
+  ret 0
+
+fn _alive() -> int:
+  if fail == 32:
+    registers[8] = 0x111
+    ret 0
+  if fail == 15: ret 0
+  arena[256] = 1 as u32
+  arena[3072] = 72 as u32
+  arena[3073] = 0x80000001 as u32
+  arena[3074] = 0xcafe as u32
+  arena[3075] = 36 as u32
+  arena[3084] = 0x400000 as u32
+  arena[3087] = 11 as u32
+  if fail == 16: arena[3074] = 0xdead as u32
+  if fail == 27:
+    // v4 ALIVE after one unrelated completed descriptor.
+    arena[256] = 2 as u32
+    arena[3072] = 8 as u32
+    arena[3073] = 0x80000068 as u32
+    arena[3088] = 0x55550000 as u32
+    arena[4096] = 120 as u32
+    arena[4097] = 0x80000001 as u32
+    arena[4098] = 0xcafe as u32
+    arena[4099] = 36 as u32
+    arena[4108] = 0x400000 as u32
+    arena[4123] = 12 as u32
+  if fail == 28: arena[256] = 25 as u32
+  if fail == 29: arena[3072] = 4096 as u32
+  if fail == 30: arena[3073] = 0x80000101 as u32
+  if fail == 33:
+    // Two notifications in the same page, each starting on a 64B boundary.
+    arena[3072] = 8 as u32
+    arena[3073] = 0x80000068 as u32
+    arena[3088] = 72 as u32
+    arena[3089] = 0x80000001 as u32
+    arena[3090] = 0xcafe as u32
+    arena[3091] = 36 as u32
+    arena[3100] = 0x400000 as u32
+    arena[3103] = 11 as u32
+  ret 0
 
 fn write_csr(base:int, offset:int, value:int) -> int:
   if base != 0x8000 || (words[2] & 2) == 0 || (words[42] & 3) != 0: violation = 7
@@ -99,12 +165,24 @@ fn write_csr(base:int, offset:int, value:int) -> int:
     if fail != 10: registers[0] = value
     ret 0
   if fail >= 12 && offset != 0x24:
+    if offset == 0x444 || offset == 0x448:
+      if (reg(0x24) & 8) == 0: violation = 17
+    if offset == 0x44c && reg(0x444) == 0x03002da8 && value == 0x40001:
+      scheduler = 1
+    if offset == 0x44c && reg(0x444) == 0x0300300c:
+      if value != 0x01000000 || scheduler != 1 || queues != 31 || coalesce == 0: violation = 18
+      if reg(0xa8) != 0x800fffff || (reg(0) & 0xff0f) != 0x9000: violation = 19
+      if reg(0x3c) != 2 || reg(0x100) != 0x800000 || reg(0x240) != 0xffff0000: violation = 20
+    if (offset >= 0x19d0 && offset < 0x1a10) || (offset >= 0x1bf0 && offset < 0x1c00) || (offset >= 0x1b20 && offset < 0x1b4c):
+      if value != ((0x100000 + (35+8*queues)*4096) >> 8): violation = 21
+      queues += 1
     if offset == 8 || offset == 16:
       registers[offset/4] = reg(offset) & ~value
       ret 0
     registers[offset/4] = value
     if offset == 0x20 && (value & 0x80) != 0:
       if (cfg(4) & 4) != 0: violation = 15
+      restarting = true
       registers[8] = 0
       if fail == 23: registers[8] = 0x300
       registers[0] = 0x100
@@ -116,21 +194,24 @@ fn write_csr(base:int, offset:int, value:int) -> int:
       if value != 0x80100000 || reg(0x1948) != 0x101000 || reg(0x194c) != staged || (cfg(4) & 4) == 0: violation = 10
       if fail != 13: registers[2] = 0x08000000
       if fail == 14: registers[2] = 0x20000000
-    if offset == 0x1af0 && value == 0xffffffff && fail != 15:
-      arena[256] = 1 as u32
-      arena[3072] = 72 as u32
-      arena[3073] = 0x80000001 as u32
-      arena[3074] = 0xcafe as u32
-      if fail == 16: arena[3074] = 0xdead as u32
+    if offset == 0x1af0 && value == 0xffffffff:
+      doorbell = 1
     ret 0
   if offset != 0x24: violation = 8
+  if restarting && (value & 4) != 0:
+    if reg(0x88) != 0x20 || reg(0x3c) != 2 || (reg(0) & 0x80000) == 0: violation = 22
+    restarting = false
+  if doorbell == 1 && (value & 8) == 0:
+    doorbell = 2
+    registers[8] = 0x11
+    _alive()
   registers[9] = value & ~1
   if (value & 4) != 0 && fail != 11: registers[9] = value | 1
   ret 0
 
 fn pinned() -> int: ret reserved
 fn reserve(pages:int) -> int:
-  if reserved != 0 || pages != 35: violation = 11
+  if reserved != 0 || pages != 283: violation = 11
   reserved = pages
   arena[256] = 0 as u32
   ret 0x100000
@@ -145,6 +226,6 @@ fn release(phys:int,pages:int) -> int:
   ret 0
 
 fn stage(phys:int,source:int,count:int) -> int:
-  if phys != 0x101000 || source == 0 || reserved != 35 || count > 4096: violation = 13
+  if phys != 0x101000 || source == 0 || reserved != 283 || count > 4096: violation = 13
   staged = count
   ret 0

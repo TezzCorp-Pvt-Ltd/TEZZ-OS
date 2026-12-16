@@ -37,6 +37,10 @@ fn main() -> int:
     defer free(ptr as *char)
     if fread(ptr as *char,1,size+1,file) != size: ret 13
     if wireless.inspect_8265(ptr as int,size) != 1: ret 14
+    if wireless._image_phy(ptr as int,size) != 0x330018: ret 48
+    ptr[2432212] = 25 as u8
+    if wireless.inspect_8265(ptr as int,size) != 0: ret 49
+    ptr[2432212] = 24 as u8
     block:FirmwareBlock
     image:int = 0
     while image < 2:

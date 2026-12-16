@@ -1,0 +1,31 @@
+import "../desktop/lib/calendar.tn"
+
+fn matches(a:str,b:str) -> bool:
+    if len(a) != len(b): ret false
+    i:int = 0
+    while i < len(a):
+        unsafe:
+            if a[i] != b[i]: ret false
+        i += 1
+    ret true
+
+fn main() -> int:
+    leap:int = (2024 << 40) | (2 << 32) | (29 << 24) | (23 << 16) | (47 << 8) | 5
+    if calendar.update(leap,false,0,0) != 0: ret 1
+    if !matches(calendar.time(),"23:47:05") || !matches(calendar.date(),"2024-02-29"): ret 2
+    if calendar.update(leap,true,1,1) != 0: ret 3
+    if !matches(calendar.time(),"12:02:05 AM") || !matches(calendar.date(),"03/01/2024"): ret 4
+    jan:int = (2025 << 40) | (1 << 32) | (1 << 24)
+    if calendar.update(jan,true,2,-1) != 0: ret 5
+    if !matches(calendar.time(),"11:45:00 PM") || !matches(calendar.date(),"31/12/2024"): ret 6
+    if calendar.update(jan,true,3,48) != 0: ret 7
+    if !matches(calendar.time(),"12:00:00 PM") || !matches(calendar.date(),"01-01-2025"): ret 8
+    if calendar.update(leap+(1 << 40),true,3,0) == 0: ret 9
+    if calendar.update(jan,true,1,57) == 0 || calendar.update(jan,true,1,-49) == 0: ret 10
+    if !matches(calendar.offset(22),"RTC +05:30") || !matches(calendar.offset(-3),"RTC -00:45"): ret 11
+    if !matches(calendar.battery(0),"N/A") || !matches(calendar.battery(1),"0%"): ret 12
+    if !matches(calendar.battery(101),"100%") || !matches(calendar.source(51),"At boot"): ret 13
+    if !matches(calendar.battery(256+512+5),"5%") || !matches(calendar.source(256+512+5),"Charging"): ret 14
+    if !matches(calendar.source(256+1024+57),"Discharging") || calendar.percent(256+110) != -1: ret 15
+    say "Calendar, rollover and battery display passed"
+    ret 0

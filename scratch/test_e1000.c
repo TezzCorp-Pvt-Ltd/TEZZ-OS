@@ -73,11 +73,33 @@ static int run_probe(void) {
     return 0;
 }
 
+static int usb_send(const uint8_t *p, unsigned n) { return n == 64 && p[0] == 42 ? 0 : -1; }
+static int usb_recv(uint8_t *p, unsigned n) {
+    if (n < 64) return 0;
+    p[0] = 43;
+    return 64;
+}
+
 int main(void) {
     const uint32_t i219 = 0x15D78086, em = 0x100E8086;
     fixture(i219);
     assert(tezz_nic_manual() && tezz_nic_did() == 0x15D7);
     assert(!tezz_nic_present() && !allocations && !ticks && !config[1]);
+    TezzUsbEther usb = {{0x52,0x54,0x00,0x12,0x34,0x57}, 0x0525, 0xa4a2, usb_send, usb_recv};
+    uint8_t buf[64] = {0};
+    tezz_nic_tether(&usb);
+    assert(tezz_nic_step(0) == 4 && !tezz_nic_step(0));
+    assert(!tezz_nic_present() && !tezz_nic_link_up() && !tezz_nic_manual());
+    assert(tezz_nic_step(1) == 1 && tezz_nic_present() && tezz_nic_link_up());
+    assert(tezz_nic_vid() == usb.vendor && tezz_nic_did() == usb.product);
+    tezz_nic_mac(buf);
+    assert(!memcmp(buf,usb.mac,6));
+    buf[0] = 42;
+    assert(!tezz_nic_send(buf,64) && tezz_nic_recv(buf,64) == 64 && buf[0] == 43);
+    tezz_nic_tether(NULL);
+    /* Detaching from the phone must not implicitly probe the onboard PCH. */
+    assert(tezz_nic_step(1) == 5 && !tezz_nic_present() && tezz_nic_manual());
+    assert(!allocations && !ticks && !config[1] && !device[CTRL/4]);
     device[EXTCNF_CTRL/4] = 32;
     device[RXCTL/4] = 0x1234;
     assert(!run_probe() && !allocations && !tezz_nic_present());
@@ -159,6 +181,12 @@ int main(void) {
     assert(device[RXCTL/4] && (device[TXCTL/4] & 2));
     for (unsigned i = 0; i < COUNT; ++i) assert(!tezz_nic_send(packet, sizeof(packet)));
     assert(tezz_nic_send(packet, sizeof(packet)) < 0);
+    tezz_nic_tether(&usb);
+    assert(tezz_nic_step(1) == 4 && tezz_nic_step(1) == 1);
+    assert(!device[RXCTL/4] && !(device[TXCTL/4] & 2));
+    tezz_nic_tether(NULL);
+    assert(tezz_nic_step(1) == 4 && tezz_nic_step(1) == 1);
+    assert(device[RXCTL/4] && (device[TXCTL/4] & 2) && allocations == 1);
     puts("Ethernet controller checks passed");
     return 0;
 }

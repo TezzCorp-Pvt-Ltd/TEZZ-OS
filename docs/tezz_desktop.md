@@ -4,9 +4,24 @@
 
 ### Latitude 5480 input and desktop
 
-Use the [single-partition USB image](https://tezznative.org/download/tezzos/0.1.12/tezzos-usb.img) for this test. The UEFI loader contains the same TEZZ KERNAL as the ISO. It does not need to open a separate kernel file on the USB. It prefers the console display, preserves compatible panel modes and tries lower resolutions in recovery. The 0.1.12 images are unsigned.
+Use the [single-partition USB image](https://tezznative.org/download/tezzos/0.1.13/tezzos-usb.img) for this test. The UEFI loader contains the same TEZZ KERNAL as the ISO. It does not need to open a separate kernel file on the USB. It prefers the console display, preserves compatible panel modes and tries lower resolutions in recovery. The 0.1.13 images are unsigned.
 
-### 0.1.12 network retest
+### Android USB tethering
+
+1. Choose **1** at boot. Use a data cable directly in the laptop and keep the boot drive connected. Unlock Android, enable mobile data and turn on **USB tethering** in the phone's hotspot and tethering settings.
+2. Allow time for USB re-enumeration. In **F1** run `usb`. The first number on the USB RNDIS line should be 1. A zero means the phone has no active RNDIS interface. Check the cable, tethering switch and USB port before retrying. This driver handles one direct RNDIS device, without USB hubs, CDC-NCM or iPhone support.
+3. Run `net tether` or use **F6** to enable USB. Then run `net`. Check for **USB tether (RNDIS)**, a leased address, gateway and DNS. If the phone is missing, `net tether` leaves the wired controller alone. `net off` disables the network.
+4. The active interface changes when a supported phone appears. Pending requests and old network addresses are cleared. Unplugging returns to automatic Ethernet where supported. On a Latitude with manual I219 startup use `net connect` for wired Ethernet.
+
+Use `python scratch/test_tether_vm.py build/tezzos.iso --out build/phone` and repeat with `--ethernet` in another output directory. QEMU verifies RNDIS removal and reattachment, manual stop and start, DHCP, local HTTP and Ethernet fallback. That test cannot establish mobile internet access on the phone.
+
+### Clock and battery
+
+Click the taskbar time or battery, or press **F2**. Click Clock to switch between 24 hours and AM/PM. Both display seconds. Region cycles through ISO, United States, United Kingdom and India date formats. Adjust the display in 15-minute increments relative to the machine clock. The center button resets the offset. Region does not apply a time zone or daylight saving rules. The hardware clock stays unchanged. Settings reads older TZ1 records and writes TZ2 on mounted TEZZFS storage. RAM-only preferences last for the session.
+
+Power information uses optional [EFI battery status](https://learn.microsoft.com/en-us/windows-hardware/drivers/bringup/efi-battery-charging-protocol) at startup and bounded Smart Battery reads on selected enabled [Intel SMBus controllers](https://github.com/torvalds/linux/blob/v6.12/drivers/i2c/busses/i2c-i801.c). Live polling runs at 30-second intervals. **At boot** identifies a snapshot. **N/A** means no supported reading. Laptops exposing battery status only via ACPI control methods still need an ACPI battery driver.
+
+### 0.1.13 network retest
 
 The Latitude froze when the old Connect button was pressed without a
 network cable. Both the pointer and the blue activity dot stopped until
@@ -106,6 +121,8 @@ the existing request and reports its state.
    A timeout, rejected image or hardware error is a failed test. If the
    result requests a reboot, restart before attempting another test.
 
+The 0.1.12 Latitude test reached 169 INIT blocks with CSR_RESET 0x111 and zero IRQ and FH values. ALIVE timed out. Version 0.1.13 configures the adapter using the firmware PHY data, programs the inactive TX queues, releases MAC access while waiting, and checks multiple completed RX descriptors and packets. On the next test, record the CPU, Load, RX, Closed, Header and ALIVE fields before running another command. An ALIVE success only confirms boot of the initialization firmware.
+
 In 0.1.11 the Latitude returned "Wi-Fi controller in reset" before the
 first transfer. That message used a common mask for three different
 [CSR_RESET bits](https://github.com/torvalds/linux/blob/v6.12/drivers/net/wireless/intel/iwlwifi/iwl-csr.h#L228-L233).
@@ -158,7 +175,7 @@ The image contains the unmodified [Intel API 36 firmware](https://gitlab.com/ker
 | Key | App | Try it |
 | --- | --- | --- |
 | F1 | Terminal | Type `version`, `clear` twice and `net`. Scroll with the wheel or Page Up and Page Down. |
-| F2 | Settings | Choose a solid or wave wallpaper, toggle the activity light and switch between outline and live dragging. Settings persist on a mounted TEZZFS home volume. RAM-only sessions reset on reboot. |
+| F2 | Settings | Change the clock and date format, inspect power status, choose a solid or wave wallpaper, toggle the activity light and switch between outline and live dragging. Settings persist on a mounted TEZZFS home volume. RAM-only sessions reset on reboot. |
 | F3 | Notes | Edit a single line of up to 511 bytes. Use Ctrl+S and check `cat /home/desktop-note.txt` in Terminal. The note survives reboot only with a mounted TEZZFS home volume. |
 | F4 | Files | Navigate folders, preview a text file or create a file or folder. Enter in the name field creates a file. Names take 1–31 bytes. Confirm a deletion before it takes effect. |
 | F5 | Browser | Ctrl+L selects the address. Enter opens it, Esc stops a request and Alt+Left or Alt+Right navigates history. Click a link row to follow it. |
@@ -206,7 +223,7 @@ The following QEMU measurements include capture overhead. Each set uses 24 keyst
 | 0.1.5 | 15.74 / 26.52 ms | 16.00 / 32.02 ms |
 | 0.1.6 | 15.55 / 28.42 ms | 15.79 / 28.42 ms |
 
-The [release record](https://tezznative.org/download/tezzos/0.1.12/release.json) separates the x64 ISO and USB checks. QEMU emulates the display and network interface. A successful run does not establish that the Latitude panel, firmware, I219 or Intel 8265 works. The current desktop still composites in software, and all built-in apps share kernel privileges.
+The [release record](https://tezznative.org/download/tezzos/0.1.13/release.json) separates the x64 ISO and USB checks. QEMU emulates the display and network interface. A successful run does not establish that the Latitude panel, firmware, I219 or Intel 8265 works. The current desktop still composites in software, and all built-in apps share kernel privileges.
 
 With QEMU VGA requesting 1366 × 768, OVMF reported a pitch of 5464 bytes but the captured display was 1360 pixels wide. That combination produced diagonal bands. The loader now prefers an aligned alternative when available. The same QEMU test selected 1280 × 800 and showed readable Terminal output with COM1 disabled. This is one reproducible display fault. The cause of the original physical black screen remains unconfirmed.
 

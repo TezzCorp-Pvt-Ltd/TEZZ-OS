@@ -38,3 +38,11 @@ fn read_csr(base:int, offset:int) -> int:
 
 fn write_csr(base:int, offset:int, value:int) -> int:
   ret tezz_wifi_write32(base+offset,value)
+
+// CSR_INT_COALESCING is byte-addressed. A dword write would also touch
+// the adjacent periodic interrupt control.
+fn set_coalescing(base:int) -> int:
+  unsafe:
+    byte_reg:*u8 = (base+4) as *u8
+    byte_reg[0] = 0x40 as u8
+  ret 0

@@ -2,6 +2,26 @@ import "iwl8265"
 import "iwl_io"
 import "iwl_boot"
 
+// Replay the API 36 INIT transfer lengths and addresses through the same
+// state machine used by the Latitude. The staging adapter never reads src.
+fn init_transfer(now:int,n:int) -> int:
+  addresses:[int;9] = [0x404000,0x800000,0,0x448000,0x410000,0x405000,0xc0080000,0xc0880000,0x80458000]
+  sizes:[int;9] = [712,98304,327680,62640,29072,696,65536,32768,59564]
+  i:int = 0
+  while i < 9:
+    len:int = sizes[i]
+    pages:int = (len+4095)/4096
+    if n < pages:
+      remaining:int = len-n*4096
+      bytes:int = remaining
+      if bytes > 4096: bytes = 4096
+      cpu:int = 0
+      if i >= 5: cpu = 1
+      ret iwl_boot.submit(now,1,addresses[i]+4096*n,bytes,cpu,i-5*cpu,remaining <= 4096)
+    n -= pages
+    i += 1
+  ret iwl_boot.finish(now,n == 0)
+
 fn boot_test(fault:int) -> int:
   iwl_io.setup(0,0,fault)
   if iwl8265.request(5) != 0: ret 30
@@ -11,22 +31,24 @@ fn boot_test(fault:int) -> int:
     now += 1
   csr:int = iwl8265.transport_base()
   if fault == 25:
-    if iwl_boot.begin(5,csr) == 0 || iwl_boot.initial_reset() != 0xffffffff || iwl_io.pinned() != 0: ret 42
+    if iwl_boot.begin(5,csr,0x330018) == 0 || iwl_boot.initial_reset() != 0xffffffff || iwl_io.pinned() != 0: ret 42
     ret iwl8265.cancel()
-  if iwl_boot.begin(5,csr) != 0 || iwl_boot.begin(5,csr) == 0: ret 31
+  if iwl_boot.begin(5,csr,0x330019) == 0: ret 48
+  if iwl_boot.begin(5,csr,0x330018) != 0 || iwl_boot.begin(5,csr,0x330018) == 0: ret 31
   while iwl_boot.state() > 0 && now < 3000:
     phase:int = iwl_boot.step(now,csr)
     if fault == 24 && phase == 11: iwl_boot.cancel()
     if phase == 4:
       n:int = iwl_boot.count()
-      if n < 5: iwl_boot.submit(now,1,0x40000,4096,0,n,true)
+      if fault == 27 || fault >= 32: init_transfer(now,n)
+      else if n < 5: iwl_boot.submit(now,1,0x40000,4096,0,n,true)
       else if n < 9: iwl_boot.submit(now,1,0x405000,696,1,n-5,true)
       else: iwl_boot.finish(now,true)
     if fault == 18 && phase == 4: iwl_boot.cancel()
     now += 1
   if now >= 3000 || iwl_io.bad() != 0 || iwl_io.cfg(4) != 2: ret 32
   if fault == 17:
-    if iwl_boot.state() != -1 || iwl_io.pinned() != 35: ret 33
+    if iwl_boot.state() != -1 || iwl_io.pinned() != 283: ret 33
     ret 0
   if iwl_boot.state() != 0 || iwl_io.pinned() != 0 || iwl8265.cancel() != 0: ret 34
   if fault == 22 && iwl_boot.status() != "Intel software reset timed out": ret 43
@@ -40,6 +62,23 @@ fn boot_test(fault:int) -> int:
   if fault == 15 && iwl_boot.status() != "INIT ALIVE timed out": ret 38
   if fault == 16 && iwl_boot.status() != "Invalid INIT reply": ret 39
   if fault == 18 && iwl_boot.status() != "Firmware startup cancelled": ret 40
+  if fault == 27:
+    if iwl_boot.count() != 169 || iwl_boot.status() != "INIT ALIVE received / test complete": ret 55
+    if iwl_boot.initial_reset() != 0x111 || iwl_boot.current_reset() != 0x11: ret 49
+    if iwl_boot.lmac_version() != 36 || iwl_boot.umac_version() != 12 || iwl_boot.scheduler_base() != 0x400000: ret 50
+    if iwl_boot.completed_rx() != 2 || iwl_boot.first_cpu() != 0xabc || iwl_boot.second_cpu() != 0xdef: ret 51
+  if fault == 28 || fault == 29:
+    if iwl_boot.status() != "Invalid INIT reply": ret 52
+  if fault == 30 && iwl_boot.status() != "INIT ALIVE timed out": ret 53
+  if fault == 31 && (iwl_boot.status() != "Cannot start Wi-Fi DMA" || iwl_boot.count() != 0): ret 54
+  if fault == 32:
+    if iwl_boot.status() != "INIT ALIVE timed out" || iwl_boot.count() != 169: ret 56
+    if iwl_boot.initial_reset() != 0x111 || iwl_boot.current_reset() != 0x111: ret 57
+    if iwl_boot.irq() != 0 || iwl_boot.fh() != 0 || iwl_boot.completed_rx() != 0: ret 58
+    if iwl_boot.section_status() != 0xffffffff || iwl_boot.alive_result() != 0: ret 59
+  if fault == 33:
+    if iwl_boot.completed_rx() != 1 || iwl_boot.status() != "INIT ALIVE received / test complete": ret 60
+    if iwl_boot.umac_version() != 11 || iwl_boot.count() != 169: ret 61
   ret 0
 
 
@@ -88,7 +127,7 @@ fn main() -> int:
   iwl8265.step(15)
   if iwl8265.state() != 0 || iwl_io.cfg(0x54) != 0x8103 || iwl_io.reads() != 0: ret 19
   fault = 12
-  while fault <= 26:
+  while fault <= 33:
     if fault != 17:
       check:int = boot_test(fault)
       if check != 0:

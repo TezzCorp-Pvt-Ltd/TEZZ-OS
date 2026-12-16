@@ -1,5 +1,7 @@
 #include <stddef.h>
 #include <stdint.h>
+#include "usb_ether.h"
+#include "usb_rndis.h"
 
 #define TEZZ_ABI __attribute__((ms_abi))
 extern int64_t TEZZ_ABI pci__get_count(void);
@@ -22,6 +24,7 @@ extern void *memset(void *, int, size_t);
 enum { MMIO_SIZE = 65536, PAGE = 4096, RING_SIZE = 64, DEVICES = 12, SCRATCH_LIMIT = 64,
        MSC_DMA_PAGES = 8, MSC_CHUNK_SECTORS = 64 };
 enum { CYCLE = 1, TYPE_SHIFT = 10, IOC = 32, IDT = 64 };
+enum { RNDIS = 0x51, TETHER_QUEUE = 8, TETHER_PAGES = 1 + TETHER_QUEUE/2 };
 enum { NORMAL = 1, SETUP = 2, DATA = 3, STATUS = 4, LINK = 6, ENABLE_SLOT = 9,
        DISABLE_SLOT = 10, ADDRESS_DEVICE = 11, CONFIGURE_EP = 12, EVALUATE = 13, STOP_EP = 15,
        TRANSFER_EVENT = 32, COMMAND_EVENT = 33, PORT_EVENT = 34 };
@@ -55,6 +58,9 @@ typedef struct {
     uint8_t keyboard[8];
     int buttons;
     int active, quarantined, stopping, parked;
+    uint64_t net_phys;
+    uint8_t *net_dma;
+    uint64_t net_tx[TETHER_QUEUE];
     unsigned reports;
     int64_t first_check;
 } Device;
@@ -230,14 +236,16 @@ static int command(unsigned type, unsigned slot, uint64_t parameter, Trb *result
 
 static int control(Device *dev, unsigned type, unsigned request, unsigned value,
                    unsigned index, unsigned length){
+    if(length > sizeof(dev->memory->descriptor)) return 0;
+    unsigned read = length && (type & 0x80);
     uint64_t packet = type | (request << 8) | (value << 16) |
                       ((uint64_t)index << 32) | ((uint64_t)length << 48);
-    enqueue(&dev->command,packet,8,(SETUP << TYPE_SHIFT) | IDT | (length ? (3u << 16) : 0));
+    enqueue(&dev->command,packet,8,(SETUP << TYPE_SHIFT) | IDT | ((read ? 3u : length ? 2u : 0u) << 16));
     if(length){
-        memset(dev->memory->descriptor,0,sizeof(dev->memory->descriptor));
-        enqueue(&dev->command,physical(dev->memory->descriptor),length,(DATA << TYPE_SHIFT) | (1u << 16));
+        if(read) memset(dev->memory->descriptor,0,sizeof(dev->memory->descriptor));
+        enqueue(&dev->command,physical(dev->memory->descriptor),length,(DATA << TYPE_SHIFT) | (read << 16));
     }
-    uint64_t status = enqueue(&dev->command,0,0,(STATUS << TYPE_SHIFT) | IOC | (length ? 0 : (1u << 16)));
+    uint64_t status = enqueue(&dev->command,0,0,(STATUS << TYPE_SHIFT) | IOC | (read ? 0 : (1u << 16)));
     ring_doorbell(dev->slot,1);
     return completion_ms(TRANSFER_EVENT,status,0,600) == SUCCESS;
 }
@@ -252,6 +260,16 @@ static int find_endpoint(Device *dev, unsigned length){
     dev->endpoint = 0;
     dev->bulk_out_ep = 0;
     dev->boot_proto = 0;
+    RndisEndpoints net;
+    if(!hid_only && rndis_endpoints(bytes,length,&net)){
+        dev->interface = net.control;
+        dev->endpoint = net.in;
+        dev->packet = net.in_size;
+        dev->bulk_out_ep = net.out;
+        dev->bulk_out_packet = net.out_size;
+        dev->protocol = RNDIS;
+        return 1;
+    }
     for(unsigned pos = 0; pos + 2 <= length;){
         const uint8_t *record = bytes + pos;
         unsigned size = record[0];
@@ -320,8 +338,128 @@ static void endpoint_context(uint32_t *entry, Ring *ring, unsigned type, unsigne
     entry[4] = type == 4 ? 8 : (type == 2 || type == 6) ? 512 : (packet | (packet << 16));
 }
 
+/* Only one network interface is routed by the desktop. TX owns separate
+ * 2 KiB DMA buffers until each matching transfer event. RX is rearmed as
+ * soon as complete frames have been copied to the bounded software queue. */
+static Device *phone;
+static TezzUsbEther tether;
+static unsigned net_read, net_count, net_rx, net_tx, net_drops;
+static struct { uint8_t data[1514]; unsigned len; } frames[TETHER_QUEUE];
+
+static int tether_send(const uint8_t *frame, unsigned length){
+    if(!phone || !phone->active || !frame || length < 14 || length > 1514) return -1;
+    for(unsigned i = 0; i < TETHER_QUEUE; ++i){
+        if(phone->net_tx[i]) continue;
+        unsigned offset = PAGE + i * 2048;
+        uint8_t *buf = phone->net_dma + offset;
+        unsigned size = length + 44;
+        memset(buf,0,44);
+        rndis_put(buf,1);
+        rndis_put(buf+8,36);
+        rndis_put(buf+12,length);
+        memcpy(buf+44,frame,length);
+        /* Include optional USB padding in MessageLength only. Leaving the
+         * trailing byte unaccounted for can desynchronize the next message. */
+        if(!(size % phone->bulk_out_packet)) buf[size++] = 0;
+        rndis_put(buf+4,size);
+        phone->net_tx[i] = enqueue(&phone->bulk_out,phone->net_phys + offset,
+                                   size,(NORMAL << TYPE_SHIFT) | IOC);
+        ring_doorbell(phone->slot,phone->bulk_out_ep);
+        ++net_tx;
+        return 0;
+    }
+    ++net_drops;
+    return -1;
+}
+
+static int tether_recv(uint8_t *out, unsigned capacity){
+    if(!out || !phone || !net_count) return 0;
+    unsigned n = frames[net_read].len;
+    if(n <= capacity) memcpy(out,frames[net_read].data,n);
+    else { ++net_drops; n = 0; }
+    net_read = (net_read+1)%TETHER_QUEUE;
+    --net_count;
+    return (int)n;
+}
+
+static void tether_receive(const uint8_t *p, unsigned n){
+    while(n >= 44){
+        unsigned start, length;
+        unsigned span = rndis_packet(p,n,&start,&length);
+        if(!span || net_count == TETHER_QUEUE){ ++net_drops; break; }
+        unsigned i = (net_read+net_count)%TETHER_QUEUE;
+        memcpy(frames[i].data,p+start,length);
+        frames[i].len = length;
+        ++net_count;
+        ++net_rx;
+        p += span;
+        n -= span;
+    }
+}
+
+/* The control exchange runs in the cooperative hotplug worker. Each
+ * transaction yields to input and rendering. Ignore unrelated indications
+ * while waiting for the matching completion. */
+static int rndis_request(Device *dev, unsigned type, unsigned id, unsigned length, unsigned min){
+    uint8_t *buf = dev->memory->descriptor;
+    rndis_put(buf,type);
+    rndis_put(buf+4,length);
+    rndis_put(buf+8,id);
+    if(!control(dev,0x21,0,0,dev->interface,length)) return 0;
+    for(unsigned tries = 0; tries < 8; ++tries){
+        settle(4);
+        if(!control(dev,0xa1,1,0,dev->interface,sizeof(dev->memory->descriptor))) return 0;
+        if(rndis_get(buf) != (type | 0x80000000u) || rndis_get(buf+8) != id) continue;
+        unsigned size = rndis_get(buf+4);
+        return size >= min && size <= sizeof(dev->memory->descriptor) && !rndis_get(buf+12);
+    }
+    return 0;
+}
+
+static int init_tether(Device *dev){
+    uint8_t *p = dev->memory->descriptor;
+    memset(p,0,24);
+    rndis_put(p+12,1); /* Remote NDIS 1.0 */
+    rndis_put(p+20,PAGE);
+    if(!rndis_request(dev,2,1,24,52) || rndis_get(p+28) || rndis_get(p+36) < 1558){
+        serial__log("USB","RNDIS initialization failed");
+        return 0;
+    }
+    memset(p,0,28);
+    rndis_put(p+12,0x01010102); /* OID_802_3_CURRENT_ADDRESS */
+    /* No query payload. A nonzero offset would point past this message. */
+    if(!rndis_request(dev,4,2,28,30)) return 0;
+    unsigned offset = rndis_get(p+20);
+    if(rndis_get(p+16) != 6 || offset < 16 || offset > rndis_get(p+4)-14) return 0;
+    memcpy(tether.mac,p+8+offset,6);
+    if((tether.mac[0]&1) || (!rndis_get(tether.mac) && !word(tether.mac+4))) return 0;
+    memset(p,0,32);
+    rndis_put(p+12,0x0001010e); /* OID_GEN_CURRENT_PACKET_FILTER */
+    rndis_put(p+16,4);
+    rndis_put(p+20,20);
+    rndis_put(p+28,13); /* directed, all multicast and broadcast */
+    if(!rndis_request(dev,5,3,32,16)) return 0;
+    int64_t base = pmem__alloc_n(TETHER_PAGES);
+    if(base <= 0) return 0;
+    dev->net_phys = base;
+    dev->net_dma = (uint8_t *)(uintptr_t)vmem__phys_to_virt(base);
+    tether.vendor = device_ids[dev->port]>>16;
+    tether.product = device_ids[dev->port]&65535;
+    tether.send = tether_send;
+    tether.recv = tether_recv;
+    net_read = net_count = net_rx = net_tx = net_drops = 0;
+    phone = dev;
+    tezz_nic_tether(&tether);
+    return 1;
+}
+
 static void arm_report(Device *dev){
     if(dev->protocol == 0x50) return;
+    if(dev->protocol == RNDIS){
+        dev->transfer = enqueue(&dev->interrupt,dev->net_phys,PAGE,(NORMAL << TYPE_SHIFT) | IOC | 4);
+        ring_doorbell(dev->slot,dev->endpoint);
+        return;
+    }
     if(dev->protocol == 2 && !dev->reports) dev->first_check = pit__uptime_ms() + 500;
     dev->transfer = enqueue(&dev->interrupt,physical(dev->memory->report),dev->packet,
                             (NORMAL << TYPE_SHIFT) | IOC | 4);
@@ -442,10 +580,11 @@ static int attach(Device *dev){
        !control(dev,0x80,6,0x200,0,length)) return 0;
     probe_stage[dev->port] = 6;
     if(!find_endpoint(dev,length)) return 0;
+    if(dev->protocol == RNDIS && (boot_scan || phone)) return 0;
     probe_stage[dev->port] = 7;
     unsigned configuration = memory->descriptor[5];
     memset(input,0,sizeof(memory->input));
-    if(dev->protocol == 0x50){
+    if(dev->protocol == 0x50 || dev->protocol == RNDIS){
         unsigned max_ep = dev->endpoint > dev->bulk_out_ep ? dev->endpoint : dev->bulk_out_ep;
         input[1] = 1u | (1u << dev->endpoint) | (1u << dev->bulk_out_ep);
         slot[0] = (dev->speed << 20) | (max_ep << 27);
@@ -454,7 +593,7 @@ static int attach(Device *dev){
         endpoint_context(context(input,dev->bulk_out_ep + 1),&dev->bulk_out,2,dev->bulk_out_packet,0);
         if(!command(CONFIGURE_EP,dev->slot,physical(input),0) ||
            !control(dev,0,9,configuration,0,0)) return 0;
-        if(!init_msc(dev)) return 0;
+        if(dev->protocol == RNDIS ? !init_tether(dev) : !init_msc(dev)) return 0;
         dev->active = 1;
         return 1;
     }
@@ -566,6 +705,15 @@ static void release_input(Device *dev){
     if(!dev->active) return;
     unsigned buttons = mouse_buttons();
     dev->active = 0;
+    if(dev->protocol == RNDIS){
+        if(phone == dev){
+            phone = NULL;
+            net_count = 0;
+            tezz_nic_tether(NULL);
+            serial__log("USB","RNDIS tether detached");
+        }
+        return;
+    }
     if(dev->protocol == 0x50){
         if(msc_active_dev >= 0 && &devices[msc_active_dev] == dev) msc_active_dev = -1;
         serial__log("USB","xHCI mass storage detached");
@@ -590,6 +738,7 @@ static void detach(Device *dev, int mark_dirty){
     /* A slot can still own DMA after a failed Disable Slot command. */
     if(command(DISABLE_SLOT,dev->slot,0,0)){
         dma->dcbaa[dev->slot] = 0;
+        if(dev->net_phys) pmem__free_n(dev->net_phys,TETHER_PAGES);
         *dev = (Device){0};
         if(mark_dirty && was_active) ports_dirty = 1;
     }else{
@@ -659,6 +808,7 @@ static void probe_port(unsigned port, unsigned index, uint32_t state){
     memset(dev->memory,0,sizeof(*dev->memory));
     if(!attach(dev)){
         if(dev->protocol == 2) mouse_port[port] = 1;
+        if(dev->protocol == RNDIS && boot_scan) attempted_port[port] = 0;
         detach(dev, 0);
         return;
     }
@@ -668,6 +818,7 @@ static void probe_port(unsigned port, unsigned index, uint32_t state){
     if(dev->protocol == 2){ ++mouse_changes; ++mouse_attaches; last_mouse_port = dev->port; }
     serial__log("USB",dev->protocol == 1 ? "xHCI boot keyboard attached" :
                       dev->protocol == 2 ? "xHCI boot mouse attached" :
+                      dev->protocol == RNDIS ? "RNDIS tether attached" :
                                            "xHCI mass storage attached");
 }
 
@@ -936,6 +1087,21 @@ static void dispatch_event(const Trb *message){
     unsigned residue = message->status & 0xffffff;
     for(unsigned index = 0; index < DEVICES; ++index){
         Device *dev = &devices[index];
+        if(dev->active && dev->protocol == RNDIS && dev->slot == slot){
+            if(code != SUCCESS && code != SHORT_PACKET){
+                last_error[dev->port] = code;
+                probe_stage[dev->port] = 9;
+                release_input(dev);
+                ports_dirty = 1;
+            }else if(dev->transfer == message->parameter){
+                if(residue <= PAGE) tether_receive(dev->net_dma,PAGE-residue);
+                arm_report(dev);
+            }else{
+                for(unsigned i = 0; i < TETHER_QUEUE; ++i)
+                    if(dev->net_tx[i] == message->parameter) dev->net_tx[i] = 0;
+            }
+            return;
+        }
         if(!dev->active || dev->protocol == 0x50 || dev->slot != slot || dev->transfer != message->parameter) continue;
         if(dev->stopping || !dev->transfer) return;
         if((code != SUCCESS && code != SHORT_PACKET) || residue > dev->packet ||
@@ -1007,6 +1173,10 @@ int64_t TEZZ_ABI tezz_usb_info(int64_t field){
     if(field == 11) return timeouts;
     if(field == 12) return poll_slices;
     if(field == 13) return ignored_reports;
+    if(field == 14) return phone && phone->active;
+    if(field == 15) return net_rx;
+    if(field == 16) return net_tx;
+    if(field == 17) return net_drops;
     if(field > 256 && field <= 256 + port_count) return probe_stage[field - 256];
     if(field > 512 && field <= 512 + port_count) return device_ids[field - 512];
     if(field > 768 && field <= 768 + port_count) return last_error[field - 768];

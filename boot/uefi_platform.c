@@ -234,6 +234,25 @@ int64_t efi_leave(int64_t key) {
     return status ? -1 : 0;
 }
 
+/* Optional EFI_BATTERY_CHARGING_PROTOCOL. Copy only the state of
+   charge, never a firmware pointer, across ExitBootServices. */
+int64_t efi_battery(void) {
+    static const EfiGuid guid = {0x840cb643,0x8198,0x428a,{0xa8,0xb3,0xa0,0x72,0xce,0x57,0xcd,0xb9}};
+    typedef struct Charging Charging;
+    struct Charging {
+        EfiStatus (*status)(Charging *, uint32_t *, uint32_t *, int32_t *);
+        EfiReserved charge;
+        uint32_t revision;
+    };
+    Charging *battery = 0;
+    uint32_t soc = 101, capacity = 0;
+    int32_t current = 0;
+    if (!boot->locate_protocol || boot->locate_protocol(&guid,0,(void **)&battery) ||
+        !battery || !battery->status || battery->revision < 0x10001 ||
+        battery->status(battery,&soc,&capacity,&current) || soc > 100) return 0;
+    return 1 + soc;
+}
+
 int64_t efi_trampoline(void) {
     return (int64_t)(uintptr_t)tezz_switch_vector;
 }

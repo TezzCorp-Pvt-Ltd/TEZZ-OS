@@ -17,33 +17,37 @@ fn _bcd_to_bin(bcd:int) -> int:
 fn is_updating() -> int:
   ret (_read_reg(0x0A) & 0x80) != 0
 
-fn get_second() -> int:
-  t:int = 10000
-  while is_updating() != 0 && t > 0: t = t - 1
-  ret _bcd_to_bin(_read_reg(0x00))
+fn _decode(value:int, mode:int) -> int:
+  if (mode & 4) != 0: ret value
+  ret _bcd_to_bin(value)
 
-fn get_minute() -> int:
-  t:int = 10000
-  while is_updating() != 0 && t > 0: t = t - 1
-  ret _bcd_to_bin(_read_reg(0x02))
+// Read a consistent calendar across a possible second or midnight change.
+// Leave the RTC and its 12/24-hour and BCD/binary mode untouched.
+fn snapshot() -> int:
+  tries:int = 0
+  while tries < 4:
+    tries += 1
+    if is_updating() != 0: continue
+    mode:int = _read_reg(11)
+    sec:int = _read_reg(0)
+    minute:int = _decode(_read_reg(2),mode)
+    raw:int = _read_reg(4)
+    hour:int = _decode(raw & 127,mode)
+    if (mode & 2) == 0:
+      hour = hour % 12
+      if (raw & 128) != 0: hour += 12
+    day:int = _decode(_read_reg(7),mode)
+    month:int = _decode(_read_reg(8),mode)
+    year:int = 2000 + _decode(_read_reg(9),mode)
+    if is_updating() != 0 || _read_reg(0) != sec: continue
+    sec = _decode(sec,mode)
+    if month < 1 || month > 12 || day < 1 || day > 31 || hour > 23 || minute > 59 || sec > 59: ret 0
+    ret (year << 40) | (month << 32) | (day << 24) | (hour << 16) | (minute << 8) | sec
+  ret 0
 
-fn get_hour() -> int:
-  t:int = 10000
-  while is_updating() != 0 && t > 0: t = t - 1
-  ret _bcd_to_bin(_read_reg(0x04))
-
-fn get_day() -> int:
-  t:int = 10000
-  while is_updating() != 0 && t > 0: t = t - 1
-  ret _bcd_to_bin(_read_reg(0x07))
-
-fn get_month() -> int:
-  t:int = 10000
-  while is_updating() != 0 && t > 0: t = t - 1
-  ret _bcd_to_bin(_read_reg(0x08))
-
-fn get_year() -> int:
-  t:int = 10000
-  while is_updating() != 0 && t > 0: t = t - 1
-  y:int = _bcd_to_bin(_read_reg(0x09))
-  ret 2000 + y
+fn get_second() -> int: ret snapshot() & 255
+fn get_minute() -> int: ret (snapshot() >> 8) & 255
+fn get_hour() -> int: ret (snapshot() >> 16) & 255
+fn get_day() -> int: ret (snapshot() >> 24) & 255
+fn get_month() -> int: ret (snapshot() >> 32) & 255
+fn get_year() -> int: ret snapshot() >> 40

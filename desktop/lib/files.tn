@@ -20,6 +20,8 @@ static let nodes:[int;128]
 static let rows:int
 static let chosen:int = -1
 static let preview:[u8;4096]
+static let source:[u8;4096]
+static let preview_cols:int = 36
 static let lines:int
 static let message:str = "Ready"
 
@@ -124,21 +126,40 @@ fn up() -> int:
     cwd[i] = 0 as u8
     ret open(path())
 
+fn preview_width(cols:int) -> int:
+    if cols < 8: cols = 8
+    if cols > 63: cols = 63
+    if cols == preview_cols: ret 0
+    preview_cols = cols
+    if chosen >= 0: ret _wrap_preview()
+    ret 0
+
 fn _preview(s:str) -> int:
     unsafe:
-        p:*u8 = s as *u8
+        source[0] = 0 as u8
+        if s != 0: _text(&source[0],s,4096)
+    ret _wrap_preview()
+
+fn _wrap_preview() -> int:
+    unsafe:
+        p:*u8 = &source[0]
         lines = 0
-        if p == 0 || p[0] == 0:
+        if p[0] == 0:
             _text(&preview[0],"(empty file)",64)
             lines = 1
             ret 0
         i:int = 0
         while p[i] != 0 && lines < 64:
             col:int = 0
-            while col < 36 && p[i] != 0 && p[i] != 10 && p[i] != 13:
+            gap:int = 0
+            while col < preview_cols && p[i] != 0 && p[i] != 10 && p[i] != 13:
+                if p[i] == 32: gap = col
                 preview[lines*64+col] = p[i]
                 col += 1
                 i += 1
+            if gap > 0 && col == preview_cols && p[i] > 32:
+                i -= col-gap-1
+                col = gap
             preview[lines*64+col] = 0 as u8
             lines += 1
             if p[i] == 13: i += 1

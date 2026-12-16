@@ -1,16 +1,23 @@
-# TEZZOS 0.1.12
+# TEZZOS 0.1.13
 
 TEZZOS is a freestanding x86-64 operating system written in TezzNative. The TEZZOS UEFI loader prepares page tables and hands the memory map and framebuffer to TEZZ KERNAL. The hybrid boot images also support legacy BIOS through Limine.
 
-The [0.1.12 desktop](https://tezznative.org/download/tezzos/0.1.12/desktop.png) has framed windows, separate taskbar buttons, a larger pointer and padding around Terminal text. The input caret blinks every half second while Terminal has focus. The [network panel](https://tezznative.org/download/tezzos/0.1.12/network.png) separates Wi-Fi diagnostics from Ethernet. Both screenshots show QEMU.
+The [0.1.13 desktop](https://tezznative.org/download/tezzos/0.1.13/desktop.png) has framed windows, separate taskbar buttons, a larger pointer and padding around Terminal text. The input caret blinks every half second while Terminal has focus. The [network panel](https://tezznative.org/download/tezzos/0.1.13/network.png) separates Wi-Fi diagnostics from Ethernet. Both screenshots show QEMU.
+
+### What's new in 0.1.13
+
+- **Android USB tethering** works with the QEMU RNDIS adapter. Connect a phone directly by USB data cable, turn on USB tethering on the phone, then run `net tether` and `net` in Terminal. Run `usb` if the phone is missing. The physical phone and Latitude still need a retest.
+- **Settings** now includes 12/24-hour time with seconds, regional dates and a display offset. Click the taskbar clock or battery to open it. Battery readings show their source. A missing reading displays N/A.
+- **Maximize and restore** keep fonts at the same size. Notes wraps a reading preview in taller windows. Files reflows the preview and Browser adjusts pagination.
+- **Intel 8265** initialization now sets up the transmit and receive queues and examines completed receive buffers. This is still a firmware diagnostic. [Wi-Fi scanning and joining are unavailable](docs/tezz_desktop.md#intel-8265-preparation-on-the-latitude-5480).
 
 ## Run TEZZOS
 
-- Recommended for the Dell Latitude 5480 retest. [UEFI USB image, 48 MiB](https://tezznative.org/download/tezzos/0.1.12/tezzos-usb.img) · [SHA-256](https://tezznative.org/download/tezzos/0.1.12/tezzos-usb.img.sha256). One FAT32 partition with a self-contained unsigned EFI loader.
-- Desktop test image 0.1.12, unsigned. [x64 ISO](https://tezznative.org/download/tezzos/0.1.12/tezzos-x64.iso) · [SHA-256](https://tezznative.org/download/tezzos/0.1.12/tezzos-x64.iso.sha256)
+- Recommended for the Dell Latitude 5480 retest. [UEFI USB image, 48 MiB](https://tezznative.org/download/tezzos/0.1.13/tezzos-usb.img) · [SHA-256](https://tezznative.org/download/tezzos/0.1.13/tezzos-usb.img.sha256). One FAT32 partition with a self-contained unsigned EFI loader.
+- Desktop test image 0.1.13, unsigned. [x64 ISO](https://tezznative.org/download/tezzos/0.1.13/tezzos-x64.iso) · [SHA-256](https://tezznative.org/download/tezzos/0.1.13/tezzos-x64.iso.sha256)
 - Previous 0.1.0 signed image for owner-managed UEFI Secure Boot. [x64 ISO](https://tezznative.org/download/tezzos/0.1.0/tezzos-x64-secure.iso) · [SHA-256](https://tezznative.org/download/tezzos/0.1.0/tezzos-x64-secure.iso.sha256) · [Public UEFI certificate](https://tezznative.org/download/tezzos/0.1.0/tezzos-uefi-db.cer)
 
-Write the raw image to a spare USB with an imaging tool. Writing replaces the contents of the selected USB. Select the UEFI USB entry via the one-time boot menu. The 0.1.12 test images require firmware that accepts unsigned EFI applications. The signed 0.1.0 image is a separate release.
+Write the raw image to a spare USB with an imaging tool. Writing replaces the contents of the selected USB. Select the UEFI USB entry via the one-time boot menu. The 0.1.13 test images require firmware that accepts unsigned EFI applications. The signed 0.1.0 image is a separate release.
 
 For the Latitude 5480 retest, choose **1** and leave the pendrive connected. Press **F6** and click Wi-Fi or press **Enter** to see details. Check the pointer and blue dot beside the clock, press **Esc**, then type in Notes. **2** provides an offline fallback. The [USB mouse issue](docs/usb_mouse_latitude_5480.md) is deferred.
 
@@ -66,7 +73,7 @@ TEZZ_OS_BUILD_DIR=build/signed \
 
 The verifier accepts `--secure-boot` with Secure Boot-capable OVMF firmware and a writable vars template already provisioned with a platform key and the signing certificate in `db`. It checks for Secure Boot in the guest and supports rejection cases.
 
-For a physical x64 boot, copy the ISO to a spare USB drive as a disk image, then select the corresponding UEFI USB entry from the machine's one-time boot menu. On the signed path, keep Secure Boot enabled and look for `TEZZOS: UEFI Secure Boot active` in the boot output. Check `version`, `gpuinfo`, and desktop input before recording a hardware pass. The previous 0.1.0 image reached the desktop via UEFI on an i5-6300U laptop with a 1366 by 768 framebuffer and PS/2 input. Restart failed there. The 0.1.12 image needs a physical retest.
+For a physical x64 boot, copy the ISO to a spare USB drive as a disk image, then select the corresponding UEFI USB entry from the machine's one-time boot menu. On the signed path, keep Secure Boot enabled and look for `TEZZOS: UEFI Secure Boot active` in the boot output. Check `version`, `gpuinfo`, and desktop input before recording a hardware pass. The previous 0.1.0 image reached the desktop via UEFI on an i5-6300U laptop with a 1366 by 768 framebuffer and PS/2 input. Restart failed there. The 0.1.13 image needs a physical retest.
 
 ## Persistent home directory
 
@@ -94,7 +101,7 @@ For the signed image, pass `--firmware` and `--vars` with a matching Secure Boot
 
 ## Verify the desktop
 
-The [0.1.12 verification record](https://tezznative.org/download/tezzos/0.1.12/release.json) lists the tested paths. The desktop suite checks GUI startup, the timer, editor input, drag and resize, window switching, VFS save and readback, repeated clear, scrolling and display reporting. Add `--ethernet --restart` for DHCP link recovery and a complete guest reboot or `--inventory --menu-restart` for an unsupported PCI device and the two-click menu command.
+The [0.1.13 verification record](https://tezznative.org/download/tezzos/0.1.13/release.json) lists the tested paths. The desktop suite checks GUI startup, the timer, editor input, drag and resize, window switching, VFS save and readback, repeated clear, scrolling and display reporting. Add `--ethernet --restart` for DHCP link recovery and a complete guest reboot or `--inventory --menu-restart` for an unsupported PCI device and the two-click menu command.
 
 ```sh
 python scratch/test_uefi_vm.py build/tezzos.iso --out build/verify-bios
@@ -141,7 +148,7 @@ The optional `--usb` flag runs with the i8042 controller disabled and adds a boo
 | Input and timing | Interrupt-driven i8042 input, bounded polling, optional serial input, xHCI root-port keyboards and relative mice. Hotplug produces a desktop notice and a PC speaker chime. | Physical USB and speaker validation, hubs and richer HID reports. |
 | Memory | Boot memory-map-based physical allocation, a kernel heap, and four-level kernel page mapping for MMIO. | Process address spaces, full memory protection, and multi-core support. |
 | OS services | TezzShell, VFS, Files, Notes, Settings, text Browser, SATA/AHCI and experimental USB mass storage. | Physical USB persistence, NVMe, process isolation and executable loading. |
-| Network | Intel 82540EM DHCPv4, PCI inventory and experimental I219 support. ARP, IPv4, DNS A, four TCP channels, link-local IPv6 and asynchronous HTTP GET. | Wireless transport, broader Ethernet coverage, routed IPv6, AAAA lookup and HTTPS. |
+| Network | USB RNDIS and Intel 82540EM DHCPv4, PCI inventory and experimental I219 support. ARP, IPv4, DNS A, four TCP channels, link-local IPv6 and asynchronous HTTP GET. | Wireless transport, broader Ethernet coverage, routed IPv6, AAAA lookup and HTTPS. |
 | Architecture | x86-64 kernel and x64 ISO. | Native ARM64 kernel port. |
 
 Architectural details and the platform references are in [Desktop and hardware integration](docs/tezz_desktop.md).
