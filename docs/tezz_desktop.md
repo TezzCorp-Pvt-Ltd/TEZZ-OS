@@ -6,7 +6,7 @@
 
 Use the [single-partition USB image](https://tezznative.org/download/tezzos/0.1.8/tezzos-usb.img) for this test. The UEFI loader contains the same TEZZ KERNAL as the ISO. It does not need to open a separate kernel file on the USB. It prefers the console display, preserves compatible panel modes and tries lower resolutions in recovery. The 0.1.8 images are unsigned.
 
-With 0.1.7 the Latitude 5480 keyboard and trackpad worked, but a wired mouse only became usable when the boot pendrive was removed. This retest keeps both devices plugged in.
+The built-in keyboard and trackpad recovered. The [wired mouse issue with the boot drive attached](usb_mouse_latitude_5480.md) is deferred. The mouse worked after removing the boot drive and reconnecting the mouse. The following steps are for a future retest.
 
 1. Press F12 at the Dell logo, select the **UEFI** USB entry and choose **1**. Leave the pendrive connected. Type a sentence in Notes, move the pointer and drag the title bar. Try a wired mouse plugged directly into the laptop.
 2. Press **F1**, run `version` to confirm 0.1.8, then run `usb` and `mouse`. Move the wired mouse, type for 30 seconds and run both commands again. If the mouse is silent, run `usb rescan`, wait two seconds, move it again and run `usb`. Photograph the output before and after recovery. Leave Ethernet off for this comparison. Keep any mounted storage connected.
