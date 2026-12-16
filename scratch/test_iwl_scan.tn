@@ -24,6 +24,10 @@ fn command_test() -> int:
   iwl_scan.set16(p+94,1)
   if iwl_scan.regulatory(p,101) != -1: ret 2
   if iwl_scan.regulatory(p,102) != 0 || iwl_scan.frequency_count() != 4: ret 3
+  fill(0)
+  iwl_scan.set32(p,0x33000000)
+  iwl_scan.set32(p+4,3)
+  if iwl_scan.radio_sku(p,8) != 0 || iwl_scan.initial_channel() != 0x101: ret 32
   if iwl_scan.mac(0x02ccaaff,0xee00) != -1 || iwl_scan.mac(0x03112233,0x4455) != -1: ret 4
   if iwl_scan.config(p,88) != -1 || iwl_scan.request(p,1684) != -1: ret 5
   if iwl_scan.mac(0x02112233,0x4455) != 0: ret 6
@@ -37,11 +41,37 @@ fn command_test() -> int:
   fill(255)
   if iwl_scan.request(p,1684) != 1684: ret 13
   if iwl_scan.word(p+12) != 0x202c || iwl_scan.word(p+44) != 0x0400: ret 14
+  if iwl_scan.word(p+8) != 6 || iwl_scan.word(p+40) != 6: ret 33
   if iwl_scan.word(p+52) != 0x101 || iwl_scan.word(p+76) != 0x1a5: ret 15
   if iwl_scan.word(p+464) != 0 || iwl_scan.word(p+466) != 1: ret 16
   if iwl_scan.word(p+478) != 26 || iwl_scan.word(p+492) != 0x40: ret 17
   if iwl_scan.word(p+502) != 0x1102 || iwl_scan.word(p+506) != 0x5544: ret 18
   if iwl_scan.word(p+1683) != 0xff00: ret 19
+  ret 0
+
+fn profile_test() -> int:
+  iwl_scan.clear()
+  p:int = fill(0)
+  iwl_scan.set16(p,1)
+  iwl_scan.set16(p+28,1)
+  iwl_scan.set16(p+60,1)
+  iwl_scan.set16(p+62,65535)
+  if iwl_scan.regulatory(p,102) != 0 || iwl_scan.frequency_count() != 3: ret 34
+  iwl_scan.set32(p,0x21000000)
+  iwl_scan.set32(p+4,2)
+  if iwl_scan.radio_sku(p,8) != 0 || iwl_scan.frequency_count() != 2: ret 35
+  if iwl_scan.tx_chains() != 1 || iwl_scan.rx_chains() != 2 || iwl_scan.initial_channel() != 0x2400: ret 36
+  // Firmware excludes 36, includes 100. Neither the SKU's disabled band
+  // nor an erased NVM entry can become available via MCC.
+  fill(0)
+  iwl_scan.set32(p+12,51)
+  iwl_scan.set32(p+16,1)
+  iwl_scan.set32(p+136,1)
+  iwl_scan.set32(p+140,1)
+  if iwl_scan.current_profile(p,220) != 0 || iwl_scan.frequency_count() != 1: ret 37
+  if iwl_scan.initial_channel() != 0x6400: ret 38
+  if iwl_scan.current_profile(p,219) != -1 || iwl_scan.frequency_count() != 0: ret 39
+  if iwl_scan.initial_channel() != -1: ret 40
   ret 0
 
 fn frame_test() -> int:
@@ -92,6 +122,7 @@ fn frame_test() -> int:
 fn main() -> int:
   result:int = command_test()
   if result == 0: result = frame_test()
+  if result == 0: result = profile_test()
   if result != 0:
     say "Intel 8265 scan fixture failed ",result
     ret result

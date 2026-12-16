@@ -394,7 +394,7 @@ fn prepare_wifi(stop:bool) -> int:
 fn check_wifi() -> int:
   result:int = wireless.radio_check()
   print_wifi()
-  vga.print("Read-only check. Wireless scanning and connection unavailable.\n")
+  vga.print("Read-only check. Use wifi scan on the normal desktop for discovery.\n")
   ret result
 
 fn print_wifi() -> int:
@@ -492,7 +492,27 @@ fn print_wifi() -> int:
     vga.print_hex(wireless.scan_irq(),8)
     vga.print("   FH ")
     vga.print_hex(wireless.scan_fh(),8)
+    vga.print("   Channels ")
+    vga.print_int(wireless.scan_channels())
     vga.print("\n")
+    if wireless.scan_command() == 0x188:
+      vga.print("NVM section ")
+      vga.print_int(wireless.scan_nvm(0))
+      vga.print("   Requested ")
+      vga.print_int(wireless.scan_nvm(6))
+      vga.print("   Reply bytes ")
+      vga.print_int(wireless.scan_nvm(1))
+      vga.print("\n")
+      if wireless.scan_nvm(1) >= 8:
+        vga.print("NVM status ")
+        vga.print_hex(wireless.scan_nvm(5),4)
+        vga.print("   Type ")
+        vga.print_int(wireless.scan_nvm(2))
+        vga.print("   Offset ")
+        vga.print_int(wireless.scan_nvm(3))
+        vga.print("   Length ")
+        vga.print_int(wireless.scan_nvm(4))
+        vga.print("\n")
   if wireless.scan_complete() || wireless.scan_count() > 0:
     vga.print("Access points: ")
     vga.print_int(wireless.scan_count())

@@ -180,6 +180,8 @@ fn scan_groups() -> int: ret iwl_service.groups()
 fn scan_irq() -> int: ret iwl_service.command_irq()
 fn scan_fh() -> int: ret iwl_service.command_fh()
 fn scan_step() -> int: ret iwl_service.step_number()
+fn scan_nvm(field:int) -> int: ret iwl_service.nvm_info(field)
+fn scan_channels() -> int: ret iwl_scan.frequency_count()
 fn scan_count() -> int: ret iwl_scan.count()
 fn scan_complete() -> bool: ret scan_done
 fn scan_name(index:int) -> str: ret iwl_scan.name(index)

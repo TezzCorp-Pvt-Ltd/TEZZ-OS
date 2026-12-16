@@ -21,6 +21,26 @@ static let last_rx:int
 static let phy_defaults:int
 static let context:int
 static let bar:int
+static let nvm_section:int
+static let nvm_offset:int
+static let nvm_limit:int
+static let nvm_bytes:int
+static let nvm_echo:int
+static let nvm_pos:int
+static let nvm_size:int
+static let nvm_status:int
+static let lar_word:int
+static let need_profile:bool
+
+// Save only response metadata. The packet itself expires at the next poll.
+fn nvm_info(field:int) -> int:
+  if field == 0: ret nvm_section
+  if field == 1: ret nvm_bytes
+  if field == 2: ret nvm_echo
+  if field == 3: ret nvm_pos
+  if field == 4: ret nvm_size
+  if field == 5: ret nvm_status
+  ret nvm_limit
 
 fn status() -> str: ret note
 fn command_irq() -> int: ret iwl_transport.irq()
@@ -39,6 +59,10 @@ fn reset() -> int:
   db_count = 0
   calibrated = false
   finished = false
+  nvm_section = 0
+  nvm_bytes = 0
+  nvm_limit = 2048
+  need_profile = true
   note = ""
   unsafe:
     i:int = 0
@@ -96,8 +120,23 @@ fn _send(now:int,cmd:int,ptr:int,size:int) -> int:
   // Map legacy opcodes into LONG_GROUP even for the first NVM read.
   if cmd < 256: cmd = cmd | 0x100
   last_cmd = cmd
-  if size <= 0 || iwl_transport.send(now,cmd,ptr,size) != 0: ret _error(iwl_transport.status())
+  if size <= 0: ret _error("Invalid Intel command data")
+  if iwl_transport.send(now,cmd,ptr,size) != 0: ret _error(iwl_transport.status())
   ret 0
+
+// NVM_ACCESS_CMD reads the firmware cache. Offsets and lengths are bytes.
+// The transport permits only one pending command and verifies its sequence.
+fn _read_nvm(now:int,section:int,offset:int,length:int) -> int:
+  nvm_section = section
+  nvm_offset = offset
+  nvm_limit = length
+  nvm_bytes = 0
+  p:int = _buf()
+  iwl_scan.set16(p,0)
+  iwl_scan.set16(p+2,section)
+  iwl_scan.set16(p+4,offset)
+  iwl_scan.set16(p+6,length)
+  ret _send(now,0x88,p,8)
 
 // The caller verified the entire immutable container and both paging
 // section sizes. A final partial group is backed by 8 zero-filled pages.
@@ -137,19 +176,24 @@ fn _issue(now:int) -> int:
     while i < 64:
       buffer[i] = 0 as u8
       i += 1
+  if stage == 8:
+    note = "Reading Intel NVM version"
+    ret _read_nvm(now,1,0,2048)
   if stage == 2:
     note = "Reading Intel channel permissions"
-    iwl_scan.set16(p+2,3)
-    iwl_scan.set16(p+6,2048)
-    ret _send(now,0x88,p,8)
+    ret _read_nvm(now,3,0,2048)
+  if stage == 9:
+    note = "Reading Intel regulatory settings"
+    ret _read_nvm(now,3,2048,2048)
   if stage == 6:
     note = "Reading Intel station address"
-    iwl_scan.set16(p+2,11)
-    iwl_scan.set16(p+6,2048)
-    ret _send(now,0x88,p,8)
+    ret _read_nvm(now,11,0,2048)
+  if stage == 7:
+    note = "Reading Intel radio capabilities"
+    ret _read_nvm(now,12,0,2048)
   if stage == 3 || stage == 11:
     note = "Configuring antenna chains"
-    iwl_scan.set32(p,3)
+    iwl_scan.set32(p,iwl_scan.tx_chains())
     ret _send(now,0x98,p,4)
   if stage == 12:
     note = "Restoring Intel calibration"
@@ -161,12 +205,14 @@ fn _issue(now:int) -> int:
     stage = 13
   if stage == 4 || stage == 13:
     note = "Configuring Intel radio"
-    iwl_scan.set32(p,0x330018)
+    iwl_scan.set32(p,0x18 | (iwl_scan.tx_chains() << 16) | (iwl_scan.rx_chains() << 20))
     _copy(p+4,phy_defaults,8)
     ret _send(now,0x6a,p,12)
   if stage == 14:
-    iwl_scan.set32(p,3)
-    iwl_scan.set32(p+4,16)
+    // BT_COEX_NW with MPLUT, SCO synchronization and high band retention.
+    // The previous WIFI-only mode forced the shared antenna away from BT.
+    iwl_scan.set32(p,1)
+    iwl_scan.set32(p+4,0x15)
     ret _send(now,0x9b,p,8)
   if stage == 15:
     note = "Enabling Intel command queues"
@@ -186,12 +232,30 @@ fn _issue(now:int) -> int:
     iwl_scan.set32(p+40,2)
     ret _send(now,0x18,p,48)
   if stage == 18:
+    note = "Configuring Intel channel contexts"
+    ch:int = iwl_scan.initial_channel()
+    if ch < 0: ret _error("No permitted Intel channel")
     iwl_scan.set32(p,context)
     iwl_scan.set32(p+4,1)
-    iwl_scan.set32(p+16,0x101)
-    iwl_scan.set32(p+20,3)
-    iwl_scan.set32(p+24,0x1406)
+    iwl_scan.set32(p+16,ch)
+    iwl_scan.set32(p+20,iwl_scan.tx_chains())
+    iwl_scan.set32(p+24,0x1400 | (iwl_scan.rx_chains() << 1))
     ret _send(now,8,p,36)
+  if stage == 22:
+    // MCC_SOURCE_GET_CURRENT, "ZZ" as in iwl_mvm_get_current_regdomain.
+    // Never supply a guessed country or enable additional channels.
+    note = "Checking current Intel channel profile"
+    iwl_scan.set32(p,0x105a5a)
+    ret _send(now,0xc8,p,28)
+  if stage == 23:
+    // API 36 advertises CT_KILL_BY_FW and TEMP_THS_REPORT_SUPPORT.
+    // The empty threshold list hands thermal protection to the firmware.
+    note = "Enabling Intel thermal monitoring"
+    ret _send(now,0x404,p,20)
+  if stage == 24:
+    // Keep the device awake for this single scan. The boot service stops
+    // the bus master and restores the original PCI power state afterwards.
+    ret _send(now,0x77,p,4)
   if stage == 19:
     note = "Configuring passive scan"
     ret _send(now,0x10c,p,iwl_scan.config(p,2048))
@@ -201,29 +265,86 @@ fn _issue(now:int) -> int:
     ret _send(now,0x10d,p,iwl_scan.request(p,2048))
   ret _error("Invalid firmware command state")
 
-fn _reply(now:int,ptr:int,bytes:int) -> int:
-  if stage == 2:
-    if bytes < 110 || iwl_scan.word(ptr) != 0 || iwl_scan.word(ptr+2) < 102 || iwl_scan.word(ptr+2) > 2048 || iwl_scan.word(ptr+2) > bytes-8 || iwl_scan.word(ptr+4) != 3 || iwl_scan.word(ptr+6) != 0:
-      ret _error("Intel regulatory read failed")
-    if iwl_scan.regulatory(ptr+8,102) != 0: ret _error("No enabled Wi-Fi channels")
+fn _nvm_reply(now:int,ptr:int,bytes:int) -> int:
+  nvm_bytes = bytes
+  if bytes < 8: ret _error("Intel NVM header truncated")
+  nvm_pos = iwl_scan.word(ptr)
+  nvm_size = iwl_scan.word(ptr+2)
+  nvm_echo = iwl_scan.word(ptr+4)
+  nvm_status = iwl_scan.word(ptr+6)
+  if nvm_status != 0:
+    // Section 11 is optional. A missing override selects the WFMP MAC.
+    // Invalid address at the second chunk is EOF for an exact 2 KiB
+    // section. Require the runtime profile because the LAR flag is absent.
+    if (stage == 6 || stage == 9) && nvm_status == 1:
+      if stage == 6: stage = 7
+      else: stage = 6
+      ret _issue(now)
+    // Retry an invalid-address reply once with the 51-word table rounded
+    // to a dword. The same section, offset and permission checks still apply.
+    if stage == 2 && nvm_status == 1 && nvm_limit == 2048:
+      ret _read_nvm(now,3,0,104)
+    ret _error("Intel rejected NVM read")
+  // The 8265 API 36 returned 0x5a01 for section 1. Keep the raw word
+  // for diagnostics. All supported section IDs fit in the low byte.
+  // The transport has already matched the command and sequence.
+  if nvm_echo != 0 && (nvm_echo & 255) != nvm_section: ret _error("Intel NVM section mismatch")
+  if nvm_pos != nvm_offset: ret _error("Intel NVM offset mismatch")
+  if nvm_size > nvm_limit: ret _error("Intel NVM length exceeds request")
+  if nvm_size > bytes-8: ret _error("Intel NVM payload truncated")
+  data:int = ptr+8
+  if stage == 8:
+    if nvm_size < 4: ret _error("Missing Intel NVM version")
+    version:int = iwl_scan.word(data) | (iwl_scan.word(data+2) << 16)
+    if version == 0 || version == 0xffffffff: ret _error("Invalid Intel NVM version")
+    lar_word = 0x507
+    if version < 0xe39: lar_word = 0x4c7
+    stage = 2
+  else if stage == 2:
+    if nvm_size < 102: ret _error("Intel channel table truncated")
+    if iwl_scan.regulatory(data,nvm_size) != 0: ret _error("No enabled Wi-Fi channels")
     stage = 6
-    ret _issue(now)
-  if stage == 6:
-    // Some boards have no override. The caller uses the WFMP registers
-    // if this optional read is absent or the stored address is reserved.
-    if bytes >= 16 && iwl_scan.word(ptr) == 0 && iwl_scan.word(ptr+2) >= 8 && iwl_scan.word(ptr+2) <= 2048 && iwl_scan.word(ptr+2) <= bytes-8 && iwl_scan.word(ptr+4) == 11 && iwl_scan.word(ptr+6) == 0:
-      iwl_scan.override_address(ptr+8,8)
+    // A short table cannot establish that location awareness is disabled.
+    // In that case still require the runtime profile before scanning.
+    if nvm_size == 2048: stage = 9
+  else if stage == 9:
+    pos:int = lar_word*2-nvm_offset
+    if pos+2 <= nvm_size: need_profile = (iwl_scan.word(data+pos) & 7) != 0
+    stage = 6
+  else if stage == 6:
+    if nvm_size >= 8: iwl_scan.override_address(data,nvm_size)
+    stage = 7
+  else if stage == 7:
+    if iwl_scan.radio_sku(data,nvm_size) != 0: ret _error("No usable Intel bands or chains")
     stage = 3
+  else: ret _error("Unexpected Intel NVM response")
+  ret _issue(now)
+
+fn _reply(now:int,ptr:int,bytes:int) -> int:
+  if stage == 1:
+    stage = 8
     ret _issue(now)
+  if last_cmd == 0x188: ret _nvm_reply(now,ptr,bytes)
   if stage == 4:
     stage = 5
     note = "Waiting for INIT calibration"
     ret 0
   if stage == 17:
     if bytes < 4 || (iwl_scan.word(ptr) & 255) != 1: ret _error("Scan station rejected")
+    if need_profile:
+      stage = 22
+      ret _issue(now)
+  if stage == 22:
+    if iwl_scan.current_profile(ptr,bytes) != 0: ret _error("No usable Intel channel profile")
+    stage = 18
+    ret _issue(now)
   if stage == 18:
     context += 1
-    if context < 3: ret _issue(now)
+    if context == 3: stage = 23
+    ret _issue(now)
+  if stage == 24:
+    stage = 19
+    ret _issue(now)
   if stage == 20:
     stage = 21
     ret 0
@@ -247,6 +368,8 @@ fn poll(now:int) -> int:
       if _reply(now,ptr,bytes) != 0: ret -1
     else if id < 512:
       id = id & 255
+      if id == 0xc9 && need_profile && stage >= 18:
+        ret _error("Intel region changed / retry scan")
       if stage == 4 || stage == 5:
         if id == 0x6b && _save(ptr,bytes) < 0: ret _error("Invalid calibration record")
         if id == 4: calibrated = true

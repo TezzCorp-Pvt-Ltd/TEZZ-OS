@@ -69,6 +69,15 @@ try {
         Invoke-BuildTool clang ($common + $flags + @("-c", $source, "-o", $object))
         $objects += $object
     }
+    $tlsFlags = @("-Os", "-fno-builtin", "-Idrivers/tls-include", "-Ivendor/bearssl/inc",
+        "-Ivendor/bearssl/src", "-DBR_RDRAND=0", "-DBR_AES_X86NI=0", "-DBR_SSE2=0")
+    $tlsSources = @("drivers/https.c") + @(Get-ChildItem vendor/bearssl/src -Recurse -Filter *.c |
+        Sort-Object FullName | ForEach-Object { $_.FullName })
+    foreach ($source in $tlsSources) {
+        $object = Join-Path $out ("tls-{0}.o" -f [IO.Path]::GetFileNameWithoutExtension($source))
+        Invoke-BuildTool clang ($common + $tlsFlags + @("-c", $source, "-o", $object))
+        $objects += $object
+    }
     $elf = Join-Path $out "tezz-kernal.elf"
     Invoke-BuildTool ld.lld (@("-m", "elf_x86_64", "-T", "tools/linker.ld") + $objects + @("-o", $elf))
     Write-Host "TEZZ KERNAL x64 $elf"
@@ -143,7 +152,7 @@ try {
         Write-Host "x64 ISO $image"
     }
     if ($Run) {
-        Invoke-BuildTool qemu-system-x86_64 @("-machine", "q35", "-m", "512M",
+        Invoke-BuildTool qemu-system-x86_64 @("-machine", "q35", "-cpu", "max", "-m", "512M",
             "-cdrom", $image, "-boot", "d", "-serial", "stdio", "-vga", "std")
     }
 }

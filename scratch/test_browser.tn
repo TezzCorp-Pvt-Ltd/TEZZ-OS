@@ -43,7 +43,7 @@ fn main() -> int:
         if !same(browser.line(0),"         Hi"): ret 13
         browser.layout(doc as *u8,len(doc),false,218)
         if !same(browser.line(0),"<div style='text-ali"): ret 14
-        browser.layout(doc as *u8,65537,true,218)
+        browser.layout(doc as *u8,1048577,true,218)
         if browser.total() != 0 || len(browser.target(0)) != 0: ret 15
     page("<ul><li>one<li>two<li>three</ul>")
     if browser.total() != 3 || !same(browser.line(2),"- three"): ret 16

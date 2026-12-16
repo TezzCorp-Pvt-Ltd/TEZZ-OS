@@ -674,16 +674,16 @@ fn mount_browser(tree:*TzWidgetTree) -> int:
         if br_hint_id <= 0: ret -1
         uw:int = _max(140, w - 246)
         uspec:TzWidgetSpec = TzWidgetSpec{visible:1,x:14,y:34,w:uw,h:34}
-        uopts:TzRetainedInputOptions = TzRetainedInputOptions{placeholder:"http://...",name:"URL",limit:255,clipboard:hooks()}
+        uopts:TzRetainedInputOptions = TzRetainedInputOptions{placeholder:"https://...",name:"URL",limit:255,clipboard:hooks()}
         if tzgui.retained_input.retained_input_mount(tree,1,&uspec,&br_url_input,&uopts) <= 0: ret -1
         ustyle:TzWidgetStyle = TzWidgetStyle{bg:0x0F1A26,fg:0xEAF3FC,border_color:0x406077,border_width:1,radius:6,font_size:13,focus_color:0x7FE2CA}
         if tzgui.layout.widget_set_style(tree,br_url_input.widget,&ustyle) < 0: ret -1
-        tzgui.retained_input.retained_input_set(&br_url_input,"http://example.com/")
+        tzgui.retained_input.retained_input_set(&br_url_input,"https://example.com/")
         bx:int = 20 + uw
         br_go_id = small_button(tree,2,"Go",bx,34,68,34,true)
         br_pgup_id = small_button(tree,3,"PgUp",bx + 74,34,66,34,false)
         br_pgdn_id = small_button(tree,4,"PgDn",bx + 146,34,w - bx - 160,34,false)
-        br_status_id = label(tree,"Ready - Enter an http:// URL and press Go",14,74,w - 28,20,12,0x8CE6CD)
+        br_status_id = label(tree,"Enter an https:// or http:// URL and press Go",14,74,w - 28,20,12,0x8CE6CD)
         if br_go_id <= 0 || br_pgup_id <= 0 || br_pgdn_id <= 0 || br_status_id <= 0: ret -1
         ph:int = _max(120, h - 108)
         pspec:TzWidgetSpec = TzWidgetSpec{kind:tzgui.state._get_TZ_WIDGET_PANEL(),visible:1,x:14,y:98,w:w - 28,h:ph,bg:0x0F1A26}
@@ -986,8 +986,12 @@ fn main() -> int:
             changed:int = browser.tick(now/1000,browser_view.tree.width)
             if changed != 0:
                 if refresh_browser(&browser_view) < 0: ret 13
-                if bare_http.success():
+                if bare_http.verified_https():
+                    compositor.tezz_network_log("HTTPS response complete")
+                else if bare_http.success():
                     compositor.tezz_network_log("HTTP response complete")
+                else if !bare_http.busy():
+                    compositor.tezz_network_log(bare_http.status())
             fm_open_now:bool = desktop.views[3].visible && !desktop.views[3].minimized
             if fm_open_now && !fm_was_open:
                 preview_scroll = 0

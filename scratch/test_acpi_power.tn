@@ -107,7 +107,7 @@ fn main() -> int:
     // Battery 1 discharging. 2000 mAh remaining of 5000 mAh full.
     // Design is 6000 mAh x 11.4 V (68400 mWh), intentionally different.
     values[0] = 2
-    values[1] = 1
+    values[1] = 2
     values[2] = 1
     values[3] = 7
     values[4] = 208
@@ -118,20 +118,49 @@ fn main() -> int:
     values[9] = 23
     values[10] = 136
     values[11] = 44
-    values[12] = 44
+    values[12] = 11400
     values[13] = 1
-    values[14] = 1
+    values[14] = 5000
     values[15] = 2
     if acpi_power.dell_sample(&values[0],67990) != 256+1024+40: ret 12
     if acpi_power.dell_sample(&values[0],42000) != -16: ret 13
     values[5] = 8
     if acpi_power.dell_sample(&values[0],67990) != -13: ret 14
     values[5] = 7
-    values[14] = 2
+    values[1] = 0
+    if acpi_power.dell_sample(&values[0],67990) != -10: ret 23
+    values[1] = 2
+    values[14] = 4999
     if acpi_power.dell_sample(&values[0],67990) != -11: ret 15
-    values[14] = 1
+    values[14] = 5000
     values[2] = 2
     values[13] = 2
     if acpi_power.dell_sample(&values[0],67990) != 256+512+40: ret 16
+    values[11] = 0
+    if acpi_power.dell_sample(&values[0],67990) != -14: ret 17
+    values[11] = 44
+    values[12] = 0
+    if acpi_power.dell_sample(&values[0],67990) != -17: ret 18
+    // The high byte by itself would truncate 3000 mV to 2816.
+    values[12] = 3000
+    if acpi_power.dell_sample(&values[0],67990) != 256+512+40: ret 19
+    values[12] = 2999
+    if acpi_power.dell_sample(&values[0],67990) != -17: ret 20
+    values[12] = 11400
+    values[7] = 0
+    values[14] = 136
+    if acpi_power.dell_sample(&values[0],67990) != -15: ret 21
+    values[7] = 19
+    values[14] = 5000
+    values[3] = 0
+    values[4] = 0
+    values[5] = 0
+    if acpi_power.dell_sample(&values[0],67990) != 256+512: ret 24
+    values[3] = 19
+    values[4] = 136
+    values[5] = 19
+    if acpi_power.dell_sample(&values[0],67990) != 256+512+100: ret 25
+    values[15] = 10
+    if acpi_power.dell_sample(&values[0],67990) != -10: ret 22
   say "ACPI battery tests passed"
   ret 0

@@ -30,6 +30,11 @@ static let ec_next:int
 static let ec_failures:int
 static let ec_sample:[int;16]
 static let ec_live:int
+// Publish complete validated samples only. The scratch buffer is reused
+// across desktop polls while the previous reading is still displayed.
+static let ec_remaining:int
+static let ec_full:int
+static let ec_mv:int
 
 fn startup(boot_sample:int,rsdp:int,map:int,count:int,direct:int) -> int:
   if rsdp != 0: has_root = 1
@@ -89,6 +94,10 @@ fn _ec_tick(now:int) -> int:
   else:
     ec_error = 0
     ec_failures = 0
+    unsafe:
+      ec_remaining = ec_sample[4] + 256*ec_sample[5]
+      ec_full = ec_sample[14]
+      ec_mv = ec_sample[12]
     ec_live = value
     ec_next = now + 15000
   ec_step = 0
@@ -96,7 +105,7 @@ fn _ec_tick(now:int) -> int:
 
 // 1..101 = at boot, 128 = inventory, 256+ = live, bit 9 charging, bit 10 discharging.
 fn poll(now:int) -> int:
-  // Never abandon an outstanding SMBus command. At most one EC byte
+  // Never abandon an outstanding SMBus command. At most one EC slot
   // per desktop poll, with backoff on contention or unstable readings.
   if ec_profile == 127 && pending == 0:
     if _ec_tick(now) != 0: ret ec_live
@@ -162,6 +171,14 @@ fn print_status() -> int:
     vga.print("%")
     if (ec_live & 512) != 0: vga.print(" charging")
     if (ec_live & 1024) != 0: vga.print(" discharging")
+    if (ec_live & 1536) == 0: vga.print(" idle")
+    vga.print("  Remaining ")
+    vga.print_int(ec_remaining)
+    vga.print(" / ")
+    vga.print_int(ec_full)
+    vga.print(" mAh  Voltage ")
+    vga.print_int(ec_mv)
+    vga.print(" mV")
     ret vga.print("\n")
   if acpi_sample == 128:
     vga.print("Dell EC layout mask: ")
@@ -174,6 +191,20 @@ fn print_status() -> int:
       vga.print_int(ec_stage)
       vga.print(" EC status (decimal) ")
       vga.print_int(power_ec_status())
+      if ec_stage == 16 && ec_step == 0:
+        unsafe:
+          vga.print("\nEC raw state / remaining / full / design / nominal mV / present mV: ")
+          vga.print_int(ec_sample[2])
+          vga.print(" / ")
+          vga.print_int(ec_sample[4]+256*ec_sample[5])
+          vga.print(" / ")
+          vga.print_int(ec_sample[6]+256*ec_sample[7])
+          vga.print(" / ")
+          vga.print_int(ec_sample[8]+256*ec_sample[9])
+          vga.print(" / ")
+          vga.print_int(ec_sample[10]+256*ec_sample[11])
+          vga.print(" / ")
+          vga.print_int(ec_sample[12])
     else: vga.print(" (read pending)")
     vga.print("\n")
   if bus_failed != 0:

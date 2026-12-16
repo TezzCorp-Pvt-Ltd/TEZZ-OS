@@ -240,15 +240,17 @@ fn _dell(fadt:int,size:int,dsdt:int,length:int) -> int:
 fn dell_sample(values:*int,design_mwh:int) -> int:
   unsafe:
     if values[0] != values[15] || (values[0] & 10) != 2: ret -10
-    if values[1] != values[14] || values[1] > 1: ret -11
+    if values[1] != values[0]: ret -10
     if values[2] != values[13] || (values[2] & 3) == 3 || values[2] > 7: ret -12
     if values[3] != values[5]: ret -13
     left:int = values[4] + values[3]*256
     full:int = values[6] + values[7]*256
+    if full != values[14]: ret -11
     design:int = values[8] + values[9]*256
     nominal:int = values[10] + values[11]*256
-    volts:int = values[12]*256
-    if nominal < 5000 || nominal > 22000 || volts < 3000 || volts > 25000: ret -14
+    present_mv:int = values[12] // Full ECRW(0x14), including the low byte
+    if nominal < 5000 || nominal > 22000: ret -14
+    if present_mv < 3000 || present_mv > 25000: ret -17
     if full < 1 || full > 30000 || left > full || design < 100 || design > 30000: ret -15
     measured:int = (nominal*design + 500)/1000
     if design_mwh <= 0 || measured*100 < design_mwh*90 || measured*100 > design_mwh*110: ret -16

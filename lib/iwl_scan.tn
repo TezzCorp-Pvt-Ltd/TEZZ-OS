@@ -1,7 +1,10 @@
 // Intel 8265 API 36. Build one passive UMAC request. Never send probes,
 // even on channels marked active by the card. No credentials are collected.
 static let channels:[int;52]
+static let slots:[int;52]
 static let nchan:int
+static let tx_mask:int
+static let rx_mask:int
 static let station:[u8;6]
 static let have_station:bool
 static let names:[u8;1056]
@@ -15,6 +18,8 @@ static let signal:int
 
 fn clear() -> int:
   nchan = 0
+  tx_mask = 0
+  rx_mask = 0
   have_station = false
   found = 0
   channel = 0
@@ -23,6 +28,17 @@ fn clear() -> int:
 
 fn count() -> int: ret found
 fn frequency_count() -> int: ret nchan
+fn tx_chains() -> int: ret tx_mask
+fn rx_chains() -> int: ret rx_mask
+
+// CHANNEL_CONFIG_API_S_VER_1 uses band 0 for 5 GHz and 1 for 2.4 GHz.
+fn initial_channel() -> int:
+  if nchan == 0: ret -1
+  unsafe:
+    ch:int = channels[0]
+    if ch <= 14: ret (ch << 8) | 1
+    ret ch << 8
+
 fn name(index:int) -> str:
   if index < 0 || index >= found: ret ""
   unsafe: ret (&names[index*33]) as str
@@ -63,10 +79,67 @@ fn regulatory(addr:int,len:int) -> int:
     if i >= 14 && i <= 21: ch = 36+4*(i-14)
     if i >= 30 && i <= 41: ch = 100+4*(i-30)
     if i >= 42: ch = 149+4*(i-42)
-    if ch > 0 && (word(addr+2*i) & 1) != 0:
-      unsafe: channels[nchan] = ch
+    flags:int = word(addr+2*i)
+    if ch > 0 && flags != 65535 && (flags & 1) != 0:
+      unsafe:
+        channels[nchan] = ch
+        slots[nchan] = i
       nchan += 1
     i += 1
+  if nchan == 0: ret -1
+  ret 0
+
+// Extended PHY_SKU section. The image supports A and B. A zero antenna
+// nibble means the board does not further restrict the firmware mask.
+fn radio_sku(addr:int,len:int) -> int:
+  tx_mask = 0
+  rx_mask = 0
+  if addr == 0 || len < 8: ret -1
+  chains:int = word(addr+2) >> 8
+  bands_enabled:int = word(addr+4)
+  if bands_enabled == 65535 || chains == 255: ret -1
+  tx:int = chains & 15
+  rx:int = chains >> 4
+  if tx == 0: tx = 3
+  if rx == 0: rx = 3
+  if (tx & 3) == 0 || (rx & 3) == 0: ret -1
+  tx_mask = tx & 3
+  rx_mask = rx & 3
+  unsafe:
+    i:int = 0
+    kept:int = 0
+    while i < nchan:
+      band:int = 1
+      if channels[i] > 14: band = 2
+      if (bands_enabled & band) != 0:
+        channels[kept] = channels[i]
+        slots[kept] = slots[i]
+        kept += 1
+      i += 1
+    nchan = kept
+  if nchan == 0: ret -1
+  ret 0
+
+// API 36 MCC_UPDATE response v3 carries one little-endian DWORD per
+// original channel slot. Only narrow the NVM and PHY_SKU intersection.
+fn current_profile(addr:int,len:int) -> int:
+  old:int = nchan
+  nchan = 0
+  if addr == 0 || len < 16: ret -1
+  if word(addr) > 1 || word(addr+2) != 0: ret -1
+  total:int = word(addr+12)
+  if word(addr+14) != 0 || total == 0 || total > 52 || len != 16+4*total: ret -1
+  unsafe:
+    i:int = 0
+    while i < old:
+      slot:int = slots[i]
+      if slot < total:
+        flags:int = word(addr+16+slot*4)
+        if flags != 65535 && (flags & 1) != 0:
+          channels[nchan] = channels[i]
+          slots[nchan] = slot
+          nchan += 1
+      i += 1
   if nchan == 0: ret -1
   ret 0
 
@@ -99,7 +172,7 @@ fn mac(hi:int,lo:int) -> int:
 // Never reuse old channel flags, directed SSIDs or reserved bits from a
 // previous command. API 36 advertises 52 slots even for a shorter NVM list.
 fn _prepare(addr:int,capacity:int,required:int) -> bool:
-  if nchan == 0 || !have_station || addr == 0 || capacity < required: ret false
+  if nchan == 0 || tx_mask == 0 || rx_mask == 0 || !have_station || addr == 0 || capacity < required: ret false
   unsafe:
     b:*u8 = addr as *u8
     i:int = 0
@@ -111,8 +184,8 @@ fn _prepare(addr:int,capacity:int,required:int) -> bool:
 fn config(addr:int,capacity:int) -> int:
   if !_prepare(addr,capacity,88): ret -1
   set32(addr,0x2ef09 | (nchan << 26))
-  set32(addr+4,3)
-  set32(addr+8,3)
+  set32(addr+4,tx_mask)
+  set32(addr+8,rx_mask)
   set32(addr+12,0x0fff0fff)
   set32(addr+24,0x5a2c6e0a)
   unsafe:
@@ -131,11 +204,11 @@ fn config(addr:int,capacity:int) -> int:
 // v7 header, 52 channel records, v1 schedule/probe template and 20 SSIDs.
 fn request(addr:int,capacity:int) -> int:
   if !_prepare(addr,capacity,1684): ret -1
-  set32(addr+8,2)
+  set32(addr+8,6)
   set16(addr+12,0x202c)
   set32(addr+16,0x022c6e0a)
   set32(addr+20,0x012c000a)
-  set32(addr+40,2)
+  set32(addr+40,6)
   unsafe:
     b:*u8 = addr as *u8
     b[45] = nchan as u8

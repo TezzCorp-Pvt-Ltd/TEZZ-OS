@@ -49,6 +49,13 @@ for source in "$out/desktop.c" desktop/platform.c desktop/typography.c drivers/x
     "$clang" "${common[@]}" "${flags[@]}" -c "$source" -o "$object"
     objects+=("$object")
 done
+for source in drivers/https.c vendor/bearssl/src/*/*.c; do
+    name=${source##*/}
+    object=$out/tls-${name%.c}.o
+    "$clang" "${common[@]}" -Os -fno-builtin -Idrivers/tls-include -Ivendor/bearssl/inc \
+        -Ivendor/bearssl/src -DBR_RDRAND=0 -DBR_AES_X86NI=0 -DBR_SSE2=0 -c "$source" -o "$object"
+    objects+=("$object")
+done
 "$lld" -m elf_x86_64 -T tools/linker.ld "${objects[@]}" -o "$out/tezz-kernal.elf"
 echo "TEZZ KERNAL x64 $out/tezz-kernal.elf"
 
@@ -112,5 +119,5 @@ if ((iso)); then
     echo "x64 ISO $out/tezzos.iso"
 fi
 if ((run)); then
-    qemu-system-x86_64 -machine q35 -m 512M -cdrom "$out/tezzos.iso" -boot d -serial stdio -vga std
+    qemu-system-x86_64 -machine q35 -cpu max -m 512M -cdrom "$out/tezzos.iso" -boot d -serial stdio -vga std
 fi

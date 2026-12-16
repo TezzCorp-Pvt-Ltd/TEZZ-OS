@@ -20,6 +20,11 @@ fn setup() -> int:
   registers[0x1bc8/4] = 24
   prph[0] = 0x817080
   arena[256] = 0 as u32
+  // Production reserves a new, zeroed receive ring for every boot.
+  i:int = 3*1024
+  while i < 35*1024:
+    arena[i] = 0 as u32
+    i += 1
   ret 0
 
 fn cpu_ptr(phys:int) -> int:

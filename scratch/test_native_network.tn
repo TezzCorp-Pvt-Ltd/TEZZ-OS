@@ -29,5 +29,10 @@ fn main() -> int:
         if bare_http.resolve("page" as *u8,4,p) <= 0 || !bare_http.prefix(p,256,"http://localhost:8080/news/page"): ret 15
         if bare_http.resolve("/page" as *u8,5,p) <= 0 || !bare_http.prefix(p,256,"http://localhost:8080/page"): ret 16
         if bare_http.resolve("javascript:x" as *u8,12,p) >= 0: ret 17
+        // Offline requests still establish the base URL used by link resolution.
+        bare_http.get("https://example.com:8443/news/index",1)
+        if bare_http.resolve("//cdn.example/x" as *u8,15,p) <= 0 || !bare_http.prefix(p,256,"https://cdn.example/x"): ret 18
+        if bare_http.resolve("next" as *u8,4,p) <= 0 || !bare_http.prefix(p,256,"https://example.com:8443/news/next"): ret 19
+        if bare_http.get("https://127.0.0.1/",1) >= 0 || bare_http.verified_https(): ret 20
     say "Native network checks passed"
     ret 0
