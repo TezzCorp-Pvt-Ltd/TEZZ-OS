@@ -46,7 +46,7 @@ extern int64_t TEZZ_ABI keyboard__read_event(Key *);
 extern int64_t TEZZ_ABI mouse__read_event(Mouse *);
 
 enum { KEY = 1, POINTER = 2, BUTTON = 3, SCROLL = 7, TEXT = 9, KEY_UP = 10 };
-enum { PAGE = 4096, ARENA = 8 * 1024 * 1024, CURSOR_W = 11, CURSOR_H = 16 };
+enum { PAGE = 4096, ARENA = 8 * 1024 * 1024, CURSOR_W = 15, CURSOR_H = 22 };
 typedef struct { unsigned bits, shift; uint32_t max; } Channel;
 static Channel red, green, blue;
 static TnGuiScanout scanout;
@@ -241,6 +241,8 @@ int64_t tezz_desktop_present(int64_t x, int64_t y, int64_t width, int64_t height
     return blit((unsigned)x, (unsigned)y, (unsigned)width, (unsigned)height);
 }
 
+extern const char *TEZZ_ABI fb__pointer_sprite(void);
+
 int64_t tezz_desktop_pointer(void){
     if(!pointer_drawn) serial__log("Desktop", "First frame");
     if(!repaint_pointer && pointer_drawn && shown_x == mouse_x && shown_y == mouse_y) return 0;
@@ -249,18 +251,14 @@ int64_t tezz_desktop_pointer(void){
         if(blit(shown_x, shown_y, width < CURSOR_W ? width : CURSOR_W,
                 height < CURSOR_H ? height : CURSOR_H)) return -1;
     }
-    static const char cursor[CURSOR_H][CURSOR_W + 1] = {
-        "o", "oo", "oxo", "oxxo", "oxxxo", "oxxxxo", "oxxxxxo", "oxxxxxxo",
-        "oxxxxxxxo", "oxxxxxxxxxo", "oxxxxxoooo", "oxooxxo", "oo oxxo", "o   oxxo",
-        "    oxxo", "     oo"
-    };
+    const char *cursor = fb__pointer_sprite();
     uint32_t white = scanout.red | scanout.green | scanout.blue;
     for(int row = 0; row < CURSOR_H && mouse_y + row < (int)scanout.height; ++row){
         volatile uint32_t *dst = (volatile uint32_t *)((char *)scanout.pixels +
                                   (size_t)(mouse_y + row) * scanout.pitch) + mouse_x;
-        for(int col = 0; cursor[row][col] && mouse_x + col < (int)scanout.width; ++col){
-            char pixel = cursor[row][col];
-            if(pixel != ' ') dst[col] = pixel == 'x' ? white : 0;
+        for(int col = 0; col < CURSOR_W && mouse_x + col < (int)scanout.width; ++col){
+            char pixel = cursor[row * CURSOR_W + col];
+            if(pixel != ' ') dst[col] = pixel == 'w' ? white : 0;
         }
     }
     shown_x = mouse_x;
@@ -461,7 +459,8 @@ static int64_t next_scroll;
 int64_t tezz_terminal_bind(uintptr_t addr,int64_t width,int64_t height,int64_t first_open){
     if(fb__bind_terminal(addr,width,height)<0) return -1;
     stride=width;
-    terminal=(uint32_t *)addr;
+    /* Match the padded origin in fb.bind_terminal, including animated scroll. */
+    terminal=(uint32_t *)addr+8*stride+8;
     scroll_target=remaining=0;
     if(first_open){
         fb__clear();
@@ -487,7 +486,7 @@ int64_t tezz_terminal_input(const Event *e){
     }
     if(e->kind==BUTTON || e->kind==POINTER){
         if(!(e->buttons&1))fb__scrollbar_release();
-        else if(fb__handle_scrollbar_click(e->x,e->y)){
+        else if(fb__handle_scrollbar_click(e->x-8,e->y-8)){
             finish_slide();
             scroll_target=fb__get_scroll_offset();
             return 1;

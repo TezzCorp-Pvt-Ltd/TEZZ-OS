@@ -1,9 +1,42 @@
 import "iwl8265"
 import "iwl_io"
+import "iwl_boot"
+
+fn boot_test(fault:int) -> int:
+  iwl_io.setup(0,0,fault)
+  if iwl8265.request(5) != 0: ret 30
+  now:int = 0
+  while now < 10:
+    iwl8265.step(now)
+    now += 1
+  csr:int = iwl8265.transport_base()
+  if iwl_boot.begin(5,csr) != 0 || iwl_boot.begin(5,csr) == 0: ret 31
+  while iwl_boot.state() > 0 && now < 3000:
+    phase:int = iwl_boot.step(now,csr)
+    if phase == 4:
+      n:int = iwl_boot.count()
+      if n < 5: iwl_boot.submit(now,1,0x40000,4096,0,n,true)
+      else if n < 9: iwl_boot.submit(now,1,0x405000,696,1,n-5,true)
+      else: iwl_boot.finish(now,true)
+    if fault == 18 && phase == 4: iwl_boot.cancel()
+    now += 1
+  if now >= 3000 || iwl_io.bad() != 0 || iwl_io.cfg(4) != 2: ret 32
+  if fault == 17:
+    if iwl_boot.state() != -1 || iwl_io.pinned() != 35: ret 33
+    ret 0
+  if iwl_boot.state() != 0 || iwl_io.pinned() != 0 || iwl8265.cancel() != 0: ret 34
+  if fault == 12 && (iwl_boot.status() != "INIT ALIVE received / test complete" || iwl_boot.count() != 9): ret 35
+  if fault == 13 && iwl_boot.status() != "Firmware transfer timed out": ret 36
+  if fault == 14 && iwl_boot.status() != "Intel firmware device error": ret 37
+  if fault == 15 && iwl_boot.status() != "INIT ALIVE timed out": ret 38
+  if fault == 16 && iwl_boot.status() != "Invalid INIT reply": ret 39
+  if fault == 18 && iwl_boot.status() != "Firmware startup cancelled": ret 40
+  ret 0
+
 
 fn exercise(command:int, power:int, fault:int) -> int:
   iwl_io.setup(command,power,fault)
-  if iwl8265.request(5) != 0 || iwl8265.request(5) == 0: ret 1
+  if iwl8265.request(5) != 0 || iwl8265.request(5) != 0 || iwl8265.request(4) == 0: ret 1
   now:int = 0
   while now < 120 && iwl8265.state() > 0 && iwl8265.state() != 6:
     iwl8265.step(now)
@@ -12,6 +45,8 @@ fn exercise(command:int, power:int, fault:int) -> int:
   if fault == 0 && (command & 4) == 0:
     if iwl8265.state() != 6 || iwl8265.hw_revision() != 0x241: ret 3
     if iwl_io.cfg(4) != (command | 2) || iwl_io.cfg(0x54) != 0x8100: ret 4
+    before:int = iwl_io.changed()
+    if iwl8265.request(5) != 0 || iwl8265.state() != 6 || iwl_io.changed() != before: ret 20
     if iwl8265.cancel() != 0: ret 5
   else:
     if iwl8265.state() != 0: ret 6
@@ -43,5 +78,15 @@ fn main() -> int:
   if iwl8265.cancel() != 0 || iwl8265.step(5) != 7: ret 18
   iwl8265.step(15)
   if iwl8265.state() != 0 || iwl_io.cfg(0x54) != 0x8103 || iwl_io.reads() != 0: ret 19
+  fault = 12
+  while fault <= 18:
+    if fault != 17:
+      check:int = boot_test(fault)
+      if check != 0:
+        say "Firmware fault ",fault," failed check ",check," ",iwl_boot.status()," ",iwl_io.bad()
+        ret check
+    fault += 1
+  if boot_test(17) != 0: ret 41
+  say "Intel INIT upload, ALIVE, cancellation, timeout and quarantine checks passed"
   say "Intel 8265 PCI, power, clock, cancellation and rollback checks passed"
   ret 0

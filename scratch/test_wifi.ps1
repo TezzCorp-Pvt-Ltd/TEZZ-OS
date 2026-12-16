@@ -4,10 +4,10 @@ $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
 $fixture = Join-Path $root 'build/wifi-test'
 New-Item -ItemType Directory -Force -Path "$fixture/lib" | Out-Null
-Copy-Item -LiteralPath "$root/lib/iwl8265.tn","$PSScriptRoot/wifi/iwl_io.tn" -Destination "$fixture/lib" -Force
+Copy-Item -LiteralPath "$root/lib/iwl8265.tn","$root/lib/iwl_boot.tn","$PSScriptRoot/wifi/iwl_io.tn" -Destination "$fixture/lib" -Force
 Copy-Item -LiteralPath "$PSScriptRoot/wifi/test.tn" -Destination $fixture -Force
 Set-Content -LiteralPath "$fixture/tezz.mod" -Encoding ASCII -Value @(
-    'name = wifitest','version = 0.1.0','module_root = lib','dep.iwl8265 = 0.1.0','dep.iwl_io = 0.1.0'
+    'name = wifitest','version = 0.1.0','module_root = lib','dep.iwl8265 = 0.1.0','dep.iwl_io = 0.1.0','dep.iwl_boot = 0.1.0'
 )
 $compiler = (Resolve-Path -LiteralPath $TezzC).Path
 Push-Location $fixture

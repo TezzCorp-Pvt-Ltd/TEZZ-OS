@@ -149,6 +149,8 @@ def verify(guest, usb, empty_usb, loader):
         return any(band[i:i+3] == bytes.fromhex("8ce6cd") for i in range(0, len(band), 3))
     guest.until(timer_painted, "scheduled ready color in the desktop")
     initial = guest.capture("desktop-ready")
+    assert region(initial,52,height-39,24,1) == bytes.fromhex("63caff")*24, "active tab border"
+    assert region(initial,width-65,height-39,30,1) == bytes.fromhex("426689")*30, "clock border"
     field = (left + 10, top + 86, 120, 32)
     if usb:
         guest.hold_key("shift")
@@ -189,8 +191,8 @@ def verify(guest, usb, empty_usb, loader):
     guest.until(lambda: region(guest.capture(), 0, 0, 4, 4) == region(initial, 0, 0, 4, 4), "minimized Notes")
     guest.key("f2")
     guest.key("alt", "f9")
-    task_mark = (60, height - 26, 18, 2)
-    guest.until(lambda: region(guest.capture(), *task_mark) == bytes.fromhex("101d30") * 36, "both views minimized")
+    task_mark = (60, height - 33, 14, 2)
+    guest.until(lambda: region(guest.capture(), *task_mark) == bytes.fromhex("182a40") * 28, "both views minimized")
     guest.move_to(90, height - 15, width, height)
     guest.click()
     guest.until(lambda: region(guest.capture(), 0, 0, 4, 4) == bytes.fromhex("263f62") * 16, "taskbar restores maximized Notes")
@@ -286,7 +288,7 @@ def verify(guest, usb, empty_usb, loader):
     assert region(guest.capture(), *text_rect) == region(live, *text_rect), "Page Down"
     guest.type("version\n")
     guest.until(lambda: "TezzNative v1.0.0" in guest.log(), "current compiler version")
-    guest.until(lambda: "Kernel       : TEZZ KERNAL v0.1.10" in guest.log(), "kernel name")
+    guest.until(lambda: "Kernel       : TEZZ KERNAL v0.1.11" in guest.log(), "kernel name")
     guest.type("cat /boot/kernel.info\n")
     guest.until(lambda: "Image        : /boot/tezz-kernal.elf" in guest.log(), "kernel image path")
     guest.until(lambda: f"Bootloader   : {loader}" in guest.log(), "boot metadata")
@@ -306,7 +308,7 @@ def verify_recovery(guest, choice, usb):
         guest.until(lambda: "Recovery Terminal ready" in guest.log(), "recovery terminal")
         sleep(0.4)
         guest.type("version\n")
-        guest.until(lambda: "TEZZOS version 0.1.10" in guest.log(), "version")
+        guest.until(lambda: "TEZZOS version 0.1.11" in guest.log(), "version")
         before = guest.capture("shell")
         if choice == 4:
             assert "Minimal keyboard recovery" in guest.log() and "[USB]" not in guest.log()
@@ -503,7 +505,7 @@ def main():
                         clicked = guest.capture("wifi-click")
                         assert region(off,*panel) != region(clicked,*panel), "mouse did not open radio details"
                         assert region(off,*wired) == region(clicked,*wired), "Wi-Fi click enabled Ethernet"
-                        heartbeat = (w-78,h-25,6,6)
+                        heartbeat = (w-86,h-25,6,6)
                         guest.until(lambda: region(guest.capture(),*heartbeat) != region(clicked,*heartbeat),
                                     "activity indicator after Wi-Fi click")
                         assert guest.log().count("DHCP lease acquired") == leases

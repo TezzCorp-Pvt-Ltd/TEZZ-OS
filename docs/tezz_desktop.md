@@ -4,9 +4,9 @@
 
 ### Latitude 5480 input and desktop
 
-Use the [single-partition USB image](https://tezznative.org/download/tezzos/0.1.10/tezzos-usb.img) for this test. The UEFI loader contains the same TEZZ KERNAL as the ISO. It does not need to open a separate kernel file on the USB. It prefers the console display, preserves compatible panel modes and tries lower resolutions in recovery. The 0.1.10 images are unsigned.
+Use the [single-partition USB image](https://tezznative.org/download/tezzos/0.1.11/tezzos-usb.img) for this test. The UEFI loader contains the same TEZZ KERNAL as the ISO. It does not need to open a separate kernel file on the USB. It prefers the console display, preserves compatible panel modes and tries lower resolutions in recovery. The 0.1.11 images are unsigned.
 
-### 0.1.10 network retest
+### 0.1.11 network retest
 
 The Latitude froze when the old Connect button was pressed without a
 network cable. Both the pointer and the blue activity dot stopped until
@@ -39,9 +39,9 @@ access can still block this cooperative loop. The physical cause is unconfirmed.
 The 8265 API 36 parser checks both CPU maps and separates paging data from
 direct transfers. It can enumerate 158 runtime and 169 initialization blocks
 of at most 4 KiB each. The [Intel CSR definitions](https://github.com/torvalds/linux/blob/v6.12/drivers/net/wireless/intel/iwlwifi/iwl-csr.h)
-describe the clock and radio switch status bits. The diagnostic leaves the
-device untouched apart from reads. Firmware upload, radio operation, network
-selection, authentication and saved Wi-Fi profiles remain open.
+describe the clock and radio switch status bits. The `wifi check` diagnostic is read-only. The separate `wifi init` command
+tests the initialization image. Runtime firmware, radio calibration, scanning,
+authentication, association and saved Wi-Fi profiles remain open.
 
 The [wired mouse issue with the boot drive attached](usb_mouse_latitude_5480.md)
 is deferred. Use the built-in input devices for this network test.
@@ -77,6 +77,37 @@ and [clock initialization](https://github.com/torvalds/linux/blob/v6.12/drivers/
 Run `scratch/test_wifi.ps1` on Windows to exercise the TezzNative state
 machine with simulated registers. This does not exercise physical hardware.
 
+### Intel 8265 initialization test
+
+The Latitude 5480 report for 0.1.10 showed PCI command `0002`, BAR0
+`EF000004`, controller revision `0230` and control `08040005`.
+This confirms MAC clock readiness. Repeating `wifi prepare` now preserves
+the existing request and reports its state.
+
+1. Boot option **1**, press **F1** and run `wifi prepare`. Wait a second and run `wifi`.
+2. If the result is **MAC ready / firmware not running**, run `wifi init`.
+   This is an experimental hardware test. Save work first. A physical
+   controller stall could require a reboot.
+3. Wait five seconds and run `wifi`. Record the block count, IRQ, FH and
+   final message. `wifi off` requests cancellation during the test. On
+   completion the driver stops the controller and retains the result.
+4. **INIT ALIVE received / test complete** means the adapter returned a
+   successful firmware startup notification. No network connection follows.
+   A timeout, rejected image or hardware error is a failed test. If the
+   result requests a reboot, restart before attempting another test.
+
+Only the reported Intel subsystem `8086:0050` with PCI revision `78` and
+controller revision `0230` can run the test. The [TezzNative transport](../lib/iwl_boot.tn)
+allocates a 32-entry receive ring and transfers one block per service turn
+using channel 9. It polls for transfer completion and checks the returned
+ALIVE packet. It keeps the DMA pages reserved if shutdown cannot be confirmed.
+Neither opening the network panel nor preparing the clock starts this transfer.
+The [Intel PCIe driver](https://github.com/torvalds/linux/blob/v6.12/drivers/net/wireless/intel/iwlwifi/pcie/trans.c#L658),
+[flow handler registers](https://github.com/torvalds/linux/blob/v6.12/drivers/net/wireless/intel/iwlwifi/iwl-fh.h)
+and [ALIVE format](https://github.com/torvalds/linux/blob/v6.12/drivers/net/wireless/intel/iwlwifi/fw/api/alive.h)
+document the hardware interface. The 169-block test used simulated registers
+and a simulated reply. Physical firmware startup has yet to be verified.
+
 ### Reading the input counters
 
 - `mouse` shows the keyboard scanning acknowledgement, i8042 interrupt count, errors, keyboard bytes and auxiliary bytes. A zero interrupt count is normal in polled recovery. Increasing byte counts with poor response point to a problem after capture. The display counters show the number of pixels written and requested by desktop repaint operations, excluding cursor overlays.
@@ -98,7 +129,7 @@ Repeat these checks on the Latitude or the previous i5-6300U laptop. No serial c
 4. Press F6. If a lease is present, select Ethernet with Tab, then press Enter to disable and again to re-enable it. Close with Esc. Check whether the IP address, gateway and DNS reappear. Open Browser with F5, press Enter to load the default HTTP page and immediately switch back to Notes to check typing.
 5. Try moving a window in outline and live modes. Leave the activity light on for freeze reports. Record the mode, input device, last action and whether the clock advances.
 
-The Intel 8265/8275 (8086:24FD) path identifies the controller and checks the bundled firmware container. TEZZOS still needs a native device transport, firmware upload, scanning, association and authentication before this radio can connect. Linux kernel modules depend on Linux kernel interfaces. Copying a module into the ISO cannot supply those interfaces.
+The Intel 8265/8275 (8086:24FD) path identifies the controller and checks the bundled firmware container. The INIT test needs physical verification. Runtime firmware, calibration, scanning, association and authentication are still required before this radio can connect. Linux kernel modules depend on Linux kernel interfaces. Copying a module into the ISO cannot supply those interfaces.
 
 The image contains the unmodified [Intel API 36 firmware](https://gitlab.com/kernel-firmware/linux-firmware/-/raw/main/intel/iwlwifi/iwlwifi-8265-36.ucode) and [Intel redistribution notice](../vendor/intel/LICENCE.iwlwifi-firmware). The firmware SHA-256 is `1336afcd028ed094d1fe33893c84c273bb5711be52970040344a75a12f276d56`.
 
@@ -155,7 +186,7 @@ The following QEMU measurements include capture overhead. Each set uses 24 keyst
 | 0.1.5 | 15.74 / 26.52 ms | 16.00 / 32.02 ms |
 | 0.1.6 | 15.55 / 28.42 ms | 15.79 / 28.42 ms |
 
-The [release record](https://tezznative.org/download/tezzos/0.1.6/release.json) separates the x64 ISO and USB checks. QEMU emulates the display and network interface. A successful run does not establish that the Latitude panel, firmware, I219 or Intel 8265 works. The current desktop still composites in software, and all built-in apps share kernel privileges.
+The [release record](https://tezznative.org/download/tezzos/0.1.11/release.json) separates the x64 ISO and USB checks. QEMU emulates the display and network interface. A successful run does not establish that the Latitude panel, firmware, I219 or Intel 8265 works. The current desktop still composites in software, and all built-in apps share kernel privileges.
 
 With QEMU VGA requesting 1366 × 768, OVMF reported a pitch of 5464 bytes but the captured display was 1360 pixels wide. That combination produced diagonal bands. The loader now prefers an aligned alternative when available. The same QEMU test selected 1280 × 800 and showed readable Terminal output with COM1 disabled. This is one reproducible display fault. The cause of the original physical black screen remains unconfirmed.
 

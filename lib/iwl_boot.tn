@@ -1,0 +1,268 @@
+// Intel 8265 API 36 INIT firmware only. See docs/tezz_desktop.md for register sources.
+// One service-channel transfer per turn. No inherited DMA queues, IRQs or RF commands.
+import "iwl_io"
+
+static let nic:int
+static let base:int
+static let original:int
+static let dma:int
+static let phase:int
+static let limit:int
+static let ticks:int
+static let last_time:int
+static let blocks:int
+static let read_index:int
+static let extended:int
+static let cause:int
+static let flow:int
+static let report:str = ""
+static let part:int
+static let end_section:bool
+static let cpu:int
+static let stopping:bool
+
+fn state() -> int: ret phase
+fn status() -> str: ret report
+fn count() -> int: ret blocks
+fn irq() -> int: ret cause
+fn fh() -> int: ret flow
+
+fn _read(reg:int) -> int: ret iwl_io.read_csr(base,reg)
+fn _write(reg:int,value:int) -> int: ret iwl_io.write_csr(base,reg,value)
+fn _prph(reg:int,value:int) -> int:
+  _write(0x444,0x03000000 | (reg & 0xfffff))
+  ret _write(0x44c,value)
+
+fn _disable() -> bool:
+  if iwl_io.read_word(nic,0) != 0x8086 || iwl_io.read_word(nic,2) != 0x24fd: ret false
+  if iwl_io.write_word(nic,4,original) != 0: ret false
+  ret iwl_io.read_word(nic,4) == original
+
+fn _quarantine() -> int:
+  // Never recycle pages whose final hardware owner is uncertain.
+  _disable()
+  phase = -1
+  report = "Wi-Fi DMA stopped abnormally / reboot"
+  ret -1
+
+fn _stop(now:int,reason:str) -> int:
+  report = reason
+  _write(0x1e20,0)
+  _write(0x1c00,0)
+  reset:int = _read(0x20)
+  if reset == 0xffffffff: ret _quarantine()
+  _write(0x20,reset | 0x200)
+  limit = now+100
+  phase = 8
+  ret phase
+
+fn cancel() -> int:
+  if phase > 0 && phase < 8: stopping = true
+  ret phase
+
+fn clear_result() -> int:
+  if phase != 0: ret -1
+  report = ""
+  blocks = 0
+  cause = 0
+  flow = 0
+  ret 0
+
+fn _refuse(reason:str) -> int:
+  report = reason
+  ret -1
+
+fn begin(id:int,csr:int) -> int:
+  if phase != 0 || csr == 0 || id < 0: ret -1
+  clear_result()
+  nic = id
+  base = csr
+  original = iwl_io.read_word(id,4)
+  // Restrict the experimental path to the reported Latitude card and a clean NIC.
+  if iwl_io.read_word(id,0) != 0x8086 || iwl_io.read_word(id,2) != 0x24fd: ret _refuse("Unknown wireless controller")
+  if iwl_io.read_word(id,44) != 0x8086 || iwl_io.read_word(id,46) != 0x0050: ret _refuse("Unsupported Intel subsystem")
+  if (iwl_io.read_word(id,8) & 255) != 0x78 || _read(0x28) != 0x230: ret _refuse("Unsupported Intel revision")
+  if (original & 6) != 2: ret _refuse("PCI state changed")
+  if _read(0x0c) != 0: ret _refuse("Wi-Fi interrupts already enabled")
+  if (_read(0x24) & 0x0800001d) != 0x08000005: ret _refuse("Wi-Fi clock or radio unavailable")
+  if (_read(0x20) & 0x380) != 0: ret _refuse("Wi-Fi controller in reset")
+  last_time = -1
+  ticks = 0
+  stopping = false
+  read_index = 0
+  cpu = 0
+  phase = 1
+  report = "Waiting for NIC access"
+  ret 0
+
+// Page 0 holds 32 receive descriptors and their writeback at +1024.
+// Page 1 is the upload buffer, page 2 is keep-warm, pages 3..34 are RX.
+fn _ring() -> int:
+  dma = iwl_io.reserve(35)
+  if dma == 0: ret -1
+  unsafe:
+    table:*u32 = iwl_io.cpu_ptr(dma) as *u32
+    i:int = 0
+    while i < 32:
+      table[i] = ((dma+(3+i)*4096) >> 8) as u32
+      i += 1
+  _write(0x1bcc,0)
+  _write(0x1bc8,0)
+  _write(0x1bc4,dma >> 8)
+  _write(0x1bc0,(dma+1024) >> 4)
+  _write(0x197c,(dma+8192) >> 4)
+  _write(0x008,0xffffffff)
+  _write(0x010,0xffffffff)
+  _write(0x05c,6)
+  if iwl_io.write_word(nic,4,original | 4) != 0 || iwl_io.read_word(nic,4) != (original | 4): ret -1
+  _write(0x1c00,0x80501114)
+  _write(0x1bc8,24)
+  _prph(0x300c,0x01000000)
+  ret 0
+
+// Only accept ALIVE from a completed RX descriptor with a valid API 36
+// notification length, opcode, group and success code. An IRQ alone is insufficient.
+fn alive_page(addr:int) -> int:
+  if addr == 0: ret -1
+  unsafe:
+    pos:int = 0
+    while pos <= 4088:
+      p:*u32 = (addr+pos) as *u32
+      header:int = p[0] as int
+      if header == 0 || header == 0x55550000: ret 0
+      bytes:int = header & 0x3fff
+      if bytes < 4 || bytes+pos+4 > 4096: ret -1
+      if (p[1] as int & 65535) == 1:
+        if bytes != 72 && bytes != 120: ret -1
+        if (p[2] as int & 65535) != 0xcafe: ret -1
+        ret 1
+      pos += (bytes+67) & ~63
+  ret 0
+
+fn _receive() -> int:
+  end:int = iwl_io.read_csr(iwl_io.cpu_ptr(dma),1024) & 4095
+  if end > 24 || end < read_index: ret -1
+  if end <= read_index: ret 0
+  ptr:int = iwl_io.cpu_ptr(dma+(3+read_index)*4096)
+  read_index += 1
+  ret alive_page(ptr)
+
+fn submit(now:int,src:int,dest:int,bytes:int,which:int,section:int,last:bool) -> int:
+  if phase != 4: ret -1
+  if src == 0 || bytes <= 0 || bytes > 4096 || (bytes & 3) != 0 || which < cpu || which > 1 || section < 0 || section > 4:
+    ret _stop(now,"Invalid firmware section")
+  if which != cpu:
+    _write(0x1af0,0xffff)
+    cpu = which
+  part = section
+  end_section = last
+  if iwl_io.stage(dma+4096,src,bytes) != 0: ret _stop(now,"Firmware staging failed")
+  extended = 0
+  if dest >= 0x40000 && dest <= 0x57fff:
+    _write(0x448,0x03001ff8)
+    extended = _read(0x450)
+    if extended == 0xffffffff: ret _stop(now,"Firmware address error")
+    _prph(0xa01ff8,extended | 1)
+    extended += 1
+  _write(0x1e20,0)
+  _write(0x19c8,dest)
+  _write(0x1948,dma+4096)
+  _write(0x194c,bytes)
+  _write(0x1e28,0x101003)
+  _write(0x1e20,0x80100000)
+  limit = now+500
+  phase = 5
+  ret phase
+
+fn finish(now:int,valid:bool) -> int:
+  if phase != 4: ret -1
+  if !valid || cpu != 1 || part != 3 || !end_section: ret _stop(now,"Incomplete INIT image")
+  _write(0x1af0,0xffffffff)
+  limit = now+2000
+  phase = 6
+  report = "Waiting for INIT ALIVE"
+  ret phase
+
+fn step(now:int,csr:int) -> int:
+  if phase <= 0: ret phase
+  if csr != base: ret _quarantine()
+  if now != last_time:
+    ticks = 0
+    last_time = now
+  ticks += 1
+  if ticks > 100000: ret _quarantine()
+  if phase == 9:
+    if now < limit: ret phase
+    if iwl_io.read_word(nic,4) != original: ret _quarantine()
+    if dma != 0: iwl_io.release(dma,35)
+    dma = 0
+    phase = 0
+    ret 0
+  if phase == 8:
+    reset:int = _read(0x20)
+    if reset == 0xffffffff: ret _quarantine()
+    if (reset & 0x100) == 0:
+      if now >= limit: ret _quarantine()
+      ret phase
+    if !_disable(): ret _quarantine()
+    _write(0x20,reset | 0x80)
+    limit = now+10
+    phase = 9
+    ret phase
+  if phase == 1:
+    if stopping:
+      phase = 0
+      report = "Firmware startup cancelled"
+      ret 0
+    wake:int = _read(0x24)
+    if wake == 0xffffffff: ret _quarantine()
+    _write(0x24,wake | 8)
+    limit = now+50
+    phase = 2
+    ret phase
+  control:int = _read(0x24)
+  if control == 0xffffffff: ret _quarantine()
+  if (control & 0x1d) != 13:
+    if phase == 2 && now < limit: ret phase
+    ret _quarantine()
+  if stopping: ret _stop(now,"Firmware startup cancelled")
+  if (control & 0x08000000) == 0: ret _stop(now,"Wireless radio blocked by hardware")
+  if phase == 2:
+    if _read(0x1af0) != 0 || (_read(0x1e20) & 0xc0000000) != 0: ret _stop(now,"Wi-Fi controller busy")
+    _write(0x1c00,0)
+    limit = now+50
+    phase = 3
+    ret phase
+  if phase == 3:
+    idle:int = _read(0x1c44)
+    if idle == 0xffffffff: ret _quarantine()
+    if (idle & 0x1000000) == 0:
+      if now >= limit: ret _stop(now,"Wi-Fi receive queue busy")
+      ret phase
+    if _ring() != 0: ret _stop(now,"Cannot start Wi-Fi DMA")
+    report = "Loading Intel INIT firmware"
+    phase = 4
+    ret phase
+  cause = _read(8)
+  flow = _read(16)
+  if cause == 0xffffffff || flow == 0xffffffff: ret _quarantine()
+  if (cause & 0x22000000) != 0 || (flow & 0x80000000) != 0: ret _stop(now,"Intel firmware device error")
+  if phase == 5:
+    if (cause & 0x08000000) == 0 && (flow & 3) == 0:
+      if now >= limit: ret _stop(now,"Firmware transfer timed out")
+      ret phase
+    _write(16,flow & 3)
+    _write(8,0x08000000)
+    if extended != 0: _prph(0xa01ff8,extended-1)
+    if end_section:
+      mask:int = (1 << (part+1))-1
+      if cpu != 0: mask = 0xffff | (mask << 16)
+      _write(0x1af0,mask)
+    blocks += 1
+    phase = 4
+  else if phase == 6:
+    alive:int = _receive()
+    if alive == 1: ret _stop(now,"INIT ALIVE received / test complete")
+    if alive < 0: ret _stop(now,"Invalid INIT reply")
+    if now >= limit: ret _stop(now,"INIT ALIVE timed out")
+  ret phase

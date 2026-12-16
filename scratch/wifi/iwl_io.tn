@@ -1,6 +1,9 @@
 // Simulated PCI config and device registers. Never linked into TEZZ KERNAL.
 static let words:[int;128]
-static let registers:[int;16]
+static let registers:[int;2048]
+static let arena:[u32;35840]
+static let reserved:int
+static let staged:int
 static let writes:int
 static let samples:int
 static let violation:int
@@ -11,6 +14,14 @@ fn setup(command:int, power:int, fault:int) -> int:
   samples = 0
   violation = 0
   fail = fault
+  reserved = 0
+  staged = 0
+  registers[8] = 0
+  registers[2] = 0
+  registers[4] = 0
+  registers[0x1c44/4] = 0x1000000
+  registers[0x1af0/4] = 0
+  registers[0x1e20/4] = 0
   words[0] = 0x8086
   words[1] = 0x24fd
   words[2] = command
@@ -30,6 +41,7 @@ fn setup(command:int, power:int, fault:int) -> int:
   registers[0] = 0x100
   registers[9] = 0x08000000
   registers[10] = 0x241
+  if fault >= 12: registers[10] = 0x230
   if fault == 1: words[1] = 0x1234
   if fault == 2: words[32] = 0x4005
   if fault == 3: words[9] = 0
@@ -55,7 +67,7 @@ fn write_word(id:int, offset:int, value:int) -> int:
     if fail != 6: words[42] = value | 0x8000
     if fail == 7: words[9] = 0xe100
     ret 0
-  if offset != 4 || (value & 4) != 0: violation = 4
+  if offset != 4 || ((value & 4) != 0 && reserved == 0): violation = 4
   if fail != 8: words[2] = value
   ret 0
 
@@ -65,6 +77,7 @@ fn map_csr(addr:int) -> int:
   ret 0x8000
 
 fn read_csr(base:int, offset:int) -> int:
+  if base == cpu_ptr(0x100000) && offset == 1024: ret arena[256] as int
   if base != 0x8000 || (words[2] & 2) == 0 || (words[42] & 3) != 0: violation = 6
   samples += 1
   ret reg(offset)
@@ -75,7 +88,47 @@ fn write_csr(base:int, offset:int, value:int) -> int:
   if offset == 0:
     if fail != 10: registers[0] = value
     ret 0
+  if fail >= 12 && offset != 0x24:
+    if offset == 8 || offset == 16:
+      registers[offset/4] = reg(offset) & ~value
+      ret 0
+    registers[offset/4] = value
+    if offset == 0x20 && (value & 0x200) != 0 && fail != 17:
+      registers[8] = 0x300
+      if (value & 0x80) != 0: registers[8] = 0
+    if offset == 0x1e20 && value != 0:
+      if value != 0x80100000 || reg(0x1948) != 0x101000 || reg(0x194c) != staged || (cfg(4) & 4) == 0: violation = 10
+      if fail != 13: registers[2] = 0x08000000
+      if fail == 14: registers[2] = 0x20000000
+    if offset == 0x1af0 && value == 0xffffffff && fail != 15:
+      arena[256] = 1 as u32
+      arena[3072] = 72 as u32
+      arena[3073] = 0x80000001 as u32
+      arena[3074] = 0xcafe as u32
+      if fail == 16: arena[3074] = 0xdead as u32
+    ret 0
   if offset != 0x24: violation = 8
   registers[9] = value & ~1
   if (value & 4) != 0 && fail != 11: registers[9] = value | 1
+  ret 0
+
+fn pinned() -> int: ret reserved
+fn reserve(pages:int) -> int:
+  if reserved != 0 || pages != 35: violation = 11
+  reserved = pages
+  arena[256] = 0 as u32
+  ret 0x100000
+
+fn cpu_ptr(phys:int) -> int:
+  unsafe:
+    ret (&arena[0]) as int + (phys-0x100000)
+
+fn release(phys:int,pages:int) -> int:
+  if phys != 0x100000 || reserved != pages || (cfg(4) & 4) != 0: violation = 12
+  reserved = 0
+  ret 0
+
+fn stage(phys:int,source:int,count:int) -> int:
+  if phys != 0x101000 || source == 0 || reserved != 35 || count > 4096: violation = 13
+  staged = count
   ret 0

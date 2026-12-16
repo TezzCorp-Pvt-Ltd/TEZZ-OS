@@ -24,6 +24,11 @@ static let sampled:int
 static let active:int
 
 fn state() -> int: ret phase
+
+// Only the prepared function may be handed to the firmware transport.
+fn transport_base() -> int:
+  if phase != 6 || !_accessible() || mapped != target: ret 0
+  ret csr
 fn status() -> str: ret message
 fn hw_revision() -> int: ret revision
 fn gp_control() -> int: ret control
@@ -124,6 +129,7 @@ fn _end(reason:str) -> int:
   ret -1
 
 fn request(id:int) -> int:
+  if id >= 0 && device == id && phase >= 1 && phase <= 6: ret 0
   if id < 0 || phase != 0: ret -1
   device = id
   sampled = 0

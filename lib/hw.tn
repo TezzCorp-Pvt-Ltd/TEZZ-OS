@@ -355,7 +355,25 @@ fn print_gpuinfo() -> int:
   vga.print("Rendering: software\n")
   ret 0
 
+fn test_wifi_firmware() -> int:
+  result:int = wireless.radio_init_test()
+  print_wifi()
+  if result == 0: vga.print("INIT test queued. Check wifi in 5 seconds. No network join.\n")
+  else if wireless.radio_phase() > 10: vga.print("INIT test already running. Use wifi off to cancel.\n")
+  else if wireless.radio_phase() != 6: vga.print("Requires a prepared Latitude 8265. Run wifi prepare first.\n")
+  ret result
+
 fn prepare_wifi(stop:bool) -> int:
+  before:int = wireless.radio_phase()
+  if !stop && before > 10:
+    print_wifi()
+    vga.print("INIT test already running. Use wifi off to cancel.\n")
+    ret 0
+  if !stop && before >= 1 && before <= 6:
+    print_wifi()
+    if before == 6: vga.print("Already prepared. Use wifi init to test firmware or wifi off to release.\n")
+    else: vga.print("Preparation already in progress.\n")
+    ret 0
   result:int = -1
   if stop: result = wireless.radio_stop()
   else: result = wireless.radio_prepare()
@@ -396,6 +414,14 @@ fn print_wifi() -> int:
     vga.print_hex(wireless.radio_revision(),8)
     vga.print("   Control ")
     vga.print_hex(wireless.radio_control(),8)
+    vga.print("\n")
+  if wireless.firmware_status() != "":
+    vga.print("INIT blocks ")
+    vga.print_int(wireless.completed_blocks())
+    vga.print("   IRQ ")
+    vga.print_hex(wireless.last_irq(),8)
+    vga.print("   FH ")
+    vga.print_hex(wireless.last_flow(),8)
     vga.print("\n")
   vga.print(wireless.wifi_status())
   vga.print("\n")

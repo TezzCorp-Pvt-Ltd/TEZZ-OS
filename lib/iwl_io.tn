@@ -1,6 +1,25 @@
 // Kernel accessors for the Intel 8265. Called only by the network service.
 import "pci"
 import "vmem"
+import "pmem"
+
+extern fn sys_memcpy(dst:int,src:int,count:int) -> int
+extern fn sys_memset(dst:int,value:int,count:int) -> int
+
+fn reserve(pages:int) -> int:
+  phys:int = pmem.alloc_n(pages)
+  if phys <= 0: ret 0
+  if phys+pages*4096 > 0x100000000:
+    pmem.free_n(phys,pages)
+    ret 0
+  sys_memset(vmem.phys_to_virt(phys),0,pages*4096)
+  ret phys
+
+fn cpu_ptr(phys:int) -> int: ret vmem.phys_to_virt(phys)
+fn release(phys:int,pages:int) -> int: ret pmem.free_n(phys,pages)
+fn stage(phys:int,source:int,count:int) -> int:
+  sys_memcpy(vmem.phys_to_virt(phys),source,count)
+  ret 0
 
 extern fn tezz_wifi_read32(addr:int) -> int
 extern fn tezz_wifi_write32(addr:int,value:int) -> int
@@ -12,7 +31,7 @@ fn write_word(id:int, offset:int, value:int) -> int:
   ret pci.write_16(pci.get_bus(id), pci.get_dev(id), pci.get_func(id), offset, value)
 
 fn map_csr(address:int) -> int:
-  ret vmem.map_mmio(address,4096)
+  ret vmem.map_mmio(address,8192)
 
 fn read_csr(base:int, offset:int) -> int:
   ret tezz_wifi_read32(base+offset)

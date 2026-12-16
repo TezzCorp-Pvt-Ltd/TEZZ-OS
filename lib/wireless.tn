@@ -1,6 +1,7 @@
 // Report PCI discovery separately from the presence of a usable wireless driver.
 import "pci"
 import "iwl8265"
+import "iwl_boot"
 import "serial"
 
 extern fn tezz_iwl8265_image() -> int
@@ -67,6 +68,10 @@ struct FirmwareBlock:
 fn firmware_block(base:int,size:int,image:int,number:int,out:*FirmwareBlock) -> int:
   if out == 0 || image < 0 || image > 1 || number < 0: ret -1
   if inspect_8265(base,size) == 0: ret -1
+  ret _validated_block(base,size,image,number,out)
+
+// The boot service uses only the immutable, already validated kernel image.
+fn _validated_block(base:int,size:int,image:int,number:int,out:*FirmwareBlock) -> int:
   pos:int = 88
   cpu:int = 0
   section:int = 0
@@ -154,19 +159,52 @@ static let g_wifi_id:int
 
 fn radio_check() -> int:
   if g_iwl8265 == 0 || g_image_ok == 0: ret -1
+  if iwl_boot.state() != 0: ret -1
+  if iwl8265.state() == 0: iwl_boot.clear_result()
   ret iwl8265.read_only(g_wifi_index)
 
 fn radio_prepare() -> int:
   if g_iwl8265 == 0 || g_image_ok == 0: ret -1
+  if iwl_boot.state() != 0: ret -1
+  if iwl8265.state() == 0: iwl_boot.clear_result()
   ret iwl8265.request(g_wifi_index)
 
-fn radio_stop() -> int: ret iwl8265.cancel()
-fn radio_step(now:int) -> int: ret iwl8265.step(now)
+fn radio_init_test() -> int:
+  if g_iwl8265 == 0 || g_image_ok == 0 || iwl8265.state() != 6: ret -1
+  ret iwl_boot.begin(g_wifi_index,iwl8265.transport_base())
+
+fn firmware_status() -> str: ret iwl_boot.status()
+fn completed_blocks() -> int: ret iwl_boot.count()
+fn last_irq() -> int: ret iwl_boot.irq()
+fn last_flow() -> int: ret iwl_boot.fh()
+
+fn radio_stop() -> int:
+  if iwl_boot.state() < 0: ret -1
+  if iwl_boot.state() > 0:
+    iwl_boot.cancel()
+    ret 0
+  if iwl8265.state() == 0 && iwl_boot.status() != "":
+    ret iwl_boot.clear_result()
+  ret iwl8265.cancel()
+
+fn radio_step(now:int) -> int:
+  if iwl_boot.state() == 0: ret iwl8265.step(now)
+  if iwl_boot.state() < 0: ret -1
+  phase:int = iwl_boot.step(now,iwl8265.transport_base())
+  if phase == 0: ret iwl8265.cancel()
+  if phase != 4: ret phase
+  block:FirmwareBlock
+  image:int = tezz_iwl8265_image()
+  next:int = _validated_block(image,tezz_iwl8265_size(),1,iwl_boot.count(),&block)
+  if next != 1: ret iwl_boot.finish(now,next == 0)
+  ret iwl_boot.submit(now,image+block.offset,block.destination,block.count,block.cpu,block.section,block.last)
 fn radio_sampled() -> int: ret iwl8265.sample_valid()
 fn radio_revision() -> int: ret iwl8265.hw_revision()
 fn radio_control() -> int: ret iwl8265.gp_control()
 fn radio_phase() -> int:
   if g_iwl8265 == 0 || g_image_ok == 0: ret -1
+  if iwl_boot.state() < 0: ret -1
+  if iwl_boot.state() > 0: ret 10+iwl_boot.state()
   ret iwl8265.state()
 fn wifi_pci_id() -> int: ret g_wifi_id
 
@@ -183,6 +221,7 @@ fn wifi_status() -> str:
   if g_wifi_candidate == 0: ret "No PCI Wi-Fi adapter detected"
   if g_iwl8265 == 0: ret "No matching wireless driver"
   if g_image_ok == 0: ret "Invalid Intel 8265 firmware image"
+  if iwl8265.state() >= 0 && iwl_boot.status() != "": ret iwl_boot.status()
   if iwl8265.status() != "": ret iwl8265.status()
   ret _radio_resources(pci.get_bar0(g_wifi_index),g_pci_command)
 
