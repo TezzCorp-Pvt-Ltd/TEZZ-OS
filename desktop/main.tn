@@ -794,7 +794,7 @@ fn main() -> int:
         if compositor.tezz_recovery() != 0: bare_net.connect(false)
         else if tezz_nic_manual() != 0:
             bare_net.connect(false)
-            compositor.tezz_network_log("Intel PCH Ethernet waiting for Connect")
+            compositor.tezz_network_log("Intel PCH Ethernet waiting for Enable Ethernet")
         while true:
             now:int = tezz_desktop_micros()
             handled:int = 0
@@ -809,7 +809,6 @@ fn main() -> int:
                 handled += 1
                 if handled%8 == 0 && tezz_desktop_micros()-now >= 3000: break
             now = tezz_desktop_micros()
-            if now >= network_due: compositor.service_network(now/1000)
             changed:int = browser.tick(now/1000,browser_view.tree.width)
             if changed != 0:
                 if refresh_browser(&browser_view) < 0: ret 13
@@ -832,4 +831,6 @@ fn main() -> int:
                 next_step = now + delay*1000
             if compositor.desktop_tick(&desktop,now) < 0: ret 12
             if present() != 0: ret 11
+            // Commit input and paint before taking one network service turn.
+            if now >= network_due: compositor.service_network(tezz_desktop_micros()/1000)
             if handled == 0 && now < next_step: tezz_desktop_wait(1)

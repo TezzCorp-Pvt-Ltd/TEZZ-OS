@@ -355,6 +355,18 @@ fn print_gpuinfo() -> int:
   vga.print("Rendering: software\n")
   ret 0
 
+fn check_wifi() -> int:
+  result:int = wireless.radio_check()
+  print_wifi()
+  if wireless.radio_sampled() != 0:
+    vga.print("CSR revision ")
+    vga.print_hex(wireless.radio_revision(),8)
+    vga.print("   Control ")
+    vga.print_hex(wireless.radio_control(),8)
+    vga.print("\n")
+  vga.print("Read-only check. Wireless scanning and connection unavailable.\n")
+  ret result
+
 fn print_wifi() -> int:
   if wireless.wifi_is_present() != 0:
     vga.print("Wireless adapter: ")

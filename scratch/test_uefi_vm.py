@@ -286,7 +286,7 @@ def verify(guest, usb, empty_usb, loader):
     assert region(guest.capture(), *text_rect) == region(live, *text_rect), "Page Down"
     guest.type("version\n")
     guest.until(lambda: "TezzNative v1.0.0" in guest.log(), "current compiler version")
-    guest.until(lambda: "Kernel       : TEZZ KERNAL v0.1.8" in guest.log(), "kernel name")
+    guest.until(lambda: "Kernel       : TEZZ KERNAL v0.1.9" in guest.log(), "kernel name")
     guest.type("cat /boot/kernel.info\n")
     guest.until(lambda: "Image        : /boot/tezz-kernal.elf" in guest.log(), "kernel image path")
     guest.until(lambda: f"Bootloader   : {loader}" in guest.log(), "boot metadata")
@@ -306,7 +306,7 @@ def verify_recovery(guest, choice, usb):
         guest.until(lambda: "Recovery Terminal ready" in guest.log(), "recovery terminal")
         sleep(0.4)
         guest.type("version\n")
-        guest.until(lambda: "TEZZOS version 0.1.8" in guest.log(), "version")
+        guest.until(lambda: "TEZZOS version 0.1.9" in guest.log(), "version")
         before = guest.capture("shell")
         if choice == 4:
             assert "Minimal keyboard recovery" in guest.log() and "[USB]" not in guest.log()
@@ -472,6 +472,42 @@ def main():
                     verify(guest, settings.usb, settings.empty_usb, loader)
                     if settings.ethernet:
                         guest.until(lambda: "DHCP lease acquired" in guest.log(), "DHCP")
+                        guest.type("wifi check\n")
+                        guest.until(lambda: "Read-only check." in guest.log(), "radio check without an adapter")
+                        guest.key("f6")
+                        sleep(0.25)
+                        initial = guest.capture("network-panel")
+                        w, h, _ = initial
+                        guest.key("ret")
+                        sleep(0.25)
+                        detail = guest.capture("wireless-details")
+                        panel = (w-340, h-328, 320, 92)
+                        assert region(initial,*panel) != region(detail,*panel), "Wi-Fi details did not open"
+                        wired = (w-340,h-228,320,124)
+                        assert region(initial,*wired) == region(detail,*wired), "Wi-Fi toggled Ethernet"
+                        guest.key("tab")
+                        guest.key("ret")
+                        guest.key("esc")
+                        guest.type("net\n")
+                        guest.until(lambda: "Ethernet disabled" in guest.log(), "explicit Ethernet disable")
+                        leases = guest.log().count("DHCP lease acquired")
+                        guest.key("f6")
+                        guest.move_to(w-120, h-300, w, h)
+                        sleep(0.25)
+                        off = guest.capture("ethernet-off")
+                        guest.click()
+                        sleep(0.25)
+                        clicked = guest.capture("wifi-click")
+                        assert region(off,*panel) != region(clicked,*panel), "mouse did not open radio details"
+                        assert region(off,*wired) == region(clicked,*wired), "Wi-Fi click enabled Ethernet"
+                        heartbeat = (w-78,h-25,6,6)
+                        guest.until(lambda: region(guest.capture(),*heartbeat) != region(clicked,*heartbeat),
+                                    "activity indicator after Wi-Fi click")
+                        assert guest.log().count("DHCP lease acquired") == leases
+                        guest.key("down")
+                        guest.key("ret")
+                        guest.key("esc")
+                        guest.until(lambda: guest.log().count("DHCP lease acquired") > leases, "explicit reconnect")
                         guest.type("net\n")
                         guest.until(lambda: "IPv4      10.0.2.15" in guest.log(), "assigned address")
                         guest.call("set_link", name="wired", up=False)
@@ -532,7 +568,7 @@ def main():
                                  "VFS save and read", "F1 Terminal", "repeated clear", "desktop return",
                                  "SDK and framebuffer reporting", "TEZZ KERNAL name and image path", "package failure status"] +
                                 (["keyboard scroll"] if settings.usb else ["keyboard and PS/2 wheel scroll"]) +
-                                (["DHCP reconnect"] if settings.ethernet else []) +
+                                (["Wi-Fi details preserve Ethernet", "heartbeat after Wi-Fi click with Ethernet off", "radio check without hardware", "Ethernet toggle", "DHCP reconnect"] if settings.ethernet else []) +
                                 (["unbound Ethernet PCI IDs"] if settings.inventory else []) +
                                 (["Start menu restart confirmation"] if settings.menu_restart else []) +
                                 (["guest reboot to desktop"] if settings.restart or settings.menu_restart else []) +

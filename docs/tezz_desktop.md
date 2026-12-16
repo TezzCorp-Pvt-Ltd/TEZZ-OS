@@ -4,14 +4,46 @@
 
 ### Latitude 5480 input and desktop
 
-Use the [single-partition USB image](https://tezznative.org/download/tezzos/0.1.8/tezzos-usb.img) for this test. The UEFI loader contains the same TEZZ KERNAL as the ISO. It does not need to open a separate kernel file on the USB. It prefers the console display, preserves compatible panel modes and tries lower resolutions in recovery. The 0.1.8 images are unsigned.
+Use the [single-partition USB image](https://tezznative.org/download/tezzos/0.1.9/tezzos-usb.img) for this test. The UEFI loader contains the same TEZZ KERNAL as the ISO. It does not need to open a separate kernel file on the USB. It prefers the console display, preserves compatible panel modes and tries lower resolutions in recovery. The 0.1.9 images are unsigned.
 
-The built-in keyboard and trackpad recovered. The [wired mouse issue with the boot drive attached](usb_mouse_latitude_5480.md) is deferred. The mouse worked after removing the boot drive and reconnecting the mouse. The following steps are for a future retest.
+### 0.1.9 network retest
 
-1. Press F12 at the Dell logo, select the **UEFI** USB entry and choose **1**. Leave the pendrive connected. Type a sentence in Notes, move the pointer and drag the title bar. Try a wired mouse plugged directly into the laptop.
-2. Press **F1**, run `version` to confirm 0.1.8, then run `usb` and `mouse`. Move the wired mouse, type for 30 seconds and run both commands again. If the mouse is silent, run `usb rescan`, wait two seconds, move it again and run `usb`. Photograph the output before and after recovery. Leave Ethernet off for this comparison. Keep any mounted storage connected.
-3. Compare with **2** for polled input and USB without storage or networking, then **5** for basic PS/2 input with USB takeover skipped. A USB mouse will be unavailable in **5**. **3** opens the safe Terminal. **4** provides keyboard-only recovery.
-4. To test the experimental I219 in normal mode, press F6 and Enter. If input stops, record whether this happened before or after Connect and whether the blue light next to the clock kept blinking.
+The Latitude froze when the old Connect button was pressed without a
+network cable. Both the pointer and the blue activity dot stopped until
+reboot. That button started the I219 Ethernet controller. Wi-Fi now has a
+separate, read-only card.
+
+1. Choose **1** at the UEFI startup menu. Leave Ethernet unplugged and the
+   boot drive connected. Use the built-in keyboard and trackpad.
+2. Open **F6** and click **Wi-Fi**. Check that Ethernet stays off, the
+   activity dot keeps blinking and the pointer moves. **Enter** also
+   changes between the adapter name and details. **Esc** closes the popup.
+3. Type in Notes, then press **F1** and run `version`, `net`, and `wifi`.
+   Optional `wifi check` reads the Intel 8265 revision and radio control
+   registers only if the device is powered, mapped and matches the driver.
+   Record the output or the reported reason for skipping the check.
+4. For a separate wired test, select **Enable Ethernet** with **F6**, **Tab**,
+   **Enter**. With no cable the I219 should report no wired link without
+   a reset. Try plugging in a cable and check `net` for an IPv4 lease.
+   If input stops, record the last visible status and whether the dot stopped.
+   Use **2** at boot for the offline desktop.
+
+Ethernet startup now advances one stage per desktop turn after presenting
+the frame. The I219 waits for link before attempting NIC ownership, drains
+pending transfers, then allows at least 20 ms after reset before any device
+readback. See the [Intel Ethernet reset sequence](https://codebrowser.dev/linux/linux/drivers/net/ethernet/intel/e1000e/ich8lan.c.html#4895).
+A firmware-disabled PHY may never report link. A single stalled hardware
+access can still block this cooperative loop. The physical cause is unconfirmed.
+
+The 8265 API 36 parser checks both CPU maps and separates paging data from
+direct transfers. It can enumerate 158 runtime and 169 initialization blocks
+of at most 4 KiB each. The [Intel CSR definitions](https://github.com/torvalds/linux/blob/v6.12/drivers/net/wireless/intel/iwlwifi/iwl-csr.h)
+describe the clock and radio switch status bits. The diagnostic leaves the
+device untouched apart from reads. Firmware upload, radio operation, network
+selection, authentication and saved Wi-Fi profiles remain open.
+
+The [wired mouse issue with the boot drive attached](usb_mouse_latitude_5480.md)
+is deferred. Use the built-in input devices for this network test.
 
 ### Reading the input counters
 
@@ -31,7 +63,7 @@ Repeat these checks on the Latitude or the previous i5-6300U laptop. No serial c
 2. Press F1 and run `usb`. Plug a USB mouse directly into the laptop, move it, then disconnect and reconnect it. Look for the notification and compare the counts from `usb`. A rising two-note sound uses the PC speaker. Machines that only route audio through an HD Audio codec may be silent. The driver supports boot-protocol mice on xHCI root ports. External hubs and some composite receivers need additional support.
 3. Run `wifi` and `net`. Record the PCI subsystem ID and firmware status. For wired testing, connect the cable, select Connect in the network panel and check for a DHCP lease. The physical Intel I219-LM (8086:15D7) path is experimental. QEMU exercised DHCP reconnect with the Intel 82540EM.
 
-4. Press F6. If a lease is present, disconnect and reconnect with Enter. Check whether the IP address, gateway and DNS reappear. Open Browser with F5, press Enter to load the default HTTP page and immediately switch back to Notes to check typing.
+4. Press F6. If a lease is present, select Ethernet with Tab, then press Enter to disable and again to re-enable it. Close with Esc. Check whether the IP address, gateway and DNS reappear. Open Browser with F5, press Enter to load the default HTTP page and immediately switch back to Notes to check typing.
 5. Try moving a window in outline and live modes. Leave the activity light on for freeze reports. Record the mode, input device, last action and whether the clock advances.
 
 The Intel 8265/8275 (8086:24FD) path identifies the controller and checks the bundled firmware container. TEZZOS still needs a native device transport, firmware upload, scanning, association and authentication before this radio can connect. Linux kernel modules depend on Linux kernel interfaces. Copying a module into the ISO cannot supply those interfaces.
@@ -47,7 +79,7 @@ The image contains the unmodified [Intel API 36 firmware](https://gitlab.com/ker
 | F3 | Notes | Edit a single line of up to 511 bytes. Use Ctrl+S and check `cat /home/desktop-note.txt` in Terminal. The note survives reboot only with a mounted TEZZFS home volume. |
 | F4 | Files | Navigate folders, preview a text file or create a file or folder. Enter in the name field creates a file. Names take 1–31 bytes. Confirm a deletion before it takes effect. |
 | F5 | Browser | Ctrl+L selects the address. Enter opens it, Esc stops a request and Alt+Left or Alt+Right navigates history. Click a link row to follow it. |
-| F6 | Network | Click the taskbar network indicator or press F6. Toggle wired networking with Enter. Wi-Fi shows hardware status only. |
+| F6 | Network | Click the taskbar network indicator or press F6. Use Tab or arrow keys to select a control and Enter to activate it. Wi-Fi details are selected first. |
 
 Use Ctrl+A, Ctrl+C and Ctrl+V to transfer text between editor fields. Try copying a short note into the Files name field, creating a file and verifying its name with `ls /home`.
 

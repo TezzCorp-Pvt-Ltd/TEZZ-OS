@@ -49,6 +49,7 @@ int64_t ABI serial__log(const char *name, const char *text) {
 }
 
 static void fixture(uint32_t id) {
+    probe = (struct Probe){0};
     regs = NULL;
     allocations = frozen = stuck = ticks = 0;
     memset(config, 0, sizeof(config));
@@ -60,6 +61,18 @@ static void fixture(uint32_t id) {
     device[RAH/4] = 0x80005678;
 }
 
+static int run_probe(void) {
+    for (int i = 0; i < 500; ++i) {
+        int before = ticks;
+        int state = tezz_nic_step(1);
+        assert(ticks-before <= 2); // no busy wait in any service turn
+        if (state < 0 || state == 1) return state == 1;
+        assert(!tezz_nic_present() && !tezz_nic_link_up() && !allocations);
+    }
+    assert(0 && "startup did not return");
+    return 0;
+}
+
 int main(void) {
     const uint32_t i219 = 0x15D78086, em = 0x100E8086;
     fixture(i219);
@@ -67,26 +80,58 @@ int main(void) {
     assert(!tezz_nic_present() && !allocations && !ticks && !config[1]);
     device[EXTCNF_CTRL/4] = 32;
     device[RXCTL/4] = 0x1234;
-    assert(!tezz_nic_start() && !allocations && !tezz_nic_present());
+    assert(!run_probe() && !allocations && !tezz_nic_present());
     assert(!config[1] && device[RXCTL/4] == 0x1234 && !device[CTRL/4]);
     assert(device[EXTCNF_CTRL/4] == 32 && tezz_nic_did() == 0x15D7);
 
     fixture(i219);
-    frozen = stuck = 1;
-    assert(!tezz_nic_start() && !allocations && ticks > 0);
-    assert(!device[EXTCNF_CTRL/4] && !device[TXCTL/4] && !config[1]);
+    device[STATUS/4] = 0;
+    for (unsigned i = 0; i < 750; ++i) {
+        assert(tezz_nic_step(1) >= 2);
+        assert(!allocations && !device[CTRL/4] && !(config[1] & 4));
+    }
+    assert(probe.phase == LINK && !device[EXTCNF_CTRL/4]);
+    assert(tezz_nic_step(0) == 0 && !config[1]);
+    device[STATUS/4] = 2;
+    stuck = 1;
+    for (int i = 0; probe.phase != RESET_WAIT; ++i) assert(i < 50 && tezz_nic_step(1) >= 2);
+    int time_at_reset = ticks;
+    for (int i = 1; i <= 20; ++i) {
+        assert(tezz_nic_step(0) == 3);
+        assert(probe.phase == RESET_WAIT && device[EXTCNF_CTRL/4] == 32);
+        assert(!tezz_nic_link_up() && !tezz_nic_present() && ticks == time_at_reset+i);
+    }
+    stuck = 0;
+    assert(tezz_nic_step(0) == 0 && !allocations && !config[1]);
+
+    fixture(i219);
+    device[STATUS/4] |= 0x80000;
+    assert(!run_probe() && !allocations && probe.phase == FAILED);
+    assert(!tezz_nic_step(0));
+    device[STATUS/4] = 2;
+    assert(run_probe());
+
+    fixture(i219);
+    frozen = 1;
+    for (int i = 0; i < 60; ++i) assert(tezz_nic_step(1) >= 2);
+    assert(probe.phase == SETTLE && !allocations && !tezz_nic_step(0));
+
+    fixture(i219);
+    stuck = 1;
+    assert(!run_probe() && !allocations && ticks > 0);
+    assert(!device[EXTCNF_CTRL/4] && !(device[TXCTL/4] & 2) && !config[1]);
 
     fixture(i219);
     device[STATUS/4] = UINT32_MAX;
-    assert(!tezz_nic_start() && !allocations);
+    assert(!run_probe() && !allocations);
     fixture(i219);
     device[RAH/4] = 0;
-    assert(!tezz_nic_start() && !allocations);
+    assert(!run_probe() && !allocations);
     fixture(i219);
     config[1] = 1u << 20;
     config[0x34/4] = 0x40;
     config[0x40/4] = 0x4002;  /* circular PCI capability list */
-    assert(!tezz_nic_start() && !allocations);
+    assert(!run_probe() && !allocations);
 
     fixture(i219);
     config[1] = 1u << 20;
@@ -94,7 +139,7 @@ int main(void) {
     config[0x40/4] = 1;
     config[0x44/4] = 0x8003;
     device[MTA/4+32] = 0xabcdef;
-    assert(tezz_nic_start() && tezz_nic_link_up() && !config[0x44/4]);
+    assert(run_probe() && tezz_nic_link_up() && !config[0x44/4]);
     assert(!device[EXTCNF_CTRL/4] && device[MTA/4+32] == 0xabcdef);
     assert(device[MTA/4] == (1u << 4));
     assert(device[MTA/4+10] == (1u << 25)); /* 0x5678 >> 6 */
@@ -103,10 +148,15 @@ int main(void) {
 
     fixture(em);
     assert(!tezz_nic_manual() && !allocations && !ticks);
-    assert(tezz_nic_start() && tezz_nic_link_up());
+    assert(run_probe() && tezz_nic_link_up());
     assert(device[MTA/4] == (1u << 16));
     assert(device[MTA/4+43] == (1u << 7)); /* 0x5678 >> 4 */
     unsigned char packet[64] = {0};
+    assert(!tezz_nic_step(0) && !tezz_nic_present() && !tezz_nic_link_up());
+    assert(!device[RXCTL/4] && !(device[TXCTL/4] & 2));
+    assert(tezz_nic_send(packet, sizeof(packet)) < 0 && allocations == 1);
+    assert(tezz_nic_step(1) == 1 && tezz_nic_present() && allocations == 1);
+    assert(device[RXCTL/4] && (device[TXCTL/4] & 2));
     for (unsigned i = 0; i < COUNT; ++i) assert(!tezz_nic_send(packet, sizeof(packet)));
     assert(tezz_nic_send(packet, sizeof(packet)) < 0);
     puts("Ethernet controller checks passed");

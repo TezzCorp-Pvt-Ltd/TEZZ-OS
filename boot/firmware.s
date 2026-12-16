@@ -10,6 +10,12 @@
 tezz_iwl8265_image:
     leaq .Liwl8265(%rip), %rax
     ret
+
+/* Kernel TezzNative ABI. One uncached dword per diagnostic sample. */
+.global tezz_wifi_read32
+tezz_wifi_read32:
+    movl (%rcx), %eax
+    ret
 .global tezz_iwl8265_size
 tezz_iwl8265_size:
     movq $(.Liwl8265_end - .Liwl8265), %rax

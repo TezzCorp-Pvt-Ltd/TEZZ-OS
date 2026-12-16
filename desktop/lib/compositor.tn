@@ -24,6 +24,7 @@ extern fn tezz_wifi_present() -> int
 extern fn tezz_wifi_status() -> str
 extern fn tezz_wifi_adapter() -> str
 extern fn tezz_wifi_pci_str() -> str
+extern fn tezz_nic_step(want:int) -> int
 extern fn tezz_network_snapshot() -> *int
 extern fn tezz_network_log(text:str) -> void
 extern fn tezz_mouse_changes() -> int
@@ -48,6 +49,8 @@ struct Desktop:
     order:[int;5]
     menu:int
     net_popup:bool
+    net_choice:int
+    wifi_details:bool
     mouse_epoch:int
     mouse_attaches:int
     mouse_notice:str
@@ -204,10 +207,13 @@ fn terminal(desktop:*Desktop) -> int:
     ret _focus(desktop,2)
 
 fn _net_popup_rect(width:int, height:int) -> TzRect:
-    ret TzRect{x:frame._tz_max(8,width-352),y:frame._tz_max(8,height-308),w:344,h:256}
+    ret TzRect{x:frame._tz_max(8,width-352),y:frame._tz_max(8,height-370),w:344,h:318}
 
 fn toggle_net_popup(desktop:*Desktop, show:bool) -> int:
     unsafe:
+        if show && !desktop[0].net_popup:
+            desktop[0].net_choice = 0
+            desktop[0].wifi_details = false
         desktop[0].net_popup = show
         pop:TzRect = _net_popup_rect(desktop[0].screen.width,desktop[0].screen.height)
         ret _mark(desktop,TzRect{x:pop.x-2,y:pop.y-2,w:pop.w+4,h:pop.h+4})
@@ -217,13 +223,21 @@ fn _notice_box(width:int,height:int) -> TzRect:
 
 fn service_network(now:int) -> int:
     unsafe:
-        if tezz_recovery() != 0: ret 0
-        acquired:int = bare_net.poll(now)
         snapshot:*int = tezz_network_snapshot()
+        if tezz_recovery() != 0:
+            snapshot[0] = 4
+            ret 0
+        want:bool = bare_net.is_enabled()
+        stage:int = tezz_nic_step(want as int)
+        acquired:int = 0
+        if want && stage == 1: acquired = bare_net.poll(now)
         i:int = 0
         while i < 7:
             snapshot[i] = bare_net.info(i)
             i += 1
+        if want && stage == 2: snapshot[0] = 1
+        if want && stage == 3: snapshot[0] = 5
+        if want && stage < 0: snapshot[0] = 6
         if acquired > 0: tezz_network_log("DHCP lease acquired")
         ret 0
 
@@ -352,6 +366,25 @@ fn _menu(desktop:*Desktop, mode:int) -> int:
         desktop[0].menu = mode
         ret _mark(desktop,_menu_rect(desktop[0].screen.height))
 
+// Default action is read-only. Starting a wired adapter requires an
+// explicit selection and must never be a side effect of inspecting Wi-Fi.
+fn _network_action(desktop:*Desktop, choice:int) -> int:
+    unsafe:
+        desktop[0].net_choice = choice
+        if choice == 0:
+            desktop[0].wifi_details = !desktop[0].wifi_details
+        else if choice == 1:
+            if tezz_recovery() == 0:
+                if tezz_link() == 6:
+                    tezz_nic_step(0)
+                    bare_net.connect(true)
+                else: bare_net.connect(!bare_net.is_enabled())
+                if _task_damage(desktop) < 0: ret -1
+        else:
+            toggle_net_popup(desktop,false)
+            ret _focus(desktop,4)
+        ret toggle_net_popup(desktop,true)
+
 fn desktop_input(desktop:*Desktop, input:*GuiEvent) -> int:
     unsafe:
         event:GuiEvent = input[0]
@@ -361,8 +394,11 @@ fn desktop_input(desktop:*Desktop, input:*GuiEvent) -> int:
             ret toggle_net_popup(desktop,!desktop[0].net_popup)
         if desktop[0].net_popup:
             if event.kind == TZ_EVENT_KEY:
-                if event.key == 13:
-                    if tezz_recovery() == 0: bare_net.connect(!bare_net.is_enabled())
+                if event.key == 13: ret _network_action(desktop,desktop[0].net_choice)
+                if event.key == 9 || event.key == 38 || event.key == 40:
+                    step:int = 1
+                    if event.key == 38 || (event.mods & 1) != 0: step = 2
+                    desktop[0].net_choice = (desktop[0].net_choice+step)%3
                     ret toggle_net_popup(desktop,true)
                 if event.key == 27: ret toggle_net_popup(desktop,false)
                 ret 0
@@ -373,14 +409,10 @@ fn desktop_input(desktop:*Desktop, input:*GuiEvent) -> int:
                     ret 0
                 py:int = event.y - pop.y
                 px:int = event.x - pop.x
-                if py >= 210 && py < 244:
-                    if px >= 16 && px < 164:
-                        if tezz_recovery() == 0: bare_net.connect(!bare_net.is_enabled())
-                        if _task_damage(desktop) < 0: ret -1
-                        ret toggle_net_popup(desktop,true)
-                    if px >= 176 && px < 328:
-                        toggle_net_popup(desktop,false)
-                        ret _focus(desktop,4)
+                if px >= 12 && px < 332:
+                    if py >= 42 && py < 134: ret _network_action(desktop,0)
+                    if py >= 226 && py < 260 && px >= 22 && px < 180: ret _network_action(desktop,1)
+                    if py >= 272 && py < 306: ret _network_action(desktop,2)
                 ret 0
             ret 0
         if desktop[0].menu != 0:
@@ -617,6 +649,8 @@ fn desktop_paint(desktop:*Desktop, clip:*TzRect) -> int:
             else if desktop[0].link == 1: link = "No cable"
             if desktop[0].link == 2: link = "DHCP..."
             if desktop[0].link == 3: link = "Ethernet"
+            if desktop[0].link == 5: link = "Starting..."
+            if desktop[0].link == 6: link = "Unavailable"
             if _text(screen,clip,width-202,top+14,link) < 0: ret -1
             hb_color:int = 0x2D425E
             if desktop[0].blink && !desktop[0].quiet: hb_color = 0x59D6FF
@@ -640,40 +674,58 @@ fn desktop_paint(desktop:*Desktop, clip:*TzRect) -> int:
             if _fill(screen,clip,pop,0x15253B) < 0: ret -1
             if _fill(screen,clip,TzRect{x:pop.x,y:pop.y,w:pop.w,h:34},0x1E334F) < 0: ret -1
             if _text_c(screen,clip,pop.x+14,pop.y+9,"Network & Wi-Fi",0xF4FAFF,15) < 0: ret -1
-            if _fill(screen,clip,TzRect{x:pop.x+12,y:pop.y+42,w:pop.w-24,h:76},0x1D3048) < 0: ret -1
-            if _text_c(screen,clip,pop.x+22,pop.y+50,tezz_net_adapter(),0x8CE6CD,13) < 0: ret -1
-            eth_state:str = "Offline"
-            if !bare_net.is_enabled(): eth_state = "Ethernet is off"
-            else if desktop[0].link == 1: eth_state = "Cable unplugged"
-            if desktop[0].link == 2: eth_state = "Requesting DHCP..."
-            if desktop[0].link == 3: eth_state = tezz_net_ip_str()
-            if desktop[0].link == 3:
-                if _text_c(screen,clip,pop.x+22,pop.y+72,"IPv4",0xBACBDC,12) < 0: ret -1
-                if _text_c(screen,clip,pop.x+63,pop.y+72,eth_state,0xF4FAFF,12) < 0: ret -1
-                if _text_c(screen,clip,pop.x+22,pop.y+93,"DNS",0xBACBDC,12) < 0: ret -1
-                if _text_c(screen,clip,pop.x+63,pop.y+93,tezz_net_dns_str(),0xF4FAFF,12) < 0: ret -1
-                if _text_c(screen,clip,pop.x+190,pop.y+72,"Gateway",0xBACBDC,12) < 0: ret -1
-                if _text_c(screen,clip,pop.x+190,pop.y+93,tezz_net_gw_str(),0xF4FAFF,12) < 0: ret -1
-            else:
-                if _text_c(screen,clip,pop.x+22,pop.y+72,eth_state,0xF4FAFF,13) < 0: ret -1
-                if _text_c(screen,clip,pop.x+22,pop.y+93,tezz_net_pci_str(),0xBACBDC,12) < 0: ret -1
-            if _fill(screen,clip,TzRect{x:pop.x+12,y:pop.y+126,w:pop.w-24,h:76},0x1D3048) < 0: ret -1
-            radio:str = "Wi-Fi"
-            if tezz_wifi_present() != 0: radio = tezz_wifi_adapter()
-            if _text_c(screen,clip,pop.x+22,pop.y+134,radio,0x59D6FF,13) < 0: ret -1
+            wifi_bg:int = 0x1D3048
+            wire_bg:int = 0x294563
+            web_bg:int = 0x294563
+            if desktop[0].net_choice == 0: wifi_bg = 0x234872
+            if desktop[0].net_choice == 1: wire_bg = 0x2364C7
+            if desktop[0].net_choice == 2: web_bg = 0x2364C7
+            if _fill(screen,clip,TzRect{x:pop.x+12,y:pop.y+42,w:320,h:92},wifi_bg) < 0: ret -1
+            if _text_c(screen,clip,pop.x+22,pop.y+51,"Wi-Fi",0x59D6FF,14) < 0: ret -1
+            details:str = "Details"
+            if desktop[0].wifi_details: details = "Back"
+            if _text_c(screen,clip,pop.x+268,pop.y+52,details,0xF4FAFF,12) < 0: ret -1
+            radio:str = "No wireless adapter detected"
+            why:str = "Wi-Fi unavailable"
             if tezz_wifi_present() != 0:
-                if _text_c(screen,clip,pop.x+22,pop.y+156,tezz_wifi_pci_str(),0xF4FAFF,12) < 0: ret -1
-                if _text_c(screen,clip,pop.x+22,pop.y+177,tezz_wifi_status(),0xFFD0B4,12) < 0: ret -1
-            else:
-                if _text_c(screen,clip,pop.x+22,pop.y+156,"No PCI Wi-Fi device found",0xBACBDC,12) < 0: ret -1
-                if _text_c(screen,clip,pop.x+22,pop.y+177,"Use Ethernet for internet access",0xBACBDC,12) < 0: ret -1
-            if _fill(screen,clip,TzRect{x:pop.x+16,y:pop.y+210,w:148,h:34},0x26384B) < 0: ret -1
-            action:str = "Disconnect"
-            if !bare_net.is_enabled(): action = "Connect"
+                radio = tezz_wifi_adapter()
+                why = "Scanning and joining unavailable"
+            if desktop[0].wifi_details:
+                if tezz_wifi_present() != 0: radio = tezz_wifi_pci_str()
+                why = tezz_wifi_status()
+            if _text_c(screen,clip,pop.x+22,pop.y+78,radio,0xF4FAFF,13) < 0: ret -1
+            if _text_c(screen,clip,pop.x+22,pop.y+102,why,0xFFD0B4,12) < 0: ret -1
+            if _fill(screen,clip,TzRect{x:pop.x+12,y:pop.y+142,w:320,h:124},0x1D3048) < 0: ret -1
+            if _text_c(screen,clip,pop.x+22,pop.y+150,"Ethernet",0x8CE6CD,14) < 0: ret -1
+            if _text_c(screen,clip,pop.x+244,pop.y+151,tezz_net_pci_str(),0xBACBDC,12) < 0: ret -1
+            if _text_c(screen,clip,pop.x+22,pop.y+174,tezz_net_adapter(),0xF4FAFF,13) < 0: ret -1
+            eth_state:str = "Offline"
+            action:str = "Disable Ethernet"
+            if !bare_net.is_enabled():
+                eth_state = "Wired network is off"
+                action = "Enable Ethernet"
+            else if desktop[0].link == 1: eth_state = "No wired link detected"
+            else if desktop[0].link == 2: eth_state = "Requesting DHCP..."
+            else if desktop[0].link == 5:
+                eth_state = "Starting wired adapter..."
+                action = "Cancel"
+            else if desktop[0].link == 6:
+                eth_state = "Ethernet unavailable"
+                action = "Retry Ethernet"
             if tezz_recovery() != 0: action = "Safe mode"
-            if _text_c(screen,clip,pop.x+52,pop.y+220,action,0xF4FAFF,13) < 0: ret -1
-            if _fill(screen,clip,TzRect{x:pop.x+176,y:pop.y+210,w:152,h:34},0x2364C7) < 0: ret -1
-            if _text_c(screen,clip,pop.x+208,pop.y+220,"Open Browser",0xF4FAFF,13) < 0: ret -1
+            if desktop[0].link == 3 && bare_net.is_enabled():
+                if _text_c(screen,clip,pop.x+22,pop.y+196,"IP",0xBACBDC,12) < 0: ret -1
+                if _text_c(screen,clip,pop.x+44,pop.y+196,tezz_net_ip_str(),0xF4FAFF,12) < 0: ret -1
+                if _text_c(screen,clip,pop.x+170,pop.y+196,"DNS",0xBACBDC,12) < 0: ret -1
+                if _text_c(screen,clip,pop.x+202,pop.y+196,tezz_net_dns_str(),0xF4FAFF,12) < 0: ret -1
+                if _text_c(screen,clip,pop.x+193,pop.y+223,"Gateway",0xBACBDC,11) < 0: ret -1
+                if _text_c(screen,clip,pop.x+193,pop.y+239,tezz_net_gw_str(),0xF4FAFF,12) < 0: ret -1
+            else:
+                if _text_c(screen,clip,pop.x+22,pop.y+196,eth_state,0xBACBDC,12) < 0: ret -1
+            if _fill(screen,clip,TzRect{x:pop.x+22,y:pop.y+226,w:158,h:34},wire_bg) < 0: ret -1
+            if _text_c(screen,clip,pop.x+39,pop.y+235,action,0xF4FAFF,13) < 0: ret -1
+            if _fill(screen,clip,TzRect{x:pop.x+12,y:pop.y+272,w:320,h:34},web_bg) < 0: ret -1
+            if _text_c(screen,clip,pop.x+120,pop.y+281,"Open Browser",0xF4FAFF,13) < 0: ret -1
         if desktop[0].notice_until > 0 && !desktop[0].net_popup:
             notice:TzRect = _notice_box(width,screen[0].height)
             if _fill(screen,clip,notice,0x16273E) < 0: ret -1

@@ -583,7 +583,7 @@ fn _cmd_help() -> int:
   vga.set_color(COLOR_WHITE, COLOR_BLACK)
   vga.print("  wifi [cmd]  ")
   vga.set_color(g_fg, g_bg)
-  vga.print("Display wireless driver status\n")
+  vga.print("Display wireless status or use wifi check for radio diagnostics\n")
   vga.print("  usb         Show xHCI devices and mouse hotplug counters\n")
   vga.print("  usb rescan  Restart USB mice and retry failed detection\n")
   vga.set_color(COLOR_WHITE, COLOR_BLACK)
@@ -625,12 +625,12 @@ fn _cmd_version() -> int:
   vga.set_color(COLOR_WHITE, COLOR_BLACK)
   vga.print(" version ")
   vga.set_color(COLOR_LIGHT_GREEN, COLOR_BLACK)
-  vga.print("0.1.8")
+  vga.print("0.1.9")
   vga.print("\n")
   vga.set_color(g_fg, g_bg)
   vga.print("  Architecture : x86_64\n")
   vga.print("  Built with   : TezzNative v1.0.0\n")
-  vga.print("  Kernel       : TEZZ KERNAL v0.1.8\n")
+  vga.print("  Kernel       : TEZZ KERNAL v0.1.9\n")
   vga.print("  Boot         : ")
   vga.print(boot_status.name())
   vga.print("\n")
@@ -784,14 +784,14 @@ fn _cmd_neofetch() -> int:
   vga.set_color(COLOR_WHITE, COLOR_BLACK)
   vga.print("   OS: ")
   vga.set_color(COLOR_LIGHT_GREEN, COLOR_BLACK)
-  vga.print("TEZZOS 0.1.8\n")
+  vga.print("TEZZOS 0.1.9\n")
 
   vga.set_color(COLOR_LIGHT_CYAN, COLOR_BLACK)
   vga.print("  ╚══██╔══╝██╔════╝╚══███╔╝╚══███╔╝")
   vga.set_color(COLOR_WHITE, COLOR_BLACK)
   vga.print("   Kernel: ")
   vga.set_color(COLOR_LIGHT_GREEN, COLOR_BLACK)
-  vga.print("TEZZ KERNAL v0.1.8\n")
+  vga.print("TEZZ KERNAL v0.1.9\n")
 
   vga.set_color(COLOR_LIGHT_CYAN, COLOR_BLACK)
   vga.print("     ██║   █████╗    ███╔╝   ███╔╝ ")
@@ -1840,6 +1840,7 @@ fn _cmd_usb(arg:str) -> int:
   ret 0
 
 fn _cmd_wifi(command:str, argument:str) -> int:
+  if _str_eq(command, "check") != 0: ret hw.check_wifi()
   if _str_len(command) == 0 || _str_eq(command, "status") != 0: ret hw.print_wifi()
   hw.print_wifi()
   vga.print("Scanning and association are unavailable. Use a wired connection.\n")
@@ -1939,11 +1940,17 @@ fn _ipv4(value:int) -> int:
 fn _network() -> int:
   state:int = tezz_net_info(0)
   if state == 4:
-    vga.print("Ethernet disabled. Press F6 to reconnect.\n")
+    vga.print("Ethernet disabled. Press F6 and select Enable Ethernet.\n")
+    if tezz_wifi_info(0) != 0: hw.print_wifi()
     ret 0
-  if state == 0:
+  if state == 5:
+    vga.print("Ethernet startup: ")
     vga.print(tezz_net_adapter_name())
-    vga.print("\nNo supported Ethernet device. PCI network controllers:\n")
+    vga.print("\n")
+    ret 0
+  if state == 0 || state == 6:
+    vga.print(tezz_net_adapter_name())
+    vga.print("\nEthernet unavailable. PCI network controllers:\n")
     i:int = 0
     count:int = 0
     while i < pci.get_count():
@@ -1965,7 +1972,7 @@ fn _network() -> int:
   vga.print(tezz_net_adapter_name())
   vga.print("   ")
   if state == 1:
-    vga.print("Cable disconnected\n")
+    vga.print("No wired link detected\n")
     if tezz_wifi_info(0) != 0: hw.print_wifi()
     ret 0
   if state == 2:

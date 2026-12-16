@@ -15,6 +15,16 @@ fn main() -> int:
   if pci._queue_bridge(255,0xffffFF) != 0: ret 8
   pci._reset_queue()
   if pci._queue_bridge(0,0x252500) != 1: ret 9
+  if wireless._csr_address(0xe0000004,1) != 0x1e0000000: ret 31
+  if wireless._csr_address(0xe0000000,1) != 0xe0000000: ret 32
+  if wireless._csr_address(0xe0000001,0) != 0: ret 33
+  if wireless._csr_address(0xe0000104,0) != 0: ret 34
+  if wireless._csr_address(0xe0000004,0x100000) != 0: ret 35
+  if wireless._radio_state(0xffffffff,0) != "Wireless controller unavailable": ret 36
+  if wireless._radio_state(0x241,0) != "Wireless radio blocked by hardware": ret 37
+  if wireless._radio_state(0x241,0x08000011) != "Radio enabled / MAC clock asleep": ret 38
+  if wireless._radio_state(0x241,0x08000001) != "MAC clock ready / no wireless link": ret 39
+  // The kernel-only radio_check path runs under QEMU in test_uefi_vm.py.
   path:str = "vendor/intel/iwlwifi-8265-36.ucode"
   size:int = 2432528
   file:*char = fopen(path,"rb")
@@ -26,6 +36,35 @@ fn main() -> int:
     defer free(ptr as *char)
     if fread(ptr as *char,1,size+1,file) != size: ret 13
     if wireless.inspect_8265(ptr as int,size) != 1: ret 14
+    block:FirmwareBlock
+    image:int = 0
+    while image < 2:
+      number:int = 0
+      cpu:int = 0
+      section:int = 0
+      consumed:int = 0
+      while number < 256:
+        result:int = wireless.firmware_block(ptr as int,size,image,number,&block)
+        if result == 0: break
+        if result != 1 || block.count <= 0 || block.count > 4096: ret 41
+        if block.section != section || block.cpu != cpu || cpu > 1: ret 42
+        if block.offset < 88 || block.offset + block.count > size: ret 43
+        if block.destination != wireless._section_base(cpu,section)+consumed: ret 44
+        consumed += block.count
+        if block.last:
+          if consumed != wireless._section_size(cpu,section,image): ret 45
+          consumed = 0
+          section += 1
+          if cpu == 0 && section == 4+image:
+            cpu = 1
+            section = 0
+        number += 1
+      if number == 256 || section != 4 || cpu != 1 || consumed != 0: ret 46
+      say "API 36 image ",image," transfer blocks ",number
+      image += 1
+    ptr[332] = 1 as u8
+    if wireless.firmware_block(ptr as int,size,0,0,&block) != -1: ret 47
+    ptr[332] = 0 as u8
     if wireless.inspect_8265(ptr as int,size-1) != 0: ret 15
     if wireless.inspect_8265(ptr as int,797432) != 0: ret 16
     ptr[248] = 1 as u8
