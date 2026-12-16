@@ -1,5 +1,6 @@
 // The i8042 controller multiplexes the keyboard and auxiliary bytes in one port.
 import "sys"
+import "pit"
 
 extern fn tezz_irq_save() -> int
 extern fn tezz_irq_restore(flags:int) -> int
@@ -13,6 +14,66 @@ static let g_keyboard:Ps2Queue
 static let g_mouse:Ps2Queue
 static let g_irq_count:int
 
+static let g_config:int = -1
+static let g_errors:int
+static let g_key_bytes:int
+static let g_aux_bytes:int
+static let g_ack:int
+static let g_expect_ack:int
+
+fn config() -> int: ret g_config
+fn key_bytes() -> int: ret g_key_bytes
+fn aux_bytes() -> int: ret g_aux_bytes
+fn errors() -> int: ret g_errors
+
+fn _write(port:int,value:int) -> int:
+  deadline:int = pit.uptime_ms() + 50
+  spins:int = 200000
+  while spins > 0 && pit.uptime_ms() < deadline:
+    status:int = sys.sys_inb(0x64)
+    if status == 255: ret -1
+    if (status & 2) == 0:
+      sys.sys_outb(port,value)
+      ret 0
+    spins -= 1
+  ret -1
+
+// The controller configuration byte has no tag distinguishing it from a key.
+// Read it only while both device clocks are stopped, before enabling scanning.
+fn _configuration() -> int:
+  if _write(0x64,0x20) < 0: ret -1
+  deadline:int = pit.uptime_ms() + 50
+  spins:int = 200000
+  while spins > 0 && pit.uptime_ms() < deadline:
+    status:int = sys.sys_inb(0x64)
+    if status == 255: ret -1
+    if (status & 1) != 0:
+      reply:int = sys.sys_inb(0x60)
+      if (status & 0xe0) == 0 && reply < 128: ret reply
+    spins -= 1
+  ret -1
+
+fn configure() -> int:
+  g_config = -1
+  if _write(0x64,0xad) < 0: ret -1
+  if _write(0x64,0xa7) == 0:
+    left:int = 64
+    while left > 0 && (sys.sys_inb(0x64) & 1) != 0:
+      sys.sys_inb(0x60)
+      left -= 1
+    first:int = _configuration()
+    check:int = _configuration()
+    if first >= 0 && first == check:
+      // The decoder consumes set 1. Translate the keyboard's native set 2.
+      if _write(0x64,0x60) == 0:
+        if _write(0x60,first | 0x73) == 0: g_config = _configuration()
+  // Restore both ports even if a laptop controller rejected a command.
+  _write(0x64,0xae)
+  _write(0x64,0xa8)
+  ret g_config
+
+fn enable_aux() -> int: ret _write(0x64,0xa8)
+
 fn _capture() -> int:
   count:int = 0
   while count < 32:
@@ -20,15 +81,54 @@ fn _capture() -> int:
     if status == 0xff || (status & 1) == 0: break
     value:int = sys.sys_inb(0x60)
     count += 1
-    if (status & 0xc0) != 0: continue
+    if (status & 0xc0) != 0:
+      g_errors += 1
+      continue
     queue:*Ps2Queue = &g_keyboard
-    if (status & 0x20) != 0: queue = &g_mouse
+    if (status & 0x20) != 0:
+      queue = &g_mouse
+      g_aux_bytes += 1
+    else:
+      if g_expect_ack != 0 && (value == 0xfa || value == 0xfe):
+        g_ack = value
+        g_expect_ack = 0
+        continue
+      g_key_bytes += 1
     unsafe:
       next:int = (queue[0].tail + 1) & 127
       if next != queue[0].head:
         queue[0].data[queue[0].tail] = value
         queue[0].tail = next
   ret count
+
+// Collect the device reply without consuming pending keys or pointer packets.
+fn keyboard_command(value:int) -> int:
+  flags:int = tezz_irq_save()
+  defer tezz_irq_restore(flags)
+  tries:int = 2
+  while tries > 0:
+    _capture()
+    g_ack = 0
+    g_expect_ack = 1
+    if _write(0x60,value) < 0:
+      g_expect_ack = 0
+      ret -1
+    deadline:int = pit.uptime_ms() + 80
+    left:int = 300000
+    while left > 0 && g_expect_ack != 0 && pit.uptime_ms() < deadline:
+      _capture()
+      left -= 1
+    g_expect_ack = 0
+    if g_ack == 0xfa: ret 0
+    if g_ack != 0xfe: ret -1
+    tries -= 1
+  ret -1
+
+fn start_counting() -> int:
+  g_key_bytes = 0
+  g_aux_bytes = 0
+  g_errors = 0
+  ret 0
 
 fn interrupt() -> int:
   if _capture() > 0: g_irq_count += 1

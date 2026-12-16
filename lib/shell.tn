@@ -29,6 +29,7 @@ import "vga"
 import "fb"
 import "keyboard"
 import "mouse"
+import "ps2"
 import "sys"
 import "pmem"
 import "pit"
@@ -50,6 +51,7 @@ extern fn tezz_net_info(field:int) -> int
 extern fn tezz_net_adapter_name() -> str
 extern fn tezz_wifi_info(field:int) -> int
 extern fn tezz_usb_info(field:int) -> int
+extern fn tezz_paint_pixels(written:int) -> int
 extern fn tezz_usb_make_persist() -> int
 static let g_windowed:int = 0
 
@@ -540,7 +542,7 @@ fn _cmd_help() -> int:
   vga.set_color(g_fg, g_bg)
   vga.print("Digital green matrix stream screensaver\n")
   vga.set_color(COLOR_WHITE, COLOR_BLACK)
-  vga.print("  mouse [rst] ")
+  vga.print("  mouse [reset] ")
   vga.set_color(g_fg, g_bg)
   vga.print("Inspect or re-probe PS/2 mouse on bare metal\n")
   vga.set_color(COLOR_WHITE, COLOR_BLACK)
@@ -621,12 +623,12 @@ fn _cmd_version() -> int:
   vga.set_color(COLOR_WHITE, COLOR_BLACK)
   vga.print(" version ")
   vga.set_color(COLOR_LIGHT_GREEN, COLOR_BLACK)
-  vga.print("0.1.5")
+  vga.print("0.1.6")
   vga.print("\n")
   vga.set_color(g_fg, g_bg)
   vga.print("  Architecture : x86_64\n")
   vga.print("  Built with   : TezzNative v1.0.0\n")
-  vga.print("  Kernel       : TEZZ KERNAL v0.1.5\n")
+  vga.print("  Kernel       : TEZZ KERNAL v0.1.6\n")
   vga.print("  Boot         : ")
   vga.print(boot_status.name())
   vga.print("\n")
@@ -780,14 +782,14 @@ fn _cmd_neofetch() -> int:
   vga.set_color(COLOR_WHITE, COLOR_BLACK)
   vga.print("   OS: ")
   vga.set_color(COLOR_LIGHT_GREEN, COLOR_BLACK)
-  vga.print("TEZZOS 0.1.5\n")
+  vga.print("TEZZOS 0.1.6\n")
 
   vga.set_color(COLOR_LIGHT_CYAN, COLOR_BLACK)
   vga.print("  ╚══██╔══╝██╔════╝╚══███╔╝╚══███╔╝")
   vga.set_color(COLOR_WHITE, COLOR_BLACK)
   vga.print("   Kernel: ")
   vga.set_color(COLOR_LIGHT_GREEN, COLOR_BLACK)
-  vga.print("TEZZ KERNAL v0.1.5\n")
+  vga.print("TEZZ KERNAL v0.1.6\n")
 
   vga.set_color(COLOR_LIGHT_CYAN, COLOR_BLACK)
   vga.print("     ██║   █████╗    ███╔╝   ███╔╝ ")
@@ -1585,14 +1587,28 @@ fn _cmd_mouse(arg:str) -> int:
     vga.set_color(g_fg, g_bg)
     ret 0
 
-  vga.print("PS/2 Mouse Hardware Status:\n")
+  vga.print("PS/2 keyboard ACK: ")
+  vga.print_int(keyboard.scanning())
+  vga.print("   IRQs: ")
+  vga.print_int(ps2.irq_count())
+  vga.print("   Errors: ")
+  vga.print_int(ps2.errors())
+  vga.print("\nKeyboard bytes: ")
+  vga.print_int(ps2.key_bytes())
+  vga.print("   Pointer bytes: ")
+  vga.print_int(ps2.aux_bytes())
+  vga.print("\nScreen pixels written / requested: ")
+  vga.print_int(tezz_paint_pixels(1))
+  vga.print(" / ")
+  vga.print_int(tezz_paint_pixels(0))
+  vga.print("\nPS/2 Mouse Hardware Status:\n")
   vga.print("  Hardware Present : ")
   if mouse.available() != 0:
     vga.set_color(COLOR_LIGHT_GREEN, COLOR_BLACK)
     vga.print("YES (Active)\n")
   else:
     vga.set_color(COLOR_LIGHT_RED, COLOR_BLACK)
-    vga.print("NO (Keyboard-only mode)\n")
+    vga.print("NO (check usb for external mice)\n")
   vga.set_color(g_fg, g_bg)
   vga.print("  Wheel Supported  : ")
   if mouse.has_wheel() != 0: vga.print("YES (IntelliMouse 4-byte packets)\n")
@@ -1753,7 +1769,9 @@ static let g_word2:[char;64]
 
 fn _cmd_usb() -> int:
   if tezz_usb_info(0) == 0:
-    vga.print("No active xHCI controller. PS/2 devices are separate.\n")
+    vga.print("No active xHCI controller. Setup stage: ")
+    vga.print_int(tezz_usb_info(6))
+    vga.print("\n")
     ret 1
   vga.print("xHCI root ports: ")
   vga.print_int(tezz_usb_info(0))
@@ -1769,6 +1787,24 @@ fn _cmd_usb() -> int:
   vga.print_int(tezz_usb_info(4))
   vga.print("   Last port: ")
   vga.print_int(tezz_usb_info(5))
+  vga.print("   Mouse reports: ")
+  vga.print_int(tezz_usb_info(7))
+  port:int = 1
+  while port <= tezz_usb_info(0):
+    stage:int = tezz_usb_info(256+port)
+    if stage > 0:
+      vga.print("\nPort ")
+      vga.print_int(port)
+      vga.print("   VID/PID ")
+      vga.print_hex(tezz_usb_info(512+port),8)
+      vga.print("   ")
+      if stage == 8: vga.print("active")
+      else if stage == 6: vga.print("unsupported interface")
+      else if stage == 9: vga.print("report transfer failed")
+      else:
+        vga.print("stopped at stage ")
+        vga.print_int(stage)
+    port += 1
   vga.print("\n")
   ret 0
 

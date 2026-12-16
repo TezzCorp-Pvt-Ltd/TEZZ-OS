@@ -50,7 +50,9 @@ enum { PAGE = 4096, ARENA = 8 * 1024 * 1024, CURSOR_W = 11, CURSOR_H = 16 };
 typedef struct { unsigned bits, shift; uint32_t max; } Channel;
 static Channel red, green, blue;
 static TnGuiScanout scanout;
-static uint32_t *backbuffer, *wallpaper;
+static uint32_t *backbuffer, *wallpaper, *presented;
+static int shadow_ready;
+static uint64_t pixels_requested, pixels_written;
 static void render_wallpaper(void);
 static int mouse_x, mouse_y, buttons, shown_x, shown_y, pointer_drawn, repaint_pointer;
 static Event pending[5];
@@ -186,6 +188,39 @@ void tezz_desktop_free(int64_t physical, int64_t width, int64_t height){
     pmem__free_n(physical,(bytes + PAGE - 1) / PAGE);
 }
 
+int64_t TEZZ_ABI tezz_paint_pixels(int64_t written){
+    return written ? pixels_written : pixels_requested;
+}
+
+/* Compare in ordinary RAM. GOP memory is uncached on many laptops. Write
+ * only changed 16-pixel spans, without ever reading from the display. */
+static void present_xrgb(unsigned x, unsigned y, unsigned w, unsigned h){
+    typedef uint32_t Pixels __attribute__((vector_size(16), aligned(1), may_alias));
+    for(unsigned row = 0; row < h; ++row){
+        size_t offset = (size_t)(y + row) * scanout.width + x;
+        uint32_t *src = backbuffer + offset;
+        uint32_t *old = presented + offset;
+        volatile uint32_t *dst = (volatile uint32_t *)((char *)scanout.pixels +
+                                    (y + row) * scanout.pitch) + x;
+        for(unsigned start = 0; start < w; start += 16){
+            unsigned end = w - start < 16 ? w : start + 16;
+            unsigned i = start;
+            if(shadow_ready){
+                while(i < end && old[i] == src[i]) ++i;
+                while(end > i && old[end-1] == src[end-1]) --end;
+            }
+            pixels_written += end - i;
+            for(; i + 4 <= end; i += 4){
+                Pixels p = *(const Pixels *)(src+i);
+                *(Pixels *)(old+i) = p;
+                *(volatile Pixels *)(dst+i) = p;
+            }
+            for(; i < end; ++i) dst[i] = old[i] = src[i];
+        }
+    }
+    if(w == scanout.width && h == scanout.height) shadow_ready = 1;
+}
+
 static int blit(unsigned x, unsigned y, unsigned width, unsigned height){
     size_t offset = (size_t)y * scanout.width + x;
     return tn_gui_scanout_blit(&scanout, backbuffer + offset,
@@ -197,6 +232,12 @@ int64_t tezz_desktop_present(int64_t x, int64_t y, int64_t width, int64_t height
        width > scanout.width - x || height > scanout.height - y) return -1;
     if(pointer_drawn && x < shown_x + CURSOR_W && shown_x < x + width &&
        y < shown_y + CURSOR_H && shown_y < y + height) repaint_pointer = 1;
+    pixels_requested += width * height;
+    if(presented){
+        present_xrgb(x,y,width,height);
+        return 0;
+    }
+    pixels_written += width * height;
     return blit((unsigned)x, (unsigned)y, (unsigned)width, (unsigned)height);
 }
 
@@ -259,6 +300,13 @@ int64_t tezz_desktop_run(void){
     }
     backbuffer = storage;
     wallpaper = backbuffer + screen_pages * (PAGE / 4);
+    // Optional mirror. A low-memory boot keeps the existing blitter.
+    int64_t mirror = -1;
+    if(scanout.red == 0xff0000 && scanout.green == 0xff00 && scanout.blue == 0xff)
+        mirror = pmem__alloc_n(screen_pages);
+    presented = mirror < 0 ? 0 : (uint32_t *)(uintptr_t)vmem__phys_to_virt(mirror);
+    pixels_requested = pixels_written = 0;
+    shadow_ready = 0;
     render_wallpaper();
     first = last = input_turn = 0;
     pointer_drawn = repaint_pointer = 0;
@@ -269,6 +317,8 @@ int64_t tezz_desktop_run(void){
     int64_t ps2_irqs = ps2__irq_count();
     serial__log("Desktop", "Session starting");
     int status = tezz_desktop_main();
+    presented = 0;
+    if(mirror >= 0) pmem__free_n(mirror,screen_pages);
     backbuffer = 0;
     fb__init(g_bootinfo.address,g_bootinfo.width,g_bootinfo.height,g_bootinfo.pitch,g_bootinfo.bpp);
     if(tn_gui_surface_heap_reset()){

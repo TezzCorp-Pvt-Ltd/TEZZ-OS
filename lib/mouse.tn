@@ -54,10 +54,6 @@ let PS2_STATUS:int = 0x64
 let PS2_CMD:int    = 0x64
 
 // Controller commands
-let PS2_CMD_READ_CFG:int      = 0x20
-let PS2_CMD_WRITE_CFG:int     = 0x60
-let PS2_CMD_ENABLE_MOUSE:int  = 0xA8
-let PS2_CMD_DISABLE_MOUSE:int = 0xA7
 let PS2_CMD_MOUSE_WRITE:int   = 0xD4
 
 // Mouse commands
@@ -132,15 +128,6 @@ fn _ps2_wait_write() -> int:
     t = t - 1
   ret (0 - 1)
 
-fn _ps2_wait_read() -> int:
-  t:int = 500000
-  deadline:int = pit.uptime_ms() + 50
-  while t > 0 && pit.uptime_ms() < deadline:
-    if (sys.sys_inb(PS2_STATUS) & 1) != 0: ret 0
-    sys.sys_inb(0x80)
-    t = t - 1
-  ret (0 - 1)
-
 fn _mouse_send(cmd:int) -> int:
   if _ps2_wait_write() < 0: ret -1
   sys.sys_outb(PS2_CMD, PS2_CMD_MOUSE_WRITE)
@@ -181,7 +168,20 @@ fn _wheel_probe() -> int:
   if id == 3 || id == 4: g_has_wheel = 1
   ret id >= 0
 
+static let g_last_motion:int = 0
 fn _buf_push(ev:*MouseEvent) -> int:
+  // Merge adjacent motion only. Keep every button and wheel transition.
+  unsafe:
+    if g_last_motion != 0 && g_mbuf_tail != g_mbuf_head && ev[0].scroll == 0:
+      last:int = (g_mbuf_tail + MOUSE_BUF_SIZE - 1) % MOUSE_BUF_SIZE
+      if g_mbuf[last].buttons == ev[0].buttons && g_mbuf[last].scroll == 0 && g_mbuf[last].moved != 0:
+        g_mbuf[last].x = ev[0].x
+        g_mbuf[last].y = ev[0].y
+        g_mbuf[last].px = ev[0].px
+        g_mbuf[last].py = ev[0].py
+        g_mbuf[last].dx += ev[0].dx
+        g_mbuf[last].dy += ev[0].dy
+        ret 0
   next:int = (g_mbuf_tail + 1) % MOUSE_BUF_SIZE
   if next == g_mbuf_head: ret (0 - 1)
   unsafe:
@@ -300,6 +300,7 @@ fn inject_relative(dx:int, dy:int, new_buttons:int, scroll:int) -> int:
     if g_mouse_y < 0:  g_mouse_y = 0
     if g_mouse_y >= 24: g_mouse_y = 23   // keep off status bar row
 
+  changed:int = g_buttons ^ new_buttons
   g_buttons = new_buttons
   g_scroll  = scroll
 
@@ -315,6 +316,7 @@ fn inject_relative(dx:int, dy:int, new_buttons:int, scroll:int) -> int:
   ev.px      = g_mouse_px
   ev.py      = g_mouse_py
   unsafe: _buf_push(&ev)
+  g_last_motion = (changed == 0 && scroll == 0) as int
 
   // Redraw cursor at new position
   _cursor_show()
@@ -322,7 +324,7 @@ fn inject_relative(dx:int, dy:int, new_buttons:int, scroll:int) -> int:
 
 // ─── Public API ─────────────────────────────────────────────────
 
-fn init() -> int:
+fn start(basic:int) -> int:
   g_available = 0
   g_inited = 0
   g_buttons = 0
@@ -340,47 +342,27 @@ fn init() -> int:
 
   if sys.sys_inb(PS2_STATUS) == 0xff: ret 0
 
-  // 1. Flush any pending data from controller with hardware delay
-  flush_t:int = 1000
-  while flush_t > 0:
-    st:int = sys.sys_inb(PS2_STATUS)
-    if (st & 1) != 0:
-      sys.sys_inb(PS2_DATA)
-    sys.sys_inb(0x80)
-    flush_t = flush_t - 1
-
-  // 2. Enable keyboard port (0xAE) and mouse auxiliary port (0xA8)
-  if _ps2_wait_write() < 0: ret 0
-  sys.sys_outb(PS2_CMD, 0xAE)
-  if _ps2_wait_write() < 0: ret 0
-  sys.sys_outb(PS2_CMD, PS2_CMD_ENABLE_MOUSE)
-
-  // 3. Enable interrupts (IRQ1 + IRQ12) and enable clocks in controller config
-  if _ps2_wait_write() < 0: ret 0
-  sys.sys_outb(PS2_CMD, PS2_CMD_READ_CFG)
-  if _ps2_wait_read() < 0: ret 0
-  cfg:int = sys.sys_inb(PS2_DATA)
-  cfg = cfg | 3        // bit0=IRQ1 (kbd), bit1=IRQ12 (mouse)
-  cfg = cfg & 0xCF     // clear bit4 (enable kbd clock), clear bit5 (enable mouse clock)
-  if _ps2_wait_write() < 0: ret 0
-  sys.sys_outb(PS2_CMD, PS2_CMD_WRITE_CFG)
-  if _ps2_wait_write() < 0: ret 0
-  sys.sys_outb(PS2_DATA, cfg)
+  // The shared controller belongs to ps2. Never drain the keyboard or
+  // rewrite its configuration when reconnecting a pointing device.
+  if ps2.enable_aux() < 0: ret 0
 
   // A laptop pad can take longer than an ordinary ACK to finish self-test.
   ps2.clear_mouse()
   ready:int = 0
-  if _command(MOUSE_CMD_RESET) != 0:
+  if basic != 0:
+    // Leave integrated touchpads in relative mode without a reset or ID probe.
+    _command(MOUSE_CMD_SET_DEFAULTS)
+  else if _command(MOUSE_CMD_RESET) != 0:
     if _mouse_read(850) == MOUSE_BAT:
       if _mouse_read(120) >= 0: ready = 1
-  if ready == 0:
+  if basic == 0 && ready == 0:
     // Some emulated touchpads only implement the stream commands.
     ready = _command(MOUSE_CMD_SET_DEFAULTS)
   if ready != 0:
     if _wheel_probe() == 0:
       _command(MOUSE_CMD_SET_DEFAULTS)
     else:
-      _rate(60)
+      _rate(100)
       if _command(MOUSE_CMD_SET_RESOLUTION) != 0: _command(2)
   // Always attempt streaming even if optional initialization was rejected.
   if _command(MOUSE_CMD_STREAM_MODE) == 0: ret 0
@@ -388,6 +370,8 @@ fn init() -> int:
   g_inited    = 1
   _cursor_show()
   ret 1
+
+fn init() -> int: ret start(0)
 
 fn reset() -> int:
   flags:int = tezz_irq_save()
@@ -412,7 +396,7 @@ fn middle_pressed() -> int: ret (g_buttons & 4) != 0
 fn poll() -> int:
   if g_available == 0: ret 0
   count:int = 0
-  while count < 16:
+  while count < 64:
     data:int = ps2.mouse_byte()
     if data < 0: ret (count > 0)
     if g_pkt_byte == 0:

@@ -4,14 +4,20 @@
 
 ### Latitude 5480 input and desktop
 
-Use the [single-partition USB image](https://tezznative.org/download/tezzos/0.1.5/tezzos-usb.img) for this test. The UEFI loader contains the same TEZZ KERNAL as the ISO. It does not need to open a separate kernel file on the USB. It prefers the console display, preserves compatible panel modes and tries lower resolutions in recovery. The 0.1.5 images are unsigned.
+Use the [single-partition USB image](https://tezznative.org/download/tezzos/0.1.6/tezzos-usb.img) for this test. The UEFI loader contains the same TEZZ KERNAL as the ISO. It does not need to open a separate kernel file on the USB. It prefers the console display, preserves compatible panel modes and tries lower resolutions in recovery. The 0.1.6 images are unsigned.
 
-The Latitude reached Notes with a stationary pointer on option 1 in 0.1.4. Options 2 and 3 accepted keyboard input because they skipped both mouse drivers. The cause of the option 1 freeze is still unconfirmed.
+On the Latitude, the built-in keyboard and touchpad worked intermittently in 0.1.5 and the wired mouse did not work. The physical cause is still unconfirmed. Use these comparisons to separate slow painting, lost input and USB initialization.
 
-1. Press F12 at the Dell logo and choose the **UEFI** entry for the USB. Press **2** at the TEZZOS menu. Move the touchpad, click Start, then test a wired USB mouse plugged directly into the laptop. Press F1 and run `mouse` and `usb`. Take a photo of the output if a device fails.
-2. Choose **3** on another boot. Check pointer movement over Terminal, type `version` and then `desktop`. Both recovery paths use polled PS/2 and USB keyboard and mouse input, skip mass-storage attachment and leave networking off. The touchpad needs PS/2 compatibility. I2C-only touchpads still need a separate driver.
-3. Choose **1** for the normal desktop. Test typing and pointer motion before connecting Ethernet. Intel USB platforms use polled input and the TSC clock to avoid dependence on legacy interrupt routing. The experimental I219 starts only when you choose Connect. Press F6 and Enter to try it. If the system stops responding, record whether this happened before or after Connect and whether the blue light next to the clock kept blinking.
-4. If the USB probe itself stalls, choose **4** for a minimal built-in keyboard Terminal without USB or pointing-device initialization.
+1. Press F12 at the Dell logo and select the **UEFI** USB entry. Choose **5** at the TEZZOS menu. This starts the desktop with basic PS/2 input and skips USB takeover, storage and networking. Type a sentence in Notes and drag the title bar. An external USB mouse is not expected to work in this mode.
+2. Reboot with **1**. Try the same actions, then plug a wired mouse directly into a USB port. Move it and click Start. Press F1 and run `mouse` and `usb`. Move both pointing devices and repeat the commands. A photo of both outputs helps diagnose the next failure. Leave Ethernet off during this comparison.
+3. For a reduced USB test, choose **2**. It uses polled input and USB without storage or networking. **3** starts this configuration in Terminal. Enter `desktop` to open the GUI. **4** skips USB and pointer initialization for keyboard-only recovery.
+4. To test the experimental I219 in normal mode, press F6 and Enter. If input stops, record whether this happened before or after Connect and whether the blue light next to the clock kept blinking.
+
+### Reading the input counters
+
+- `mouse` shows the keyboard scanning acknowledgement, i8042 interrupt count, errors, keyboard bytes and auxiliary bytes. A zero interrupt count is normal in polled recovery. Increasing byte counts with poor response point to a problem after capture. The display counters show the number of pixels written and requested by desktop repaint operations, excluding cursor overlays.
+- `usb` shows root ports, detected VID/PID pairs and the number of mouse reports. An active device with an increasing report count is sending data. A keyboard or pad on the built-in PS/2 controller does not contribute to USB counts.
+- With no active xHCI controller, setup stages 0 through 5 mean no controller selected, PCI BAR, mapping or ownership, halt, reset, and queue setup respectively. Per-port stages 1 through 5 mean reset, slot, address, device descriptor and configuration descriptor. Stage 7 means endpoint or device configuration. An unsupported interface can also be a storage device intentionally skipped during recovery.
 
 ### Normal desktop checks
 
@@ -56,13 +62,22 @@ The [freestanding network modules](https://github.com/TezzCorp-Pvt-Ltd/TezzNativ
 
 Run `tezzc run scratch/test_native_network.tn --bc` from the TEZZOS checkout to exercise parsing without a NIC. For a QEMU end-to-end test, use an e1000 adapter and user networking on a test machine. The restricted network in the README allows DHCP but blocks external browsing. With a local HTTP test server on the host loopback interface at port 18089 and unrestricted QEMU user networking, open `http://10.0.2.2:18089/`. Check that a redirect to a chunked HTML page loads, follow a link, then start a four-second delayed response. Press F1 and run `version` before the page completes.
 
-## 0.1.5 verification
+## 0.1.6 verification
 
-The [release record](https://tezznative.org/download/tezzos/0.1.5/release.json) separates the x64 ISO and USB checks. QEMU emulates the display and network interface. A successful run does not establish that the Latitude panel, firmware, I219 or Intel 8265 works. The current desktop still composites in software, and all built-in apps share kernel privileges.
+In an x64 QEMU session with six USB mouse attach and detach cycles and 12 PS/2 keyboard commands, the desktop wrote 1,880,170 of 7,679,232 requested repaint pixels. The keyboard and mouse controller reported zero errors. This measures display traffic for that session.
+
+The following QEMU measurements include capture overhead. Each set uses 24 keystrokes and measures the time from key injection to a visible change in the text region. The small differences are insufficient to establish a speed improvement on the Dell.
+
+| Image | Notes median / p95 | Terminal median / p95 |
+| --- | --- | --- |
+| 0.1.5 | 15.74 / 26.52 ms | 16.00 / 32.02 ms |
+| 0.1.6 | 15.55 / 28.42 ms | 15.79 / 28.42 ms |
+
+The [release record](https://tezznative.org/download/tezzos/0.1.6/release.json) separates the x64 ISO and USB checks. QEMU emulates the display and network interface. A successful run does not establish that the Latitude panel, firmware, I219 or Intel 8265 works. The current desktop still composites in software, and all built-in apps share kernel privileges.
 
 With QEMU VGA requesting 1366 × 768, OVMF reported a pitch of 5464 bytes but the captured display was 1360 pixels wide. That combination produced diagonal bands. The loader now prefers an aligned alternative when available. The same QEMU test selected 1280 × 800 and showed readable Terminal output with COM1 disabled. This is one reproducible display fault. The cause of the original physical black screen remains unconfirmed.
 
-Add `--panel-1366 --usb-storage` to the UEFI verifier command with `tezzos-usb.img` to compare the kernel's reported geometry with the captured frame and exercise the desktop. Run the UEFI USB verifier separately with `--recovery 2`, `--recovery 3` and `--recovery 4`. Repeat 2 and 3 with `--usb` to disable PS/2 and exercise xHCI alone. For normal startup add `--intel-usb` to exercise polling with a virtual Intel USB controller. The USB image path does not require the host USB drive.
+Add `--panel-1366 --usb-storage` to the UEFI verifier command with `tezzos-usb.img` to compare the kernel's reported geometry with the captured frame and exercise the desktop. Run the UEFI USB verifier separately with `--recovery 2`, `--recovery 3`, `--recovery 4` and `--recovery 5`. Repeat 2 and 3 with `--usb` to disable PS/2 and exercise xHCI alone. For normal startup add `--intel-usb` to include a virtual Intel controller alongside the emulated xHCI controller. The USB image path does not require the host USB drive.
 
 Run these checks in the TEZZ-OS directory with the matching SDK.
 
@@ -76,6 +91,8 @@ tezzc run scratch/test_wireless.tn --bc
 ## Event loop and drivers
 
 The x86-64 TEZZ KERNAL starts from the ELF entry shared by the TEZZOS UEFI loader and Limine BIOS boot. It initializes x86 SSE state, installs a 64-bit IDT, and sets up the PIC and PIT. Interrupt entry saves general registers and floating-point state before dispatching to TezzNative. Idle waits use bounded pause instructions so polled USB input can recover if timer delivery stops. This may increase idle CPU usage. Serial and polling provide an input path when legacy interrupt delivery is unavailable.
+
+Normal mode initializes the shared i8042 controller after USB handoff. Keyboard commands wait for device replies and the touchpad can be reset independently. Normal and laptop modes capture input during rendering with IRQs and keep polling as a fallback. The desktop compares changed areas against a RAM copy on XRGB displays. It skips unchanged pixels and falls back to the standard blitter if the extra buffer cannot be allocated.
 
 The shared i8042 input queue separates keyboard and auxiliary bytes before decoding. Both decoded queues are available to TezzShell and the desktop. The USB driver maps the PCI xHCI controller into the active page tables, hands off from firmware ownership, and submits control and interrupt transfers through DMA rings. It accepts USB 2 boot keyboards and relative boot mice on root ports, including devices attached after boot. Disconnect releases held keys and buttons. The driver reclaims a device's DMA storage after the controller confirms that its slot is disabled. Input uses the same key and pointer events as i8042. Unsupported interfaces and unavailable controllers leave the other input transports usable.
 

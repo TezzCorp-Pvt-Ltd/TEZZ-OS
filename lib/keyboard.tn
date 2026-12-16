@@ -18,7 +18,6 @@
 //    ev:KeyEvent = keyboard.read_event()  // non-blocking, full event
 // ═══════════════════════════════════════════════════════════════
 
-import "sys"
 import "vga"
 import "serial"
 import "ps2"
@@ -26,24 +25,8 @@ import "pit"
 
 extern fn tezz_usb_poll() -> int
 
-// ─── I/O ports ──────────────────────────────────────────────────
-
-let KBD_DATA_PORT:int    = 0x60   // keyboard data
-let KBD_STATUS_PORT:int  = 0x64   // controller status (read)
-let KBD_CMD_PORT:int     = 0x64   // controller command (write)
-
-// Controller commands
-let KBD_CMD_SET_LEDS:int          = 0xED
-let KBD_CMD_ECHO:int              = 0xEE
-let KBD_CMD_SET_SCANCODE_SET:int  = 0xF0
-let KBD_CMD_IDENTIFY:int          = 0xF2
-let KBD_CMD_SET_TYPEMATIC:int     = 0xF3
-let KBD_CMD_ENABLE_SCANNING:int   = 0xF4
-let KBD_CMD_DISABLE_SCANNING:int  = 0xF5
-let KBD_CMD_RESET:int             = 0xFF
-
-let KBD_ACK:int  = 0xFA
-let KBD_RESEND:int = 0xFE
+let KBD_CMD_SET_LEDS:int = 0xed
+let KBD_CMD_ENABLE_SCANNING:int = 0xf4
 
 // ─── Key codes (extended virtual keys, above ASCII) ─────────────
 
@@ -218,33 +201,12 @@ fn _sc_to_ascii(sc:int, shift:int) -> int:
 
 // ─── Internal helpers ────────────────────────────────────────────
 
-fn _kbd_wait_write() -> int:
-  timeout:int = 100000
-  while timeout > 0:
-    s:int = sys.sys_inb(KBD_STATUS_PORT)
-    if (s & 2) == 0: ret 0
-    timeout = timeout - 1
-  ret (0 - 1)
-
-fn _kbd_wait_read() -> int:
-  timeout:int = 100000
-  while timeout > 0:
-    s:int = sys.sys_inb(KBD_STATUS_PORT)
-    if (s & 1) != 0: ret 0
-    timeout = timeout - 1
-  ret (0 - 1)
-
-fn _kbd_send_cmd(cmd:int) -> int:
-  if sys.sys_inb(KBD_STATUS_PORT) == 0xff: ret -1
-  if _kbd_wait_write() != 0: ret -1
-  sys.sys_outb(KBD_DATA_PORT, cmd)
-  ret 0
+fn scanning() -> int: ret g_inited
 
 fn _update_leds() -> int:
-  if _kbd_send_cmd(KBD_CMD_SET_LEDS) != 0: ret -1
-  if _kbd_wait_write() != 0: ret -1
-  sys.sys_outb(KBD_DATA_PORT, g_leds & 7)
-  ret 0
+  if g_inited == 0: ret -1
+  if ps2.keyboard_command(KBD_CMD_SET_LEDS) < 0: ret -1
+  ret ps2.keyboard_command(g_leds & 7)
 
 fn _buf_push(ev:*KeyEvent) -> int:
   next_tail:int = (g_kbuf_tail + 1) % KBD_BUF_SIZE
@@ -372,7 +334,7 @@ fn _decode_scancode(scan:int) -> int:
     ch:int = _sc_to_ascii(sc, use_shift)
     // CapsLock flips case for alpha chars
     if caps != 0 && ch >= 97 && ch <= 122: ch = ch - 32
-    if caps != 0 && ch >= 65 && ch <= 90:  ch = ch + 32
+    else if caps != 0 && ch >= 65 && ch <= 90:  ch = ch + 32
     ev.keycode = ch
 
   ev.modifiers = g_modifiers
@@ -384,14 +346,12 @@ fn _decode_scancode(scan:int) -> int:
 fn init() -> int:
   g_modifiers = 0
   g_extended  = 0
-  g_leds      = MOD_NUMLOCK  // NumLock on by default
+  g_leds      = 0
   g_kbuf_head = 0
   g_kbuf_tail = 0
-  // Enable scanning
-  _kbd_send_cmd(KBD_CMD_ENABLE_SCANNING)
-  _update_leds()
-  g_inited = 1
-  ret 0
+  g_inited = 0
+  if ps2.keyboard_command(KBD_CMD_ENABLE_SCANNING) == 0: g_inited = 1
+  ret g_inited
 
 fn poll() -> int:
   if tezz_usb_poll() != 0:

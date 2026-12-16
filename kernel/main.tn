@@ -15,6 +15,7 @@
 import "serial"
 import "vga"
 import "keyboard"
+import "ps2"
 import "mouse"
 import "gdt"
 import "idt"
@@ -58,8 +59,8 @@ let COLOR_WHITE:int         = 15
 
 let TEZZOS_VERSION_MAJOR:int = 0
 let TEZZOS_VERSION_MINOR:int = 1
-let TEZZOS_VERSION_PATCH:int = 5
-let TEZZOS_VERSION_STR:str   = "0.1.5"
+let TEZZOS_VERSION_PATCH:int = 6
+let TEZZOS_VERSION_STR:str   = "0.1.6"
 let TEZZOS_BUILD_ARCH:str    = "x86_64"
 
 // ─────────────────────────────────────────────────────────────────
@@ -79,7 +80,7 @@ struct BootInfo:
   fb_pitch:int              // bytes per scanline
   fb_bpp:int                // bits per pixel
   fb_format:int             // Limine memory model and RGB mask sizes and shifts
-  boot_mode:int             // 0 normal, 1 safe desktop, 2 safe terminal, 3 minimal terminal
+  boot_mode:int             // 0 normal, 1 safe desktop, 2 safe terminal, 3 minimal terminal, 4 laptop desktop
   loader:int                // 1 for TEZZOS UEFI, 0 for Limine
 
 // Populated by the boot stub before kmain() is called
@@ -137,43 +138,46 @@ fn hardware_init() -> int:
   serial.log("HW", "8. SYSCALL & PROC")
   syscall.init()
   proc.init()
-  vga.print("[3/7] Keyboard and local files\n")
-  serial.log("HW", "9. KEYBOARD")
-  keyboard.init()
-  serial.log("HW", "11. VFS")
+  vga.print("[3/7] Local files\n")
   vfs.init()
   if g_bootinfo.boot_mode == 3:
     cpu.init()
+    keyboard.init()
     vga.print("Minimal terminal: PS/2 keyboard only.\n")
     serial.log("Boot", "Minimal keyboard recovery")
     ret 0
-  vga.print("[4/7] PS/2 pointing device\n")
-  if mouse.init() != 0:
+
+  // Take USB ownership first. Firmware can change i8042 emulation at handoff.
+  if g_bootinfo.boot_mode == 0:
+    vga.print("[4/7] PCI devices and storage controllers\n")
+    hw.init()
+    vga.print("[5/7] USB controller and devices\n")
+    tezz_usb_init(0)
+  else:
+    cpu.init()
+    if g_bootinfo.boot_mode != 4:
+      vga.print("Recovery: PS/2 and USB input, RAM only, offline.\n")
+      pci.scan()
+      tezz_usb_init(1)
+    else:
+      serial.log("Boot", "Laptop desktop, USB takeover skipped")
+
+  vga.print("[6/7] Keyboard and pointing device\n")
+  ps2.configure()
+  if keyboard.init() != 0: serial.log("Input", "Keyboard scanning enabled")
+  if mouse.start((g_bootinfo.boot_mode == 4) as int) != 0:
     serial.log("Input", "PS/2 pointer ready")
   else:
     serial.log("Input", "PS/2 pointer not detected")
-  if g_bootinfo.boot_mode != 0:
-    cpu.init()
-    vga.print("Recovery: PS/2 and USB input, RAM only, offline.\n")
-    pci.scan()
-    tezz_usb_init(1)
+  ps2.start_counting()
+  if g_bootinfo.boot_mode == 1 || g_bootinfo.boot_mode == 2:
     serial.log("Boot", "Recovery input ready, storage and network skipped")
     ret 0
-  vga.print("[5/7] PCI devices and storage controllers\n")
-  serial.log("HW", "12. MASTER HARDWARE (CPU, PCI, ATA, GPU, WIRELESS)")
-  hw.init()
-  vga.print("[6/7] USB controller and devices\n")
-  tezz_usb_init(0)
-  vga.print("[7/7] Looking for a TEZZFS home volume\n")
-  vfs.mount_home()
-  // Modern Intel xHCI systems can leave legacy PIC routing unavailable
-  // after ExitBootServices. Keep the same polled input path as recovery.
-  i:int = 0
-  while i < pci.get_count():
-    if pci.get_vendor_id(i) == 0x8086 && pci.get_class_id(i) == 12 && pci.get_subclass_id(i) == 3:
-      serial.log("IRQ", "Intel USB platform, using polled input and TSC")
-      ret 0
-    i += 1
+  if g_bootinfo.boot_mode == 0:
+    vga.print("[7/7] Looking for a TEZZFS home volume\n")
+    vfs.mount_home()
+  // Capture keys and AUX bytes even while copying a large frame. The
+  // foreground still polls both queues when an IRQ fails to arrive.
   pic.enable_irq(1)
   if mouse.available() != 0:
     pic.enable_irq(2)
@@ -250,7 +254,7 @@ fn kmain() -> int:
     serial.log("Display", "No supported framebuffer; using the serial console")
     vga.init_serial()
   vga.set_color(COLOR_LIGHT_CYAN, COLOR_BLACK)
-  vga.print("TEZZOS 0.1.5   /   TEZZ KERNAL x64\n")
+  vga.print("TEZZOS 0.1.6   /   TEZZ KERNAL x64\n")
   vga.set_color(COLOR_LIGHT_GREY, COLOR_BLACK)
   if g_bootinfo.loader == 1 && g_bootinfo.boot_mode == 0:
     vga.print("If startup stops here, restart and press 2 or 3 at the TEZZOS menu.\n\n")
@@ -260,7 +264,7 @@ fn kmain() -> int:
   if hardware_init() < 0: ret kernel_panic("Unable to initialize kernel memory")
   serial.log("TezzOS", "Hardware ready")
 
-  if vga.is_fb() != 0 && g_bootinfo.boot_mode < 2 && g_bootinfo.fb_width >= 640 && g_bootinfo.fb_height >= 480:
+  if vga.is_fb() != 0 && (g_bootinfo.boot_mode < 2 || g_bootinfo.boot_mode == 4) && g_bootinfo.fb_width >= 640 && g_bootinfo.fb_height >= 480:
     vga.print("Starting desktop...\n")
     mouse.set_console_cursor(0)
     vga.cursor_hide()
@@ -409,7 +413,7 @@ fn boot_banner() -> int:
   vga.set_color(COLOR_WHITE, COLOR_BLACK)
   vga.print("║  Version: ")
   vga.set_color(COLOR_LIGHT_GREEN, COLOR_BLACK)
-  vga.print("0.1.5")
+  vga.print("0.1.6")
   vga.set_color(COLOR_WHITE, COLOR_BLACK)
   vga.print("  ")
   vga.set_color(COLOR_YELLOW, COLOR_BLACK)

@@ -1,14 +1,16 @@
-# TEZZOS 0.1.5
+# TEZZOS 0.1.6
 
 TEZZOS is a freestanding x86-64 operating system written in TezzNative. The TEZZOS UEFI loader prepares page tables and hands the memory map and framebuffer to TEZZ KERNAL. The hybrid boot images also support legacy BIOS through Limine.
 
 ## Run TEZZOS
 
-- Recommended for the Dell Latitude 5480 retest. [UEFI USB image, 48 MiB](https://tezznative.org/download/tezzos/0.1.5/tezzos-usb.img) · [SHA-256](https://tezznative.org/download/tezzos/0.1.5/tezzos-usb.img.sha256). One FAT32 partition with a self-contained unsigned EFI loader.
-- Desktop test image 0.1.5, unsigned. [x64 ISO](https://tezznative.org/download/tezzos/0.1.5/tezzos-x64.iso) · [SHA-256](https://tezznative.org/download/tezzos/0.1.5/tezzos-x64.iso.sha256)
+- Recommended for the Dell Latitude 5480 retest. [UEFI USB image, 48 MiB](https://tezznative.org/download/tezzos/0.1.6/tezzos-usb.img) · [SHA-256](https://tezznative.org/download/tezzos/0.1.6/tezzos-usb.img.sha256). One FAT32 partition with a self-contained unsigned EFI loader.
+- Desktop test image 0.1.6, unsigned. [x64 ISO](https://tezznative.org/download/tezzos/0.1.6/tezzos-x64.iso) · [SHA-256](https://tezznative.org/download/tezzos/0.1.6/tezzos-x64.iso.sha256)
 - Previous 0.1.0 signed image for owner-managed UEFI Secure Boot. [x64 ISO](https://tezznative.org/download/tezzos/0.1.0/tezzos-x64-secure.iso) · [SHA-256](https://tezznative.org/download/tezzos/0.1.0/tezzos-x64-secure.iso.sha256) · [Public UEFI certificate](https://tezznative.org/download/tezzos/0.1.0/tezzos-uefi-db.cer)
 
-Write the raw image to a spare USB with an imaging tool. Writing replaces the contents of the selected USB. Select the UEFI USB entry via the one-time boot menu. The 0.1.5 test images require firmware that accepts unsigned EFI applications. The signed 0.1.0 image is a separate release.
+Write the raw image to a spare USB with an imaging tool. Writing replaces the contents of the selected USB. Select the UEFI USB entry via the one-time boot menu. The 0.1.6 test images require firmware that accepts unsigned EFI applications. The signed 0.1.0 image is a separate release.
+
+For a laptop with intermittent input, try **5** first. It opens an offline desktop with basic PS/2 input and skips USB takeover and disk mounting. To test a wired USB mouse, restart and select **1** or **2**. Run `mouse` and `usb` in Terminal for controller and event counts.
 
 At the UEFI menu, press **1** for normal startup (automatic after three seconds), **2** for safe desktop, or **3** for recovery Terminal. Options 2 and 3 poll PS/2 and direct xHCI USB input with RAM storage and networking off. Type `desktop` in Terminal to start the safe GUI. **4** keeps a minimal PS/2 keyboard path if USB initialization fails. [Laptop retest steps](docs/tezz_desktop.md#laptop-retest).
 
@@ -62,7 +64,7 @@ TEZZ_OS_BUILD_DIR=build/signed \
 
 The verifier accepts `--secure-boot` with Secure Boot-capable OVMF firmware and a writable vars template already provisioned with a platform key and the signing certificate in `db`. It checks for Secure Boot in the guest and supports rejection cases.
 
-For a physical x64 boot, copy the ISO to a spare USB drive as a disk image, then select the corresponding UEFI USB entry from the machine's one-time boot menu. On the signed path, keep Secure Boot enabled and look for `TEZZOS: UEFI Secure Boot active` in the boot output. Check `version`, `gpuinfo`, and desktop input before recording a hardware pass. The previous 0.1.0 image reached the desktop via UEFI on an i5-6300U laptop with a 1366 by 768 framebuffer and PS/2 input. Restart failed there. The 0.1.5 image needs a physical retest.
+For a physical x64 boot, copy the ISO to a spare USB drive as a disk image, then select the corresponding UEFI USB entry from the machine's one-time boot menu. On the signed path, keep Secure Boot enabled and look for `TEZZOS: UEFI Secure Boot active` in the boot output. Check `version`, `gpuinfo`, and desktop input before recording a hardware pass. The previous 0.1.0 image reached the desktop via UEFI on an i5-6300U laptop with a 1366 by 768 framebuffer and PS/2 input. Restart failed there. The 0.1.6 image needs a physical retest.
 
 ## Persistent home directory
 
@@ -90,7 +92,7 @@ For the signed image, pass `--firmware` and `--vars` with a matching Secure Boot
 
 ## Verify the desktop
 
-The [0.1.5 verification record](https://tezznative.org/download/tezzos/0.1.5/release.json) lists the tested paths. The desktop suite checks GUI startup, the timer, editor input, drag and resize, window switching, VFS save and readback, repeated clear, scrolling and display reporting. Add `--ethernet --restart` for DHCP link recovery and a complete guest reboot or `--inventory --menu-restart` for an unsupported PCI device and the two-click menu command.
+The [0.1.6 verification record](https://tezznative.org/download/tezzos/0.1.6/release.json) lists the tested paths. The desktop suite checks GUI startup, the timer, editor input, drag and resize, window switching, VFS save and readback, repeated clear, scrolling and display reporting. Add `--ethernet --restart` for DHCP link recovery and a complete guest reboot or `--inventory --menu-restart` for an unsupported PCI device and the two-click menu command.
 
 ```sh
 python scratch/test_uefi_vm.py build/tezzos.iso --out build/verify-bios

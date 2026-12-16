@@ -66,6 +66,17 @@ static Device devices[DEVICES];
 static unsigned entry_size, event_index, event_cycle, port_count, slot_count, port_power_control;
 static int ports_dirty;
 static int hid_only;
+static unsigned controller_stage, mouse_reports;
+static uint8_t probe_stage[256], retries[256];
+static uint32_t device_ids[256];
+
+// Some physical host controllers cannot service MMIO immediately after reset.
+// Delay by the clock with a second bound if the platform clock stops.
+static void settle(unsigned ms){
+    int64_t start = pit__uptime_ms();
+    for(unsigned i = 0; i < ms * 50000u && pit__uptime_ms() - start < ms; ++i)
+        __asm__ volatile("pause");
+}
 static uint8_t attempted_port[256], held_keys[384];
 static int64_t next_port_check, settle_until[256];
 static unsigned mouse_changes, mouse_attaches;
@@ -360,7 +371,11 @@ static int attach(Device *dev){
     slot[0] = (dev->speed << 20) | (1u << 27);
     slot[1] = dev->port << 16;
     endpoint_context(context(input,2),&dev->command,4,initial_packet,0);
-    if(!command(ADDRESS_DEVICE,dev->slot,physical(input),0) || !control(dev,0x80,6,0x100,0,8)) return 0;
+    probe_stage[dev->port] = 3;
+    if(!command(ADDRESS_DEVICE,dev->slot,physical(input),0)) return 0;
+    settle(3);
+    probe_stage[dev->port] = 4;
+    if(!control(dev,0x80,6,0x100,0,8)) return 0;
     unsigned packet = memory->descriptor[7];
     if(dev->speed >= 4){
         if(packet == 9) packet = 512;
@@ -375,10 +390,16 @@ static int attach(Device *dev){
         context(input,2)[1] = (context(input,2)[1] & 0x0000FFFFu) | (packet << 16);
         if(!command(EVALUATE,dev->slot,physical(input),0)) return 0;
     }
+    if(!control(dev,0x80,6,0x100,0,18) || memory->descriptor[1] != 1) return 0;
+    device_ids[dev->port] = (uint32_t)word(memory->descriptor+8) << 16 | word(memory->descriptor+10);
+    probe_stage[dev->port] = 5;
     if(!control(dev,0x80,6,0x200,0,9) || memory->descriptor[1] != 2) return 0;
     unsigned length = word(memory->descriptor + 2);
     if(length < 9 || length > sizeof(memory->descriptor) ||
-       !control(dev,0x80,6,0x200,0,length) || !find_endpoint(dev,length)) return 0;
+       !control(dev,0x80,6,0x200,0,length)) return 0;
+    probe_stage[dev->port] = 6;
+    if(!find_endpoint(dev,length)) return 0;
+    probe_stage[dev->port] = 7;
     unsigned configuration = memory->descriptor[5];
     memset(input,0,sizeof(memory->input));
     if(dev->protocol == 0x50){
@@ -423,6 +444,7 @@ static int take_ownership(uint32_t capabilities){
 }
 
 static int controller(uint64_t bar, unsigned *ports, unsigned *slots){
+    controller_stage = 2;
     registers = (void *)(uintptr_t)vmem__map_mmio(bar,MMIO_SIZE);
     if(!registers) return 0;
     uint32_t cap = read32(registers,0);
@@ -435,6 +457,7 @@ static int controller(uint64_t bar, unsigned *ports, unsigned *slots){
     if(version < 0x100 || offset < 0x20 || !*slots || !*ports || scratch > SCRATCH_LIMIT ||
        offset + 0x400 + *ports * 16 > MMIO_SIZE || run < offset || run > MMIO_SIZE - 64 ||
        doorbell < offset || doorbell > MMIO_SIZE - 4u * (*slots + 1) || !take_ownership(capabilities)) return 0;
+    controller_stage = 3;
     entry_size = capabilities & 4 ? 16 : 8;
     port_power_control = (capabilities >> 3) & 1;
     operational = registers + offset;
@@ -442,10 +465,13 @@ static int controller(uint64_t bar, unsigned *ports, unsigned *slots){
     interrupter = registers + run + 0x20;
     write32(operational,0,0);
     if(!wait_bits(operational,4,1,1,100)) return 0;
+    controller_stage = 4;
     write32(operational,0,2);
+    settle(2);
     if(!wait_bits(operational,0,2,0,500) || !wait_bits(operational,4,1u << 11,0,500) ||
        !(read32(operational,8) & 1)) return 0;
 
+    controller_stage = 5;
     size_t bytes = (sizeof(Dma) + PAGE - 1) & ~(size_t)(PAGE - 1);
     dma_pages = bytes / PAGE + scratch;
     int64_t address = pmem__alloc_n(dma_pages);
@@ -528,10 +554,13 @@ static void detach(Device *dev, int mark_dirty){
 static void probe_port(unsigned port, unsigned index, uint32_t state){
     unsigned offset = root_port(port);
     attempted_port[port] = 1;
+    probe_stage[port] = 1;
+    device_ids[port] = 0;
     unsigned speed = (state >> 10) & 15;
     if(speed < 4 || !(state & PORT_ENABLED)){
         write32(operational,offset,(state & PORT_WRITABLE) | PORT_RESET);
         if(!wait_bits(operational,offset,PORT_RESET | PORT_ENABLED,PORT_ENABLED,250)) return;
+        settle(12);
         state = read32(operational,offset);
         speed = (state >> 10) & 15;
     }
@@ -543,6 +572,7 @@ static void probe_port(unsigned port, unsigned index, uint32_t state){
     }
     write32(operational,offset,state & (PORT_WRITABLE | PORT_CHANGES));
     if(speed < 1 || speed > 5) return;
+    probe_stage[port] = 2;
     Trb result;
     if(!command(ENABLE_SLOT,0,0,&result)) return;
     unsigned slot = result.control >> 24;
@@ -554,6 +584,7 @@ static void probe_port(unsigned port, unsigned index, uint32_t state){
         detach(dev, 0);
         return;
     }
+    probe_stage[port] = 8;
     arm_report(dev);
     if(dev->protocol == 2){ ++mouse_changes; ++mouse_attaches; last_mouse_port = dev->port; }
     serial__log("USB",dev->protocol == 1 ? "xHCI boot keyboard attached" :
@@ -575,6 +606,8 @@ static void reconcile_ports(int initial){
         int changed = (state & PORT_CONNECT_CHANGE) != 0;
         if(!connected || changed){
             attempted_port[port] = 0;
+            retries[port] = probe_stage[port] = 0;
+            device_ids[port] = 0;
             settle_until[port] = connected && !initial ? now + 100 : 0;
         }
         Device *existing = 0;
@@ -596,7 +629,17 @@ static void reconcile_ports(int initial){
             continue;
         }
         for(unsigned index = 0; index < DEVICES; ++index){
-            if(!devices[index].slot){ probe_port(port,index,state); probed = 1; break; }
+            if(devices[index].slot) continue;
+            probe_port(port,index,state);
+            // One deferred retry for a slow port or descriptor. Never retry
+            // unsupported interfaces, live DMA slots or storage commands.
+            if(!devices[index].slot && probe_stage[port] <= 5 && !retries[port]){
+                retries[port] = 1;
+                attempted_port[port] = 0;
+                settle_until[port] = pit__uptime_ms() + 250;
+            }
+            probed = 1;
+            break;
         }
     }
 }
@@ -607,6 +650,7 @@ int64_t TEZZ_ABI tezz_usb_init(int64_t input_only){
         int64_t bus = pci__get_bus(i), dev = pci__get_dev(i), fn = pci__get_func(i);
         uint32_t class = (uint32_t)pci__read_32(bus,dev,fn,8);
         if(class >> 8 != 0x0c0330) continue;
+        controller_stage = 1;
         uint32_t low = (uint32_t)pci__read_32(bus,dev,fn,0x10);
         if((low & 1) || (low & 6) == 2 || (low & 6) == 6) continue;
         uint64_t bar = low & ~15u;
@@ -618,7 +662,9 @@ int64_t TEZZ_ABI tezz_usb_init(int64_t input_only){
         if(controller(bar,&ports,&slots)){
             port_count = ports;
             slot_count = slots;
+            controller_stage = 6;
             power_ports();
+            settle(25);
             reconcile_ports(1);
         }
         else{
@@ -696,6 +742,7 @@ static void dispatch_event(const Trb *message){
         if(!dev->active || dev->slot != slot || dev->transfer != message->parameter) continue;
         if((code != SUCCESS && code != SHORT_PACKET) || residue > dev->packet ||
            !(read32(operational,root_port(dev->port)) & PORT_CONNECTED)){
+            probe_stage[dev->port] = 9;
             release_input(dev);
             ports_dirty = 1;
             return;
@@ -704,6 +751,7 @@ static void dispatch_event(const Trb *message){
         unsigned length = dev->packet - residue;
         if(dev->protocol == 1 && length >= 8) keyboard(dev,report);
         else if(dev->protocol == 2 && length >= 3){
+            ++mouse_reports;
             dev->buttons = report[0] & 7;
             mouse__inject_relative((int8_t)report[1],(int8_t)report[2],mouse_buttons(),
                                    length >= 4 ? -(int8_t)report[3] : 0);
@@ -727,6 +775,10 @@ int64_t tezz_mouse_changes(void){ return mouse_changes; }
 int64_t tezz_mouse_attaches(void){ return mouse_attaches; }
 
 int64_t TEZZ_ABI tezz_usb_info(int64_t field){
+    if(field == 6) return controller_stage;
+    if(field == 7) return mouse_reports;
+    if(field > 256 && field <= 256 + port_count) return probe_stage[field - 256];
+    if(field > 512 && field <= 512 + port_count) return device_ids[field - 512];
     if(field == 0) return port_count;
     if(field == 3) return mouse_attaches;
     if(field == 4) return mouse_detaches;
