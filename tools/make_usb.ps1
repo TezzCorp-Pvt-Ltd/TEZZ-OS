@@ -17,7 +17,7 @@ if ($Help -or (!$Drive -and !$IsoHybrid -and !$Image)) {
     Write-Host "Use -IsoHybrid to print the ISO path and checksum."
     Write-Host "Use -Image to copy the hybrid ISO to a bootable disk image."
     Write-Host "Use -Drive E: to copy UEFI files onto an existing FAT32 USB drive."
-    Write-Host "Add -Format to erase a selected USB volume or -LegacyBios to install its BIOS boot sector."
+    Write-Host "Add -Format to erase a selected USB volume. For legacy BIOS, write the hybrid image in raw mode."
     return
 }
 
@@ -49,6 +49,7 @@ try {
         }
         return
     }
+    if ($LegacyBios) { throw "Use -Image and write the complete hybrid image for BIOS boot. File copy is UEFI only." }
     if ($Drive -notmatch '^([A-Za-z])(?::\\?)?$') { throw "Specify a drive letter such as E:." }
     $letter = $Matches[1].ToUpperInvariant()
     $partition = Get-Partition -DriveLetter $letter
@@ -61,7 +62,6 @@ try {
     $stage = Join-Path $build "iso-x64"
     $files = @("EFI/BOOT/BOOTX64.EFI")
     if (Test-Path -LiteralPath (Join-Path $stage "KERNAL.ELF") -PathType Leaf) { $files += "KERNAL.ELF" }
-    if ($LegacyBios) { $files += @("boot/limine/limine.conf", "boot/limine/limine-bios.sys", "boot/tezz-kernal.elf") }
     foreach ($name in $files) {
         if (!(Test-Path -LiteralPath (Join-Path $stage $name) -PathType Leaf)) {
             throw "Missing ISO source $name. Rebuild with build.ps1 -Iso."
@@ -84,12 +84,6 @@ try {
             Copy-Item -LiteralPath (Join-Path $stage $name) -Destination $target -Force
         }
         Write-Host "Installed x64 UEFI boot files to $destination"
-    }
-    if ($LegacyBios -and $PSCmdlet.ShouldProcess($disk.FriendlyName, "Update the USB disk BIOS boot sector")) {
-        $device = "\\.\PhysicalDrive" + $disk.Number
-        $ErrorActionPreference = "Continue"
-        & ".\tools\limine\limine.exe" bios-install $device
-        if ($LASTEXITCODE -ne 0) { throw "Limine BIOS installation failed." }
     }
 }
 finally {

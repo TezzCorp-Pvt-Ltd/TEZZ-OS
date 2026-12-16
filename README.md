@@ -1,23 +1,21 @@
-# TEZZOS 0.1.14
+# TEZZOS 0.1.15
 
-TEZZOS is a freestanding x86-64 operating system written in TezzNative. The TEZZOS UEFI loader prepares page tables and hands the memory map and framebuffer to TEZZ KERNAL. The hybrid boot images also support legacy BIOS through Limine.
+TEZZOS is a freestanding x86-64 operating system written in TezzNative. The TEZZOS UEFI loader prepares page tables and hands the memory map and framebuffer to TEZZ KERNAL. The hybrid ISO also boots through the [TEZZOS BIOS loader](boot/bios.s). Both paths use the same kernel entry and boot information structure.
 
-The [0.1.14 desktop](https://tezznative.org/download/tezzos/0.1.14/desktop.png) has framed windows, separate taskbar buttons, a larger pointer and padding around Terminal text. The input caret blinks every half second while Terminal has focus. The [network panel](https://tezznative.org/download/tezzos/0.1.14/network.png) separates Wi-Fi diagnostics from Ethernet. Both screenshots show QEMU.
+The [0.1.15 desktop](https://tezznative.org/download/tezzos/0.1.15/desktop.png) has framed windows, separate taskbar buttons, a larger pointer and padding around Terminal text. The input caret blinks every half second while Terminal has focus. The [network panel](https://tezznative.org/download/tezzos/0.1.15/network.png) separates Wi-Fi diagnostics from Ethernet. Both screenshots show QEMU.
 
-### What's new in 0.1.14
+### What's new in 0.1.15
 
-- **Android USB tethering** now handles a phone that initially presents a media interface. In boot mode 1, connect the unlocked phone, press F1 and run `usb`. Enable USB tethering on Android, then run `usb`, `net tether` and `net`. The driver supports RNDIS and CDC NCM. [POCO F7 and Latitude retest steps](docs/tezz_desktop.md#android-usb-tethering).
-- **USB recovery** can restart a stalled command ring once the controller confirms it has stopped. The `usb` command shows recovery counts and separates slot allocation, phone configuration and network negotiation failures.
-- **Battery detection** checks ACPI and SMBIOS at UEFI boot. Run `battery` for the source of the reading. A listed battery can have an unknown charge. Dynamic ACPI methods remain unsupported.
-- **Intel 8265** keeps the controller awake while waiting for the INIT response and detects the invalid bus reads seen on the Latitude. [Wi-Fi startup is still a diagnostic](docs/tezz_desktop.md#intel-8265-initialization-test). Scanning and joining are unavailable.
+- **Native BIOS boot** works from the hybrid ISO as a CD or a raw disk. The loader checks the kernel checksum, sets up the display and page tables, and passes an E820 memory map and ACPI root when available. See [boot requirements and tests](docs/tezzos_vfs_and_baremetal_boot.md).
+- **Android USB** checks for a network function in additional phone configurations. `usb rescan` now retries a previously configured media phone. For the [POCO F7 retest](docs/tezz_desktop.md#android-usb-tethering), enable tethering on Android, run `usb rescan`, wait and run `usb`. If RNDIS or NCM is active, use `net tether` and `net` to check for a lease.
+- **Latitude 5480 results from 0.1.14** include an Intel 8265 INIT ALIVE reply, POCO media detection and a 67,990 mWh battery design capacity. [Wi-Fi startup](docs/tezz_desktop.md#intel-8265-initialization-test) remains a diagnostic. Wi-Fi scanning and joining, live battery charge on this Dell and a physical tethering connection remain open.
 
 ## Run TEZZOS
 
-- Recommended for the Dell Latitude 5480 retest. [UEFI USB image, 48 MiB](https://tezznative.org/download/tezzos/0.1.14/tezzos-usb.img) · [SHA-256](https://tezznative.org/download/tezzos/0.1.14/tezzos-usb.img.sha256). One FAT32 partition with a self-contained unsigned EFI loader.
-- Desktop test image 0.1.14, unsigned. [x64 ISO](https://tezznative.org/download/tezzos/0.1.14/tezzos-x64.iso) · [SHA-256](https://tezznative.org/download/tezzos/0.1.14/tezzos-x64.iso.sha256)
-- Previous 0.1.0 signed image for owner-managed UEFI Secure Boot. [x64 ISO](https://tezznative.org/download/tezzos/0.1.0/tezzos-x64-secure.iso) · [SHA-256](https://tezznative.org/download/tezzos/0.1.0/tezzos-x64-secure.iso.sha256) · [Public UEFI certificate](https://tezznative.org/download/tezzos/0.1.0/tezzos-uefi-db.cer)
+- Recommended for the Dell Latitude 5480 retest. [UEFI USB image, 48 MiB](https://tezznative.org/download/tezzos/0.1.15/tezzos-usb.img) · [SHA-256](https://tezznative.org/download/tezzos/0.1.15/tezzos-usb.img.sha256). One FAT32 partition with a self-contained unsigned EFI loader.
+- Desktop test image 0.1.15, unsigned. [x64 ISO](https://tezznative.org/download/tezzos/0.1.15/tezzos-x64.iso) · [SHA-256](https://tezznative.org/download/tezzos/0.1.15/tezzos-x64.iso.sha256)
 
-Write the raw image to a spare USB with an imaging tool. Writing replaces the contents of the selected USB. Select the UEFI USB entry via the one-time boot menu. The 0.1.14 test images require firmware that accepts unsigned EFI applications. The signed 0.1.0 image is a separate release.
+Write the raw image to a spare USB with an imaging tool. Writing replaces the contents of the selected USB. Select the UEFI USB entry via the one-time boot menu. The 0.1.15 test images require firmware that accepts unsigned EFI applications. For BIOS boot, write the entire ISO in raw (DD) mode. BIOS requires x86-64, extended disk reads, E820 memory reporting and VBE 1024×768 at 32 bits per pixel. BIOS boots directly into normal mode.
 
 For the Latitude 5480 retest, choose **1** and leave the pendrive connected. Press **F6** and click Wi-Fi or press **Enter** to see details. Check the pointer and blue dot beside the clock, press **Esc**, then type in Notes. **2** provides an offline fallback. The [USB mouse issue](docs/usb_mouse_latitude_5480.md) is deferred.
 
@@ -42,7 +40,7 @@ Use `gpuinfo` for the detected PCI display controller and the actual framebuffer
 
 ## Build from source
 
-Use the [matching TezzNative source checkout](https://github.com/TezzCorp-Pvt-Ltd/TezzNative/tree/c81be82623787feefbd811c77a02ef443f72e48b) with the freestanding GUI runtime and the new `bare_net` and `bare_http` modules. Older SDKs without these modules cannot build this release. The kernel and UEFI loader build with TezzC, Clang, and LLD. ISO packaging uses Python 3 to create the EFI boot volume and xorriso to create the hybrid image. On Linux the build uses a native C compiler to build the bundled Limine BIOS installer.
+Use the [matching TezzNative source checkout](https://github.com/TezzCorp-Pvt-Ltd/TezzNative/tree/b0a00713a69228bbf6773f5c1450fa37ee9a2c59) with the freestanding GUI runtime and the new `bare_net` and `bare_http` modules. Older SDKs without these modules cannot build this release. The kernel and UEFI loader build with TezzC, Clang, and LLD. ISO packaging uses Python 3 to create the EFI boot volume and xorriso to create the hybrid image. The BIOS stage uses the same Clang and LLD toolchain.
 
 | Platform | Kernel ELF | Hybrid x64 ISO |
 | --- | --- | --- |
@@ -73,7 +71,7 @@ TEZZ_OS_BUILD_DIR=build/signed \
 
 The verifier accepts `--secure-boot` with Secure Boot-capable OVMF firmware and a writable vars template already provisioned with a platform key and the signing certificate in `db`. It checks for Secure Boot in the guest and supports rejection cases.
 
-For a physical x64 boot, copy the ISO to a spare USB drive as a disk image, then select the corresponding UEFI USB entry from the machine's one-time boot menu. On the signed path, keep Secure Boot enabled and look for `TEZZOS: UEFI Secure Boot active` in the boot output. Check `version`, `gpuinfo`, and desktop input before recording a hardware pass. The previous 0.1.0 image reached the desktop via UEFI on an i5-6300U laptop with a 1366 by 768 framebuffer and PS/2 input. Restart failed there. The 0.1.14 image needs a physical retest.
+For a physical x64 boot, copy the ISO to a spare USB drive as a disk image, then select the corresponding UEFI USB entry from the machine's one-time boot menu. On the signed path, keep Secure Boot enabled and look for `TEZZOS: UEFI Secure Boot active` in the boot output. Check `version`, `gpuinfo`, and desktop input before recording a hardware pass. The previous 0.1.0 image reached the desktop via UEFI on an i5-6300U laptop with a 1366 by 768 framebuffer and PS/2 input. Restart failed there. The 0.1.15 image needs a physical retest.
 
 ## Persistent home directory
 
@@ -101,7 +99,7 @@ For the signed image, pass `--firmware` and `--vars` with a matching Secure Boot
 
 ## Verify the desktop
 
-The [0.1.14 verification record](https://tezznative.org/download/tezzos/0.1.14/release.json) lists the tested paths. The desktop suite checks GUI startup, the timer, editor input, drag and resize, window switching, VFS save and readback, repeated clear, scrolling and display reporting. Add `--ethernet --restart` for DHCP link recovery and a complete guest reboot or `--inventory --menu-restart` for an unsupported PCI device and the two-click menu command.
+The [0.1.15 verification record](https://tezznative.org/download/tezzos/0.1.15/release.json) lists the tested paths. The desktop suite checks GUI startup, the timer, editor input, drag and resize, window switching, VFS save and readback, repeated clear, scrolling and display reporting. Add `--ethernet --restart` for DHCP link recovery and a complete guest reboot or `--inventory --menu-restart` for an unsupported PCI device and the two-click menu command.
 
 ```sh
 python scratch/test_uefi_vm.py build/tezzos.iso --out build/verify-bios
@@ -143,8 +141,8 @@ The optional `--usb` flag runs with the i8042 controller disabled and adds a boo
 
 | Area | Implemented in TEZZOS | Further work |
 | --- | --- | --- |
-| Boot | x64 TEZZOS UEFI loader, owner-enrolled Secure Boot image, and Limine legacy BIOS fallback. | Physical firmware validation and ARM64. |
-| Display | Validated 32-bit RGB masks from GOP or Limine, a bitmap console, and retained TezzNative widgets. The desktop publishes damaged rectangles and uses its own backbuffer. | Physical display validation, display mode changes, and native GPU acceleration. |
+| Boot | TEZZOS x64 UEFI and BIOS loaders. Earlier owner-enrolled Secure Boot tests used 0.1.0. | Physical firmware validation and ARM64. |
+| Display | Validated 32-bit RGB masks from GOP or VBE, a bitmap console, and retained TezzNative widgets. The desktop publishes damaged rectangles and uses its own backbuffer. | Physical display validation, display mode changes, and native GPU acceleration. |
 | Input and timing | Interrupt-driven i8042 input, bounded polling, optional serial input, xHCI root-port keyboards and relative mice. Hotplug produces a desktop notice and a PC speaker chime. | Physical USB and speaker validation, hubs and richer HID reports. |
 | Memory | Boot memory-map-based physical allocation, a kernel heap, and four-level kernel page mapping for MMIO. | Process address spaces, full memory protection, and multi-core support. |
 | OS services | TezzShell, VFS, Files, Notes, Settings, text Browser, SATA/AHCI and experimental USB mass storage. | Physical USB persistence, NVMe, process isolation and executable loading. |

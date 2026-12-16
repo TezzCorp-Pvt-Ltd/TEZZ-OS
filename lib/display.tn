@@ -1,4 +1,4 @@
-// Console geometry comes from the validated UEFI or Limine framebuffer handoff.
+// Console geometry comes from the validated UEFI or TEZZOS framebuffer handoff.
 import "pci"
 import "fb"
 

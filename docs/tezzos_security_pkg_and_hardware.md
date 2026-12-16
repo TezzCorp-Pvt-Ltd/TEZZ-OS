@@ -14,7 +14,7 @@ This milestone resolves all core user-facing and hardware requirements for **TEZ
 1. **Terminal Scrolling Auto-Stick Fixed**: The viewport now stays firmly anchored when scrolling up to read command history, logs, and documentation. Non-terminating keypresses, mouse movement, and clicks within the terminal no longer snap to the bottom. Only pressing `Enter` or `End` returns the viewport to the live prompt.
 2. **Bare-Metal Mouse & Touchpad Compatibility**: Fixed hardware detection on physical laptops and PCs by implementing dual-port PS/2 controller enablement, IBM/Synaptics timing delays (`sys_inb(0x80)`), increased wait loops (1,000,000 cycles for 300–500ms BAT settling), a graceful fallback to `0xF6` defaults for modern UEFI touchpads (Synaptics, ELAN, ALPS), and removing legacy southbridge status bit-5 masking.
 3. **"Vendor" in Kernel Analysis**: Complete architectural breakdown explaining what "vendor" code means in OS engineering, why traditional OSes use it, and why TEZZ-OS deliberately avoids proprietary vendor blobs in favor of sovereign, open-standard drivers.
-4. **Kernel File Read-Only Protection**: Critical boot and kernel files (`/boot`, `/boot/tezz-kernal.elf`, `/boot/limine.conf`, `/boot/kernel.info`, `/etc/os-release`) are strictly locked into read-only mode in the VFS. Any attempt to delete (`rm`) or overwrite them is blocked by the kernel.
+4. **Kernel File Read-Only Protection**: Critical boot and kernel files (`/boot`, `/boot/tezz-kernal.elf`, `/boot/kernel.info`, `/etc/os-release`) are strictly locked into read-only mode in the VFS. Any attempt to delete (`rm`) or overwrite them is blocked by the kernel.
 5. **User Space & Intuitive Commands**: Created dedicated user space (`/home/user/documents`, `/home/user/downloads`, `/home/user/code`, `/home/root`) and added essential productivity tools: `edit`, `cp`, `mv`, `calc`, `cowsay`, and `matrix`.
 6. **Full ASCII Banner & Corporate Branding**: Corrected the ASCII logo in both the boot banner and `neofetch`. The 4th character now renders as an authentic, symmetrical **Z** (replacing the previous `7` shape). Corporate branding for **TEZZCORP PRIVATE LIMITED** is prominently displayed.
 7. **Native Package Manager (`tezz`)**: Full implementation of `tezz install <pkg>`, `tezz update`, `tezz upgrade`, `tezz list`, `tezz remove`, and `tezz info`, featuring package signature verification.
@@ -52,15 +52,15 @@ Linux includes gigabytes of proprietary vendor firmware (`/lib/firmware`) becaus
 
 ### Should TEZZ-OS Use Vendor Blobs?
 > [!IMPORTANT]
-> **Definitive Decision for TEZZ-OS: We DO NOT use proprietary vendor blobs.**
+> TEZZOS ships the [Intel wireless firmware license](../vendor/intel/LICENCE.iwlwifi-firmware) with the image.
 >
-> 1. **Pure TezzNative Sovereignty**: TEZZ-OS is designed from scratch as an independent, secure operating system, not a derivative of Linux or UNIX. Introducing black-box vendor binaries violates safety guarantees and native verification.
+> 1. Kernel code uses TezzNative, C and assembly. Device firmware runs on the corresponding hardware.
 > 2. **Standard-Based Architecture**: TEZZ-OS targets standardized, open hardware protocols:
 >    - **Display**: VESA / UEFI GOP standard linear framebuffers.
 >    - **Input**: Standard Dual-Channel 8042 PS/2 controller and standard USB HID emulation.
 >    - **Storage**: ATA/IDE PIO mode and AHCI standard SATA controllers.
 >    - **System & Clocks**: Standard PIC (8259A), APIC, PIT (8254), RTC (MC146818), and PCI configuration space (I/O ports `0xCF8`/`0xCFC`).
-> 3. **The Only Permissible Vendored Component**: The open-source **Limine bootloader** (`limine/` directory) is used purely as an initial EFI/BIOS handoff loader to switch the CPU to x86_64 long mode, parse GOP framebuffers, and transfer control to our pure `tezz-kernal.elf` entry point.
+> 3. TEZZOS builds both x64 bootloaders from source. The [boot guide](tezzos_vfs_and_baremetal_boot.md) describes the handoff. The Intel wireless device uses separately licensed firmware.
 
 ---
 
@@ -103,7 +103,6 @@ To prevent accidental or malicious deletion of kernel files, TEZZ-OS implements 
 | :--- | :--- | :--- | :--- | :--- |
 | `/boot` | Directory | `root` (0) | **Yes** | Blocked for all users (including root) |
 | `/boot/tezz-kernal.elf` | File | `root` (0) | **Yes** | Blocked for all users (including root) |
-| `/boot/limine.conf`| File | `root` (0) | **Yes** | Blocked for all users (including root) |
 | `/boot/kernel.info`| File | `root` (0) | **Yes** | Blocked for all users (including root) |
 | `/etc/os-release`  | File | `root` (0) | **Yes** | Blocked for all users (including root) |
 | `/home/user/*`     | Tree | `user` (1000) | No | Read/Write for `user` and `root` |

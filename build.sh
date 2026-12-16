@@ -88,10 +88,9 @@ if ((iso)); then
         "${SBVERIFY:-sbverify}" --cert "$signing_cert" "$out/BOOTX64.EFI"
     fi
     stage=$out/iso-x64
-    mkdir -p -- "$stage/boot/limine" "$stage/EFI/BOOT"
-    rm -f -- "$stage/boot/tezzos.elf" "$stage/boot/limine/limine-uefi-cd.bin"
-    cp -- "$out/tezz-kernal.elf" "$stage/boot/tezz-kernal.elf"
-    cp -- boot/limine.cfg "$stage/boot/limine/limine.conf"
+    mkdir -p -- "$stage/boot" "$stage/EFI/BOOT"
+    "$clang" "$triple" -c boot/bios.s -o "$out/bios.o"
+    "$lld" -m elf_x86_64 --image-base=0 -Ttext=0x7c00 --oformat=binary "$out/bios.o" -o "$out/bios.bin"
     cp -- "$out/BOOTX64.EFI" "$stage/EFI/BOOT/"
     cp -- vendor/intel/LICENCE.iwlwifi-firmware "$stage/INTEL-WIFI-LICENSE.txt"
     if [[ -z $signing_key ]]; then
@@ -99,16 +98,16 @@ if ((iso)); then
     else
         rm -f -- "$stage/KERNAL.ELF"
     fi
-    "${PYTHON:-python3}" tools/efi_image.py "$out/BOOTX64.EFI" "$out/tezz-kernal.elf" "$stage/boot/uefi.img" "${image_flags[@]}"
-    cp -- tools/limine/{limine-bios.sys,limine-bios-cd.bin} "$stage/boot/limine/"
-    "${XORRISO:-xorriso}" -as mkisofs -b boot/limine/limine-bios-cd.bin -no-emul-boot \
-        -boot-load-size 4 -boot-info-table --efi-boot boot/uefi.img \
-        -efi-boot-part --efi-boot-image --protective-msdos-label "$stage" -o "$out/tezzos.iso"
-    limine=${LIMINE:-$out/limine}
-    if [[ -z ${LIMINE:-} ]]; then
-        "${CC:-cc}" -O2 -std=c99 -D_FILE_OFFSET_BITS=64 tools/limine/limine.c -o "$limine"
-    fi
-    "$limine" bios-install "$out/tezzos.iso"
+    pack=(tools/efi_image.py "$out/BOOTX64.EFI" "$out/tezz-kernal.elf" "$stage/boot/uefi.img")
+    "${PYTHON:-python3}" "${pack[@]}" "${image_flags[@]}" --bios "$out/bios.bin"
+    files=(boot/bios.img boot/uefi.img EFI/BOOT/BOOTX64.EFI INTEL-WIFI-LICENSE.txt)
+    if [[ -z $signing_key ]]; then files+=(KERNAL.ELF); fi
+    graft=()
+    for file in "${files[@]}"; do graft+=("$file=$stage/$file"); done
+    "${XORRISO:-xorriso}" -as mkisofs -b boot/bios.img -no-emul-boot \
+        -boot-load-size 8 -boot-info-table --efi-boot boot/uefi.img \
+        -efi-boot-part --efi-boot-image --protective-msdos-label -o "$out/tezzos.iso" -graft-points "${graft[@]}"
+    "${PYTHON:-python3}" "${pack[@]}" --hybrid "$out/tezzos.iso"
     (cd -- "$out" && sha256sum tezzos.iso > tezzos.iso.sha256)
     echo "x64 ISO $out/tezzos.iso"
 fi

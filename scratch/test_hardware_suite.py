@@ -97,7 +97,7 @@ def type_cmd(text):
 
 print("Waiting for boot...")
 time.sleep(3)
-send_mon("sendkey ret") # speed up Limine boot
+send_mon("sendkey ret") # speed up TEZZOS boot
 time.sleep(3)
 
 print("=== 1. Capturing Initial Boot Screen (Real Memory, CPU, Storage) ===")

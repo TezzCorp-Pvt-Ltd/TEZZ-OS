@@ -4,57 +4,6 @@
 
 .code64
 
-/* ─── Limine Protocol Requests ────────────────────────────────── */
-
-.section .limine_requests, "aw", @progbits
-.align 8
-
-.global limine_base_revision
-limine_base_revision:
-    .quad 0xf9562b2d5c95a6c8
-    .quad 0x6a7b384944536bdc
-    .quad 3                       /* revision 3 */
-
-.global limine_hhdm_request
-limine_hhdm_request:
-    .quad 0xc7b1dd30df4c8b88      /* common magic 0 */
-    .quad 0x0a82e883a194f07b      /* common magic 1 */
-    .quad 0x48dcf1cb8ad2b852      /* hhdm id 0 */
-    .quad 0x63984e959a98244b      /* hhdm id 1 */
-    .quad 0                       /* revision 0 */
-    .quad 0                       /* response pointer (offset 40) */
-
-.global limine_memmap_request
-limine_memmap_request:
-    .quad 0xc7b1dd30df4c8b88      /* common magic 0 */
-    .quad 0x0a82e883a194f07b      /* common magic 1 */
-    .quad 0x67cf3d9d378a806f      /* memmap id 0 */
-    .quad 0xe304acdfc50c3c62      /* memmap id 1 */
-    .quad 0                       /* revision 0 */
-    .quad 0                       /* response pointer (offset 40) */
-
-.global limine_kernel_address_request
-limine_kernel_address_request:
-    .quad 0xc7b1dd30df4c8b88      /* common magic 0 */
-    .quad 0x0a82e883a194f07b      /* common magic 1 */
-    .quad 0x71ba76863cc55f63      /* kernel address id 0 */
-    .quad 0xb2644a48c516a487      /* kernel address id 1 */
-    .quad 0                       /* revision 0 */
-    .quad 0                       /* response pointer (offset 40) */
-
-.global limine_framebuffer_request
-limine_framebuffer_request:
-    .quad 0xc7b1dd30df4c8b88      /* common magic 0 */
-    .quad 0x0a82e883a194f07b      /* common magic 1 */
-    .quad 0x9d5827dcd881dd75      /* fb id 0 */
-    .quad 0xa3148604f6fab11b      /* fb id 1 */
-    .quad 0                       /* revision 0 */
-    .quad 0                       /* response pointer (offset 40) */
-
-.global limine_requests_end
-limine_requests_end:
-    .quad 0
-
 /* ─── Entry Point ─────────────────────────────────────────────── */
 
 .section .text._tezzos_entry, "ax", @progbits
@@ -89,7 +38,20 @@ _tezzos_entry:
 
     movabsq $0x545a554546493031, %rax
     cmpq %rax, %r10
-    jne .Llimine
+    jne .Lhalt
+    testq %r8, %r8
+    jz .Lhalt
+    cmpq $0, (%r8)
+    je .Lhalt
+    cmpq $4096, (%r8)
+    ja .Lhalt
+    cmpq $0, 8(%r8)
+    je .Lhalt
+    cmpq $1, 104(%r8)
+    je .Lcopy
+    cmpq $2, 104(%r8)
+    jne .Lhalt
+.Lcopy:
     movq %r8, %rsi
     leaq g_bootinfo(%rip), %rdi
     movl $15, %ecx
@@ -106,60 +68,6 @@ _tezzos_entry:
     movw %ax, %ds
     movw %ax, %es
     movw %ax, %ss
-    jmp 4f
-.Llimine:
-    /* Populate g_bootinfo */
-    /* HHDM */
-    movq limine_hhdm_request+40(%rip), %rax
-    test %rax, %rax
-    jz 1f
-    movq 8(%rax), %rdx            /* offset */
-    movq %rdx, g_bootinfo+16(%rip) /* hhdm_offset is 3rd field */
-1:
-
-    /* MemMap */
-    movq limine_memmap_request+40(%rip), %rax
-    test %rax, %rax
-    jz 2f
-    movq 8(%rax), %rdx            /* entry_count */
-    movq %rdx, g_bootinfo+0(%rip)  /* memmap_count */
-    movq 16(%rax), %rdx           /* entries array pointer */
-    movq %rdx, g_bootinfo+8(%rip)  /* memmap_base */
-2:
-
-    /* Kernel address */
-    movq limine_kernel_address_request+40(%rip), %rax
-    test %rax, %rax
-    jz 3f
-    movq 8(%rax), %rdx            /* phys base */
-    movq %rdx, g_bootinfo+24(%rip)
-    movq 16(%rax), %rdx           /* virt base */
-    movq %rdx, g_bootinfo+32(%rip)
-3:
-
-    /* Framebuffer */
-    movq limine_framebuffer_request+40(%rip), %rax
-    test %rax, %rax
-    jz 4f
-    cmpq $0, 8(%rax)              /* framebuffer_count */
-    jle 4f
-    movq 16(%rax), %rdx           /* array of framebuffer pointers */
-    movq (%rdx), %rdx             /* first framebuffer pointer */
-    test %rdx, %rdx
-    jz 4f
-    movq 0(%rdx), %rcx            /* address */
-    movq %rcx, g_bootinfo+48(%rip)
-    movq 8(%rdx), %rcx            /* width */
-    movq %rcx, g_bootinfo+56(%rip)
-    movq 16(%rdx), %rcx           /* height */
-    movq %rcx, g_bootinfo+64(%rip)
-    movq 24(%rdx), %rcx           /* pitch */
-    movq %rcx, g_bootinfo+72(%rip)
-    movzwq 32(%rdx), %rcx         /* bpp */
-    movq %rcx, g_bootinfo+80(%rip)
-    movq 34(%rdx), %rcx           /* memory model and six RGB format bytes */
-    movq %rcx, g_bootinfo+88(%rip)
-4:
 
     /* Allocate 32 bytes shadow space for MS ABI call */
     sub $32, %rsp

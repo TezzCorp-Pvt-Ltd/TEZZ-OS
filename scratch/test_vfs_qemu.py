@@ -41,7 +41,7 @@ cmd = [
 ]
 
 proc = subprocess.Popen(cmd)
-print("Waiting for QEMU & Limine boot (5 seconds)...")
+print("Waiting for QEMU & TEZZOS boot (5 seconds)...")
 time.sleep(5)
 
 s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)

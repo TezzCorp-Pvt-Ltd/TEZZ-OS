@@ -80,7 +80,7 @@ def dump_and_save(ppm_name, png_name):
 
 # Boot
 time.sleep(3)
-mon("sendkey ret") # fast forward Limine boot
+mon("sendkey ret") # fast forward TEZZOS boot
 time.sleep(3)
 
 print("=== 1. Capturing Initial Boot Screen with Prompt Cursor ===")

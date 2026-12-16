@@ -166,7 +166,7 @@ static void ncm_response(unsigned step, uint64_t setup, uint8_t *buf){
 
 /* Drive the actual cooperative port worker through Android USB identities.
    A synthetic gadget returns descriptors and RNDIS or NCM replies. */
-static void enumerate_phone(unsigned mode){
+static void enumerate_phone_configs(unsigned mode, unsigned multiple, unsigned rescan){
     const uint8_t desc[] = {18,1,0,2,0,0,0,64,0x17,0x27,0x40,0xff,0,1,1,2,3,1};
     const uint8_t media[] = {9,2,18,0,1,3,0,0x80,50,9,4,0,0,0,6,1,1,0};
     const uint8_t net[] = {9,2,41,0,2,4,0,0x80,50,9,4,0,0,0,0xe0,1,3,0,
@@ -180,7 +180,8 @@ static void enumerate_phone(unsigned mode){
     assert(size == word(config+2));
     uint32_t connected = PORT_CONNECTED | PORT_ENABLED | (3 << 10);
     uint32_t *port = &mmio[root_port(2)/4];
-    *port = connected | PORT_CONNECT_CHANGE;
+    *port = rescan ? connected : connected | PORT_CONNECT_CHANGE;
+    if(rescan) assert(tezz_usb_rescan());
     ports_dirty = 1;
     unsigned configured = 0, request = 0, id = 0;
     for(int elapsed=0; elapsed < 500; ++elapsed){
@@ -201,8 +202,12 @@ static void enumerate_phone(unsigned mode){
                 if(value == 0x100){
                     assert(length <= sizeof(desc));
                     memcpy(buf,desc,length);
+                    if(length == 18 && multiple) buf[17] = 2;
+                }else if(multiple && value == 0x200){
+                    assert(length <= sizeof(media));
+                    memcpy(buf,media,length);
                 }else{
-                    assert(value == 0x200 && length <= size);
+                    assert(value == 0x200 + multiple && length <= size);
                     memcpy(buf,config,length);
                 }
             }else if(code == 0x900){
@@ -242,6 +247,10 @@ static void enumerate_phone(unsigned mode){
         assert(attached->ncm == (mode == NCM) && tezz_usb_info(20) == (mode == NCM));
         if(mode == NCM) assert(request == 8 && attached->mac[5] == 0xab);
     }
+}
+
+static void enumerate_phone(unsigned mode){
+    enumerate_phone_configs(mode,0,0);
 }
 
 static void test_ncm(void){
@@ -413,7 +422,8 @@ int main(void){
     test_abort();
     entry_size = 8;
     enumerate_phone(MEDIA_DEVICE);
-    enumerate_phone(RNDIS);
+    enumerate_phone_configs(MEDIA_DEVICE,1,0);
+    enumerate_phone_configs(RNDIS,1,1);
     test_ncm();
     puts("PASS: bounded waits, interleaved IO, parked storage, mouse recovery, Android media/RNDIS/NCM, NCM RX/TX and detach, slot recovery");
     return 0;

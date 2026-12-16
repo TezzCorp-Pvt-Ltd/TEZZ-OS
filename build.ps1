@@ -110,20 +110,14 @@ try {
             Write-Host "UEFI FAT32 USB image $usb"
         }
         $stage = Join-Path $out "iso-x64"
-        New-Item -ItemType Directory -Force -Path "$stage/boot/limine","$stage/EFI/BOOT" | Out-Null
-        $legacyElf = Join-Path $stage "boot/tezzos.elf"
-        if (Test-Path -LiteralPath $legacyElf -PathType Leaf) { Remove-Item -LiteralPath $legacyElf -Force }
-        Copy-Item -LiteralPath $elf -Destination "$stage/boot/tezz-kernal.elf"
-        Copy-Item -LiteralPath "boot/limine.cfg" -Destination "$stage/boot/limine/limine.conf"
+        New-Item -ItemType Directory -Force -Path "$stage/boot","$stage/EFI/BOOT" | Out-Null
+        Invoke-BuildTool clang @($triple,"-c","boot/bios.s","-o","$out/bios.o")
+        Invoke-BuildTool ld.lld @("-m","elf_x86_64","--image-base=0","-Ttext=0x7c00","--oformat=binary","$out/bios.o","-o","$out/bios.bin")
         Copy-Item -LiteralPath $efi -Destination "$stage/EFI/BOOT/"
         Copy-Item -LiteralPath $elf -Destination "$stage/KERNAL.ELF"
         Copy-Item -LiteralPath "vendor/intel/LICENCE.iwlwifi-firmware" -Destination "$stage/INTEL-WIFI-LICENSE.txt"
-        Invoke-BuildTool python @("tools/efi_image.py", $efi, $elf, "$stage/boot/uefi.img")
-        foreach ($file in @("limine-bios.sys", "limine-bios-cd.bin")) {
-            Copy-Item -LiteralPath "tools/limine/$file" -Destination "$stage/boot/limine/"
-        }
-        $oldEfi = Join-Path $stage "boot/limine/limine-uefi-cd.bin"
-        if (Test-Path -LiteralPath $oldEfi -PathType Leaf) { Remove-Item -LiteralPath $oldEfi -Force }
+        $pack = @("tools/efi_image.py", $efi, $elf, "$stage/boot/uefi.img")
+        Invoke-BuildTool python ($pack + @("--bios","$out/bios.bin"))
         $image = Join-Path $out "tezzos.iso"
         $resolved = Get-Command xorriso -ErrorAction SilentlyContinue
         $xorriso = if ($resolved) { $resolved.Source } else { "C:/msys64/usr/bin/xorriso.exe" }
@@ -136,11 +130,14 @@ try {
             $imageArg = & $cygpath -u $image
             if ($LASTEXITCODE -ne 0) { throw "Unable to convert ISO output path" }
         }
-        $isoArgs = @("-as", "mkisofs", "-b", "boot/limine/limine-bios-cd.bin", "-no-emul-boot",
-            "-boot-load-size", "4", "-boot-info-table", "--efi-boot", "boot/uefi.img",
-            "-efi-boot-part", "--efi-boot-image", "--protective-msdos-label", $stageArg, "-o", $imageArg)
+        $isoArgs = @("-as", "mkisofs", "-b", "boot/bios.img", "-no-emul-boot",
+            "-boot-load-size", "8", "-boot-info-table", "--efi-boot", "boot/uefi.img",
+            "-efi-boot-part", "--efi-boot-image", "--protective-msdos-label", "-o", $imageArg, "-graft-points")
+        foreach ($path in @("boot/bios.img","boot/uefi.img","EFI/BOOT/BOOTX64.EFI","KERNAL.ELF","INTEL-WIFI-LICENSE.txt")) {
+            $isoArgs += "$path=$stageArg/$path"
+        }
         Invoke-BuildTool $xorriso $isoArgs
-        Invoke-BuildTool ".\tools\limine\limine.exe" @("bios-install", $image)
+        Invoke-BuildTool python ($pack + @("--hybrid",$image))
         $hash = (Get-FileHash -Algorithm SHA256 -LiteralPath $image).Hash.ToLowerInvariant()
         Set-Content -LiteralPath "$image.sha256" -Value "$hash  tezzos.iso" -Encoding Ascii
         Write-Host "x64 ISO $image"

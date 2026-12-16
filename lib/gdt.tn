@@ -1,7 +1,7 @@
 // ═══════════════════════════════════════════════════════════════
 // TEZZ-OS — Global Descriptor Table (kernel/gdt.tn)
 // ═══════════════════════════════════════════════════════════════
-// Under Limine x86_64 boot, 64-bit GDT is initialized by bootloader.
+// Under TEZZOS x86_64 boot, 64-bit GDT is initialized by bootloader.
 // This module provides kernel segment verification & state tracking.
 // ═══════════════════════════════════════════════════════════════
 

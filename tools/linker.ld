@@ -1,5 +1,5 @@
 /* TEZZ-OS Linker Script — x86_64 ELF kernel */
-/* Targets the Limine boot protocol (higher-half kernel at 0xFFFFFFFF80000000) */
+/* TEZZOS loader handoff (higher-half kernel at 0xFFFFFFFF80000000) */
 
 OUTPUT_FORMAT("elf64-x86-64")
 OUTPUT_ARCH(i386:x86-64)
@@ -22,7 +22,6 @@ SECTIONS
     .text ALIGN(4096) : AT(ADDR(.text) - 0xFFFFFFFF80000000)
     {
         _kernel_start = .;
-        KEEP(*(.limine_requests))      /* Limine protocol requests */
         *(.text._tezzos_entry)         /* Entry point first */
         *(.text*)
     } :text
@@ -31,7 +30,6 @@ SECTIONS
     .rodata ALIGN(4096) : AT(ADDR(.rodata) - 0xFFFFFFFF80000000)
     {
         *(.rodata*)
-        *(.limine_reqs*)
     } :rodata
 
     /* ------ Initialized data ------ */
@@ -50,6 +48,8 @@ SECTIONS
     } :bss
 
     _kernel_end = .;
+    ASSERT(_tezzos_entry == _kernel_start, "BIOS entry must be at the kernel base")
+    ASSERT(_kernel_end - _kernel_start <= 14M, "Kernel exceeds BIOS reserved memory")
 
     /* Discard debug/unneeded sections */
     /DISCARD/ :

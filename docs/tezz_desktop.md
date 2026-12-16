@@ -4,16 +4,18 @@
 
 ### Latitude 5480 input and desktop
 
-Use the [single-partition USB image](https://tezznative.org/download/tezzos/0.1.14/tezzos-usb.img) for this test. The UEFI loader contains the same TEZZ KERNAL as the ISO. It does not need to open a separate kernel file on the USB. It prefers the console display, preserves compatible panel modes and tries lower resolutions in recovery. The 0.1.14 images are unsigned.
+Use the [single-partition USB image](https://tezznative.org/download/tezzos/0.1.15/tezzos-usb.img) for this test. The UEFI loader contains the same TEZZ KERNAL as the ISO. It does not need to open a separate kernel file on the USB. It prefers the console display, preserves compatible panel modes and tries lower resolutions in recovery. The 0.1.15 images are unsigned.
 
 ### Android USB tethering
+
+On 0.1.14 the Latitude detected the POCO F7 as `2717:FF40` on port 2. The phone was configured for media and no network interface was active. The timeout counter is cumulative across devices. Version 0.1.15 checks up to eight configurations on a media phone for an advertised network interface. A manual `usb rescan` also retries a parked media phone when the controller missed a mode change.
 
 1. Choose **1** at boot and leave the boot drive connected. Unlock the POCO F7, enable mobile data and use the same data cable and direct USB port that worked under Windows. Press **F1** and run `usb` before and after attaching the phone. Compare the port number and VID/PID.
 2. Look for **phone/media configured** or an active USB network interface. Android can present a media configuration before switching to tethering. TEZZOS selects that configuration without opening files or starting a debugging session. Enable **USB tethering** on the phone. The phone controls this setting.
 3. Wait for the phone to reconnect. Run `usb` again. Look for **USB RNDIS active** or **USB NCM active** with a first counter of 1. Use `net tether` or **F6** to select USB. Run `net` to check the DHCP lease, gateway and DNS. Use `net off` to disconnect.
 4. If Android still greys out tethering, run `usb rescan`, reconnect the phone and compare `usb` again. Stage 2 means the host failed to allocate a slot before it could read the device ID. A zero ID alone cannot identify the phone. A quarantined slot has no confirmed release. Check **Command recoveries** and the timeout count. Stages 12 and 13 report media configuration success and failure respectively. Stages 14 and 15 indicate failed NCM and RNDIS negotiation.
 
-One directly attached USB network device is supported. External hubs and iPhone tethering are outside this driver. CDC NCM uses 16-bit transfer blocks without CRC. The controller tests exercise media-to-network transitions, timeout recovery and data transfer. A physical POCO F7 test is still required. See [Android USB configuration](https://android.googlesource.com/platform/frameworks/base/+/refs/heads/main/services/usb/java/com/android/server/usb/UsbDeviceManager.java), [NCM gadget handling](https://github.com/torvalds/linux/blob/v6.12/drivers/usb/gadget/function/f_ncm.c) and [xHCI command recovery](https://github.com/torvalds/linux/blob/v6.12/drivers/usb/host/xhci-ring.c).
+One directly attached USB network device is supported. External hubs and iPhone tethering are outside this driver. CDC NCM uses 16-bit transfer blocks without CRC. The controller tests exercise media-to-network transitions, timeout recovery and data transfer. A physical POCO F7 lease is still unverified. See [Android USB configuration](https://android.googlesource.com/platform/frameworks/base/+/refs/heads/main/services/usb/java/com/android/server/usb/UsbDeviceManager.java), [NCM gadget handling](https://github.com/torvalds/linux/blob/v6.12/drivers/usb/gadget/function/f_ncm.c) and [xHCI command recovery](https://github.com/torvalds/linux/blob/v6.12/drivers/usb/host/xhci-ring.c).
 
 Use `python scratch/test_tether_vm.py build/tezzos.iso --out build/phone` and repeat with `--ethernet` in another output directory. QEMU verifies RNDIS removal and reattachment, manual stop and start, DHCP, local HTTP and Ethernet fallback. That test cannot establish mobile internet access on the phone.
 
@@ -25,7 +27,7 @@ Power information uses optional [EFI battery status](https://learn.microsoft.com
 
 Run `battery` in Terminal for ACPI table and battery counts, SMBIOS design capacity when available, and charge source. UEFI startup checks [ACPI battery objects](https://uefi.org/specs/ACPI/6.6/10_Power_Source_and_Power_Meter_Devices.html) in the DSDT and SSDTs. Only constant status and information packages can supply an ACPI charge snapshot. Systems with dynamic embedded-controller methods can show **BAT --**. Design capacity alone gives no charge estimate. QEMU fixtures supplied a 37% ACPI snapshot and a separate 42,000 mWh SMBIOS inventory record with unknown charge.
 
-### 0.1.14 network retest
+### 0.1.15 network retest
 
 The Latitude froze when the old Connect button was pressed without a
 network cable. Both the pointer and the blue activity dot stopped until
@@ -146,8 +148,9 @@ Neither opening the network panel nor preparing the clock starts this transfer.
 The [Intel PCIe driver](https://github.com/torvalds/linux/blob/v6.12/drivers/net/wireless/intel/iwlwifi/pcie/trans.c#L658),
 [flow handler registers](https://github.com/torvalds/linux/blob/v6.12/drivers/net/wireless/intel/iwlwifi/iwl-fh.h)
 and [ALIVE format](https://github.com/torvalds/linux/blob/v6.12/drivers/net/wireless/intel/iwlwifi/fw/api/alive.h)
-document the hardware interface. The 169-block test used simulated registers
-and a simulated reply. Physical firmware startup has yet to be verified.
+document the hardware interface. The 0.1.14 Latitude test returned a real INIT ALIVE after 169 blocks,
+with status `0xCAFE`, LMAC 36, UMAC 25 and scheduler `0x00817080`.
+The test shuts down the device after the reply.
 
 ### Reading the input counters
 
@@ -227,7 +230,7 @@ The following QEMU measurements include capture overhead. Each set uses 24 keyst
 | 0.1.5 | 15.74 / 26.52 ms | 16.00 / 32.02 ms |
 | 0.1.6 | 15.55 / 28.42 ms | 15.79 / 28.42 ms |
 
-The [release record](https://tezznative.org/download/tezzos/0.1.14/release.json) separates the x64 ISO and USB checks. QEMU emulates the display and network interface. A successful run does not establish that the Latitude panel, firmware, I219 or Intel 8265 works. The current desktop still composites in software, and all built-in apps share kernel privileges.
+The [release record](https://tezznative.org/download/tezzos/0.1.15/release.json) separates the x64 ISO and USB checks. QEMU emulates the display and network interface. A successful run does not establish that the Latitude panel, firmware, I219 or Intel 8265 works. The current desktop still composites in software, and all built-in apps share kernel privileges.
 
 With QEMU VGA requesting 1366 × 768, OVMF reported a pitch of 5464 bytes but the captured display was 1360 pixels wide. That combination produced diagonal bands. The loader now prefers an aligned alternative when available. The same QEMU test selected 1280 × 800 and showed readable Terminal output with COM1 disabled. This is one reproducible display fault. The cause of the original physical black screen remains unconfirmed.
 
@@ -244,7 +247,7 @@ tezzc run scratch/test_wireless.tn --bc
 
 ## Event loop and drivers
 
-The x86-64 TEZZ KERNAL starts from the ELF entry shared by the TEZZOS UEFI loader and Limine BIOS boot. It initializes x86 SSE state, installs a 64-bit IDT, and sets up the PIC and PIT. Interrupt entry saves general registers and floating-point state before dispatching to TezzNative. Idle waits use bounded pause instructions so polled USB input can recover if timer delivery stops. This may increase idle CPU usage. Serial and polling provide an input path when legacy interrupt delivery is unavailable.
+The x86-64 TEZZ KERNAL starts from the ELF entry shared by the TEZZOS UEFI loader and the TEZZOS BIOS loader. It initializes x86 SSE state, installs a 64-bit IDT, and sets up the PIC and PIT. Interrupt entry saves general registers and floating-point state before dispatching to TezzNative. Idle waits use bounded pause instructions so polled USB input can recover if timer delivery stops. This may increase idle CPU usage. Serial and polling provide an input path when legacy interrupt delivery is unavailable.
 
 Normal mode initializes the shared i8042 controller after USB handoff. Keyboard commands wait for device replies and the touchpad can be reset independently. Normal and laptop modes capture input during rendering with IRQs and keep polling as a fallback. The desktop compares changed areas against a RAM copy on XRGB displays. It skips unchanged pixels and falls back to the standard blitter if the extra buffer cannot be allocated.
 
@@ -264,5 +267,5 @@ The build produces an x64 hybrid ISO for BIOS and UEFI. `tools/make_usb.ps1 -Ima
 
 The QEMU checks attach input devices to an empty controller after the desktop starts and reconnect the keyboard and mouse while input is held. Native board boot and display modesetting still require physical validation. The xHCI path covers a single controller with direct root-port devices. USB hubs, touch, vendor GPU drivers, userspace isolation, persistent storage, and the native ARM64 port have separate acceptance work.
 
-[Limine boot protocol](https://github.com/limine-bootloader/limine-protocol/blob/trunk/PROTOCOL.md) ·
+[TEZZOS boot handoff](tezzos_vfs_and_baremetal_boot.md) ·
 [Intel xHCI specification](https://www.intel.com/content/dam/www/public/us/en/documents/technical-specifications/extensible-host-controler-interface-usb-xhci.pdf)

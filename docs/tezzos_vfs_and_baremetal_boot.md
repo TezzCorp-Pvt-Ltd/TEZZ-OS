@@ -1,65 +1,50 @@
-# TEZZ-OS — Virtual File System (VFS) & Bare-Metal Boot Sequence Milestone
+# TEZZOS boot and virtual filesystem
 
-> This milestone records the original QEMU prototype. For current x64 build, USB packaging, and verification commands, see the [TEZZOS README](../README.md).
+TEZZOS 0.1.15 has two x64 loaders built from this repository. The Dell Latitude 5480 uses UEFI. Both loaders start the same TEZZ KERNAL. Neither modifies motherboard firmware.
 
-**Date**: October 14, 2026  
-**Kernel Architecture**: x86_64 Higher-Half Long Mode  
-**Implementation Language**: 100% Pure TezzNative (`tezzc --freestanding`)  
-**Bootloader Engine**: Limine Bootloader 12.9.3 (UEFI 64-bit + Hybrid BIOS MBR)
+## Choose a boot path
 
----
+| Medium | Firmware | How it starts |
+| --- | --- | --- |
+| `tezzos-usb.img` | UEFI | One FAT32 partition with the kernel embedded in `EFI/BOOT/BOOTX64.EFI`. Recommended for the Latitude. |
+| `tezzos-x64.iso` | UEFI | EFI system partition or El Torito EFI image. The unsigned build reads `KERNAL.ELF`. |
+| `tezzos-x64.iso` | Legacy BIOS | The disk MBR or no-emulation CD catalog starts [boot/bios.s](../boot/bios.s) and boots the normal desktop. |
 
-## 1. Executive Summary
+Check the [release hashes](../README.md#run-tezzos). Write the whole image to a spare USB drive in raw mode. This erases the selected USB. A file copy omits the BIOS boot sectors. The current downloads are unsigned. Only the UEFI loader provides the startup and recovery choices.
 
-We have reached a major milestone in **TEZZ-OS**:
-1. **Virtual File System (VFS)**: Implemented an in-memory hierarchical Unix-style file system written in pure TezzNative. Features include dynamic inode management (`VfsNode`), path resolution (`/`, `.`, `..`, relative and absolute), permission masks, file buffer allocation on the dynamic heap, and standard system directory trees (`/bin`, `/etc`, `/dev`, `/boot`, `/doc`, `/home`).
-2. **Interactive VFS Shell Integration**: Fully wired 11 file system commands into the interactive shell:
-   - `ls [path]` — Beautiful colored directory listing with permissions, file sizes, and totals.
-   - `cd <path>` — Directory navigation with dynamic prompt updates (`tezz:<cwd># `).
-   - `pwd` — Current working directory path display.
-   - `cat <file>` — Formatted text viewing with newline handling.
-   - `touch <file>` — Empty file node allocation.
-   - `mkdir <dir>` — Directory node creation.
-   - `rm <path>` — Node deletion with non-empty directory safeguards.
-   - `write <file> <text>` — In-place text file writing with dynamic buffer expansion.
-   - `append <file> <text>` — In-place text appending.
-   - `stat <path>` — Inode inspection (ID, size, octal permissions, type, parent link).
-   - `df` — Filesystem storage, inode allocation, and usage percentage table.
-3. **Bare-Metal Boot Sequence & Vendor Files**:
-   - Packaged official **Limine 12.9.3** vendor binaries (`BOOTX64.EFI`, `BOOTIA32.EFI`, `BOOTAA64.EFI`, `limine-bios.sys`, `limine-bios-cd.bin`, `limine-uefi-cd.bin`).
-   - Standardized the ESP (EFI System Partition) structure at `/EFI/BOOT/BOOTX64.EFI` for instant plug-and-play boot on bare-metal UEFI computers (Acer, Dell, HP, Lenovo, Asus, etc.).
-   - Updated hybrid ISO generation so `tezzos.iso` functions simultaneously as an optical disc and as an ISOHYBRID USB drive.
-   - Built [tools/make_usb.ps1](file:///c:/Acer/Code/TEZZ-OS/tools/make_usb.ps1) for automated physical USB flash drive creation.
+## Kernel handoff
 
----
+[boot/uefi.tn](../boot/uefi.tn) validates the ELF, prepares memory mappings, and hands over the GOP display. [boot/boot.s](../boot/boot.s) checks the handoff signature, map count, pointer and loader ID before copying the 120-byte BootInfo record. Run `version` in Terminal to check which loader started the kernel.
 
-## 2. Live Verification Screenshot
+The BIOS path requires an x86-64 processor, INT 13h extended reads, an E820 memory map with contiguous RAM from 2 to 16 MiB plus working memory above it, and a VBE 1024×768×32 linear framebuffer with BGRX byte order.
 
-The following screendump was captured directly from an automated test running TEZZ-OS booted as a raw hard-disk / USB flash drive (`-hda build/tezzos.iso`):
+1. [The image builder](../tools/efi_image.py) checks the entry and segment bounds and packs the ELF load segments. The [xorriso boot information table](https://www.gnu.org/software/xorriso/man_1_xorrisofs.html) provides the BIOS image location. Only bytes 0–439 of the protective MBR are replaced.
+2. The CD loads the 4 KiB stage directly. The disk path loads the remaining seven 512-byte sectors first. Both read the kernel through a 32 KiB low-memory buffer and copy it to physical address 2 MiB. The additive checksum catches accidental damage. It provides no signature verification.
+3. The loader reserves low memory, checks display format and stride, searches for an ACPI root and builds identity, direct and higher-half mappings. It enters long mode and jumps to `0xffffffff80000000`. Loader IDs 1 and 2 identify UEFI and BIOS respectively.
 
-![TEZZ-OS VFS and Shell Screenshot](C:/Users/aryaa/.gemini/antigravity-ide/brain/5f801054-0660-41ab-a8fb-ace817be8055/screen_vfs.png)
+## Reproduce the boot tests
 
-### Commands Executed in Verification:
-1. `cd /etc` -> Prompt dynamically changed from `tezz:/# ` to `tezz:/etc# `
-2. `ls` -> Listed `/etc/os-release`, `motd`, `hostname`, `version`, `fstab` with sizes & permissions
-3. `cat os-release` -> Printed OS identification release file
-4. `cd /home` -> Navigated to user home directory
-5. `write note.txt Hello from Pure TezzNative Bare Metal OS!` -> Wrote 41 bytes to disk
-6. `cat note.txt` -> Read and printed text
-7. `stat note.txt` -> Displayed inode 23, size 41 bytes, regular file, permission 0644
-8. `df` -> Displayed 128 inodes, 24 used (18%), 3186 bytes allocated
+Build with `./build.ps1 -Iso` or `bash build.sh --iso`. From the repository root, exercise the same image as a CD, disk and USB stick.
 
----
+```sh
+python scratch/test_uefi_vm.py build/tezzos.iso --out build/bios-cd --ethernet --restart
+python scratch/test_uefi_vm.py build/tezzos.iso --out build/bios-disk --ethernet --disk
+python scratch/test_uefi_vm.py build/tezzos.iso --out build/bios-usb --ethernet --usb-storage --usb
+```
 
-## 3. Virtual File System (VFS) Architecture
+For UEFI tests supply matching `--firmware` and `--vars` paths as described in the [README](../README.md). The QEMU checks do not verify the physical laptop.
 
-The VFS is defined in [lib/vfs.tn](file:///c:/Acer/Code/TEZZ-OS/lib/vfs.tn) and provides an in-memory Unix directory tree:
+## Virtual filesystem
+
+`/boot` contains read-only RAM metadata. Its ELF entry is a description of the boot image. Modifying the virtual filesystem cannot change boot sectors. Check the mounted storage before relying on persistence under `/home`.
+
+The VFS is defined in [lib/vfs.tn](../lib/vfs.tn) and provides an in-memory Unix directory tree:
 
 ```
 /
 ├── bin/          (Userland and system binaries)
-├── boot/         (Kernel and bootloader configuration)
-│   ├── limine.conf
+├── boot/         (Boot metadata)
+│   ├── tezz-kernal.elf
 │   └── kernel.info
 ├── dev/          (Character and pseudo device nodes)
 │   ├── null, zero, fb0, com1, mouse, rtc
@@ -94,66 +79,3 @@ struct VfsNode:
 
 ### Path Resolution
 The `vfs_resolve_path(path:str)` function traverses absolute (`/`), relative (`subdir/file`), current directory (`.`), and parent directory (`..`) paths with zero external dependencies.
-
----
-
-## 4. Bare-Metal Boot Sequence & Vendor Files
-
-### UEFI Boot Flow (Modern Motherboards)
-```mermaid
-flowchart TD
-    A["Power On / UEFI Firmware"] --> B["Detect USB Drive (FAT32)"]
-    B --> C["Load /EFI/BOOT/BOOTX64.EFI"]
-    C --> D["Limine reads /EFI/BOOT/limine.conf or /boot/limine/limine.conf"]
-    D --> E["Load Kernel: /boot/tezz-kernal.elf"]
-    E --> F["Set 1280x800 Linear Framebuffer & Map HHDM"]
-    F --> G["Jump to Kernel _start (64-bit Long Mode)"]
-    G --> H["Hardware Init (GDT, IDT, PIC, PIT, PMEM, VMEM, HEAP)"]
-    H --> I["VFS Init (Mount root /, /bin, /etc, /dev, /home)"]
-    I --> J["Launch Interactive TezzShell"]
-```
-
-### Vendor File Manifest
-
-| Vendor File | Source | Size | Target Location on USB | Purpose |
-|---|---|---|---|---|
-| `BOOTX64.EFI` | Limine 12.9.3 | 376 KB | `/EFI/BOOT/BOOTX64.EFI` | x86_64 UEFI Bootloader |
-| `BOOTIA32.EFI` | Limine 12.9.3 | 397 KB | `/EFI/BOOT/BOOTIA32.EFI` | 32-bit UEFI Bootloader |
-| `BOOTAA64.EFI` | Limine 12.9.3 | 327 KB | `/EFI/BOOT/BOOTAA64.EFI` | ARM64 UEFI Bootloader |
-| `limine-bios.sys` | Limine 12.9.3 | 333 KB | `/boot/limine/limine-bios.sys` | Legacy BIOS Stage 2 |
-| `limine-bios-cd.bin` | Limine 12.9.3 | 26 KB | `/boot/limine/limine-bios-cd.bin` | El Torito BIOS CD Boot Record |
-| `limine-uefi-cd.bin` | Limine 12.9.3 | 3.14 MB | `/boot/limine/limine-uefi-cd.bin` | El Torito UEFI CD Image |
-| `limine.exe` | Limine 12.9.3 | 95 KB | `tools/limine/limine.exe` | MBR deployment host utility |
-
----
-
-## 5. How to Make a Bootable USB Pendrive
-
-### Method 1: Automated Script (`make_usb.ps1`) — Recommended
-Run from an elevated PowerShell terminal:
-```powershell
-# Format drive E: as FAT32 and copy all EFI bootloaders + kernel:
-.\tools\make_usb.ps1 -Drive E: -Format
-```
-This automatically formats the drive as FAT32, deploys `/EFI/BOOT/BOOTX64.EFI`, writes the Limine BIOS MBR onto the physical flash drive, and installs the TEZZ-OS kernel.
-
-### Method 2: Universal USB Burners (Rufus / balenaEtcher)
-Because [build.ps1](file:///c:/Acer/Code/TEZZ-OS/build.ps1) runs `xorriso` with `--protective-msdos-label` and `limine bios-install`, `build\tezzos.iso` is a true **ISOHYBRID** image:
-1. Open **Rufus** (or **balenaEtcher**).
-2. Select your USB flash drive.
-3. Select `build\tezzos.iso`.
-4. Click **START** (works in both ISO and DD image writing modes).
-
-### Method 3: Manual Drag-and-Drop (UEFI Booting)
-Any USB drive formatted as FAT32 can be turned into a bootable TEZZ-OS drive simply by copying the contents of `build\iso_root` directly to the root of the USB drive:
-```powershell
-Copy-Item -Path ".\build\iso_root\*" -Destination "E:\" -Recurse -Force
-```
-
-### Booting on Real Hardware:
-1. Plug the USB flash drive into your computer or laptop.
-2. Turn on the machine and press the Boot Menu key:
-   - **Acer / Asus / Dell / Lenovo**: `F12` (or `F8` / `Esc`)
-   - **HP**: `F9` or `Esc`
-3. Choose the USB entry (e.g., `UEFI: USB Flash Drive` or `Limine Bootloader`).
-4. TEZZ-OS will boot natively on bare metal in 64-bit Long Mode!

@@ -348,7 +348,7 @@ fn _cmd_version() -> int:
   vga.print("  Architecture : x86_64\n")
   vga.print("  Built with   : TezzNative 1.1.0\n")
   vga.print("  Kernel       : TEZZ KERNAL v0.1.0\n")
-  vga.print("  Boot         : Limine Bootloader\n")
+  vga.print("  Boot         : TEZZOS loader\n")
   vga.print("\n")
   ret 0
 

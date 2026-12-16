@@ -53,7 +53,7 @@ cmd = [
 
 print("Launching QEMU VM...")
 proc = subprocess.Popen(cmd)
-print("Waiting 6 seconds for Limine bootloader & TEZZ-OS shell...")
+print("Waiting 6 seconds for TEZZOS bootloader & TEZZ-OS shell...")
 time.sleep(6)
 
 s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)

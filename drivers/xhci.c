@@ -703,6 +703,20 @@ static int init_msc(Device *dev){
     return 1;
 }
 
+/* A composite gadget may advertise media first and a network function
+   in another configuration. Read headers before requesting bounded bodies.
+   Never bind HID or storage from a secondary phone configuration. */
+static int read_config(Device *dev, unsigned index){
+    uint8_t *p = dev->memory->descriptor;
+    unsigned value = 0x200 | index;
+    if(!control(dev,0x80,6,value,0,9) || p[0] != 9 || p[1] != 2) return -1;
+    unsigned size = word(p+2);
+    if(size < 9 || size > sizeof(dev->memory->descriptor)) return 0;
+    if(!control(dev,0x80,6,value,0,size)) return -1;
+    if(p[0] != 9 || p[1] != 2 || word(p+2) != size || !p[5]) return 0;
+    return (int)size;
+}
+
 static int attach(Device *dev){
     DeviceMemory *memory = dev->memory;
     unsigned initial_packet = (dev->speed >= 4) ? 512 : (dev->speed == 3 ? 64 : 8);
@@ -738,12 +752,25 @@ static int attach(Device *dev){
     if(!control(dev,0x80,6,0x100,0,18) || memory->descriptor[1] != 1) return 0;
     device_ids[dev->port] = (uint32_t)word(memory->descriptor+8) << 16 | word(memory->descriptor+10);
     probe_stage[dev->port] = 5;
-    if(!control(dev,0x80,6,0x200,0,9) || memory->descriptor[1] != 2) return 0;
-    unsigned length = word(memory->descriptor + 2);
-    if(length < 9 || length > sizeof(memory->descriptor) ||
-       !control(dev,0x80,6,0x200,0,length)) return 0;
+    unsigned configurations = memory->descriptor[17];
+    int length = read_config(dev,0);
+    if(length <= 0) return 0;
     probe_stage[dev->port] = 6;
-    if(!find_endpoint(dev,length)) return configure_media(dev,length);
+    if(!find_endpoint(dev,length)){
+        if(hid_only || !media_configuration(memory->descriptor,length,device_ids[dev->port] >> 16)) return 0;
+        unsigned media_length = length;
+        unsigned media_value = memory->descriptor[5];
+        for(unsigned i = 1; i < configurations && i < 8 && !phone; ++i){
+            length = read_config(dev,i);
+            if(length < 0) return 0;
+            if(length && memory->descriptor[5] != media_value &&
+               find_endpoint(dev,length) && usb_network(dev)) break;
+        }
+        if(!usb_network(dev)){
+            if(configurations > 1 && !phone && read_config(dev,0) != (int)media_length) return 0;
+            return configure_media(dev,media_length);
+        }
+    }
     if(usb_network(dev) && (boot_scan || phone)) return 0;
     probe_stage[dev->port] = 7;
     unsigned configuration = memory->descriptor[5];
@@ -1052,6 +1079,19 @@ static void reconcile_ports(int initial){
             detach(existing,0);
             if(!existing->slot){
                 probe_stage[port] = attempted_port[port] = 0;
+                settle_until[port] = pit__uptime_ms() + 100;
+                ports_dirty = 1;
+            }
+            continue;
+        }
+        /* A manual rescan must also re-read a parked phone after an
+           Android function switch without a latched connect change. */
+        if(rescan && connected && !changed && existing && existing->parked &&
+           existing->protocol == MEDIA_DEVICE && !existing->quarantined){
+            detach(existing,0);
+            if(!existing->slot){
+                attempted_port[port] = retries[port] = probe_stage[port] = 0;
+                device_ids[port] = 0;
                 settle_until[port] = pit__uptime_ms() + 100;
                 ports_dirty = 1;
             }

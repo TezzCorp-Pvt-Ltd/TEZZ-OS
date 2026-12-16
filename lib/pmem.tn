@@ -2,7 +2,7 @@
 // TEZZ-OS — Physical Memory Manager (lib/pmem.tn)
 // ═══════════════════════════════════════════════════════════════
 //
-//  Bitmap-based physical page allocator seeded from Limine memmap.
+//  Bitmap-based physical page allocator seeded from TEZZOS memmap.
 //  - Each bit in the bitmap = 1 physical 4KiB page
 //  - 1 = free, 0 = used
 //  - Reserves: first 4MB (kernel + VGA), MMIO holes, kernel image
@@ -45,7 +45,7 @@ fn _bit_test(page:int) -> int:
   unsafe: ret (g_bitmap[word] >> bit) & 1
   ret 0
 
-// ─── Limine memmap entry ────────────────────────────────────────
+// ─── TEZZOS memmap entry ────────────────────────────────────────
 
 let MEMMAP_USABLE:int                  = 0
 let MEMMAP_RESERVED:int                = 1

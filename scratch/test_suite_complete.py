@@ -70,12 +70,12 @@ for _ in range(50):
     chunk = read_serial_available()
     if chunk:
         boot_log += chunk
-        if "Ready" in boot_log or "SHELL" in boot_log or "limine" in boot_log:
+        if "Ready" in boot_log or "SHELL" in boot_log:
             pass
 
 print("Boot log received so far (len:", len(boot_log), ")")
 
-# Send Enter to speed up Limine boot just in case
+# Send Enter to speed up TEZZOS boot just in case
 send_mon("sendkey ret")
 time.sleep(2)
 

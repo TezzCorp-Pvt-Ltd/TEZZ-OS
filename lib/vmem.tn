@@ -3,7 +3,7 @@
 // ═══════════════════════════════════════════════════════════════
 //  x86_64 4-level paging.
 //  Phase 1: identity mapping (kernel lives in higher half).
-//  The HHDM offset from Limine lets us access physical memory
+//  The HHDM offset from TEZZOS lets us access physical memory
 //  at (phys + hhdm_offset) without touching CR3 on every access.
 // ═══════════════════════════════════════════════════════════════
 
