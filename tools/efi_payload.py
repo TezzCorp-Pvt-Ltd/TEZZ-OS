@@ -11,7 +11,7 @@ def main() -> None:
     parser.add_argument("output", type=Path)
     args = parser.parse_args()
     kernel = args.kernel.resolve(strict=True)
-    if not 64 <= kernel.stat().st_size < 2 * 1024 * 1024:
+    if not 64 <= kernel.stat().st_size < 8 * 1024 * 1024:
         parser.error("kernel ELF exceeds the UEFI loader's size limits")
     quoted = json.dumps(kernel.as_posix(), ensure_ascii=False)
     args.output.write_text(

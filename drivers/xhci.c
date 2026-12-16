@@ -1,24 +1,26 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#define NOVA_ABI __attribute__((ms_abi))
-extern int64_t NOVA_ABI pci__get_count(void);
-extern int64_t NOVA_ABI pci__get_bus(int64_t);
-extern int64_t NOVA_ABI pci__get_dev(int64_t);
-extern int64_t NOVA_ABI pci__get_func(int64_t);
-extern int64_t NOVA_ABI pci__read_32(int64_t, int64_t, int64_t, int64_t);
-extern int64_t NOVA_ABI pci__write_32(int64_t, int64_t, int64_t, int64_t, int64_t);
-extern int64_t NOVA_ABI pmem__alloc_n(int64_t);
-extern int64_t NOVA_ABI pmem__free_n(int64_t, int64_t);
-extern int64_t NOVA_ABI vmem__phys_to_virt(int64_t);
-extern int64_t NOVA_ABI vmem__map_mmio(int64_t, int64_t);
-extern int64_t NOVA_ABI pit__uptime_ms(void);
-extern int64_t NOVA_ABI serial__log(const char *, const char *);
-extern int64_t NOVA_ABI keyboard__inject_scan(int64_t);
-extern int64_t NOVA_ABI mouse__inject_relative(int64_t, int64_t, int64_t, int64_t);
+#define TEZZ_ABI __attribute__((ms_abi))
+extern int64_t TEZZ_ABI pci__get_count(void);
+extern int64_t TEZZ_ABI pci__get_bus(int64_t);
+extern int64_t TEZZ_ABI pci__get_dev(int64_t);
+extern int64_t TEZZ_ABI pci__get_func(int64_t);
+extern int64_t TEZZ_ABI pci__read_32(int64_t, int64_t, int64_t, int64_t);
+extern int64_t TEZZ_ABI pci__write_32(int64_t, int64_t, int64_t, int64_t, int64_t);
+extern int64_t TEZZ_ABI pmem__alloc_n(int64_t);
+extern int64_t TEZZ_ABI pmem__free_n(int64_t, int64_t);
+extern int64_t TEZZ_ABI vmem__phys_to_virt(int64_t);
+extern int64_t TEZZ_ABI vmem__map_mmio(int64_t, int64_t);
+extern int64_t TEZZ_ABI pit__uptime_ms(void);
+extern int64_t TEZZ_ABI serial__log(const char *, const char *);
+extern int64_t TEZZ_ABI keyboard__inject_scan(int64_t);
+extern int64_t TEZZ_ABI mouse__inject_relative(int64_t, int64_t, int64_t, int64_t);
+extern void *memcpy(void *, const void *, size_t);
 extern void *memset(void *, int, size_t);
 
-enum { MMIO_SIZE = 65536, PAGE = 4096, RING_SIZE = 64, DEVICES = 4, SCRATCH_LIMIT = 64 };
+enum { MMIO_SIZE = 65536, PAGE = 4096, RING_SIZE = 64, DEVICES = 12, SCRATCH_LIMIT = 64,
+       MSC_DMA_PAGES = 8, MSC_CHUNK_SECTORS = 64 };
 enum { CYCLE = 1, TYPE_SHIFT = 10, IOC = 32, IDT = 64 };
 enum { NORMAL = 1, SETUP = 2, DATA = 3, STATUS = 4, LINK = 6, ENABLE_SLOT = 9,
        DISABLE_SLOT = 10, ADDRESS_DEVICE = 11, CONFIGURE_EP = 12, EVALUATE = 13,
@@ -34,8 +36,8 @@ typedef struct { Trb *trbs; unsigned index, cycle; } Ring;
 typedef struct {
     _Alignas(PAGE) uint32_t input[33 * 16];
     _Alignas(PAGE) uint32_t output[32 * 16];
-    _Alignas(1024) Trb command[RING_SIZE], interrupt[RING_SIZE];
-    _Alignas(64) uint8_t descriptor[512], report[64];
+    _Alignas(1024) Trb command[RING_SIZE], interrupt[RING_SIZE], bulk_out[RING_SIZE];
+    _Alignas(64) uint8_t descriptor[2048], report[64];
 } DeviceMemory;
 typedef struct {
     _Alignas(64) uint64_t dcbaa[256], scratch[SCRATCH_LIMIT];
@@ -44,10 +46,12 @@ typedef struct {
     DeviceMemory device[DEVICES];
 } Dma;
 typedef struct {
-    Ring command, interrupt;
+    Ring command, interrupt, bulk_out;
     DeviceMemory *memory;
     uint64_t transfer;
     unsigned slot, port, speed, endpoint, packet, interval, protocol, interface;
+    unsigned bulk_out_ep, bulk_out_packet, boot_proto;
+    uint64_t msc_sectors;
     uint8_t keyboard[8];
     int buttons;
     int active;
@@ -62,6 +66,13 @@ static Device devices[DEVICES];
 static unsigned entry_size, event_index, event_cycle, port_count, slot_count, port_power_control;
 static int ports_dirty;
 static uint8_t attempted_port[256], held_keys[384];
+static int64_t next_port_check, settle_until[256];
+static unsigned mouse_changes, mouse_attaches;
+static unsigned mouse_detaches, last_mouse_port;
+static uint8_t *msc_dma;
+static uint64_t msc_dma_phys;
+static unsigned msc_tag, msc_probe_idx;
+static int msc_active_dev = -1;
 
 static void dispatch_event(const Trb *message);
 
@@ -134,8 +145,8 @@ static int event(Trb *out){
     return 1;
 }
 
-static int completion(unsigned type, uint64_t parameter, Trb *result){
-    int64_t deadline = pit__uptime_ms() + 700;
+static int completion_ms(unsigned type, uint64_t parameter, Trb *result, int timeout_ms){
+    int64_t deadline = pit__uptime_ms() + timeout_ms;
     do {
         Trb entry;
         if(event(&entry)){
@@ -150,10 +161,14 @@ static int completion(unsigned type, uint64_t parameter, Trb *result){
     return 0;
 }
 
+static int completion(unsigned type, uint64_t parameter, Trb *result){
+    return completion_ms(type, parameter, result, 2000);
+}
+
 static int command(unsigned type, unsigned slot, uint64_t parameter, Trb *result){
     uint64_t trb = enqueue(&commands,parameter,0,(type << TYPE_SHIFT) | (slot << 24));
     ring_doorbell(0,0);
-    return completion(COMMAND_EVENT,trb,result) == SUCCESS;
+    return completion_ms(COMMAND_EVENT,trb,result,600) == SUCCESS;
 }
 
 static int control(Device *dev, unsigned type, unsigned request, unsigned value,
@@ -167,7 +182,7 @@ static int control(Device *dev, unsigned type, unsigned request, unsigned value,
     }
     uint64_t status = enqueue(&dev->command,0,0,(STATUS << TYPE_SHIFT) | IOC | (length ? 0 : (1u << 16)));
     ring_doorbell(dev->slot,1);
-    return completion(TRANSFER_EVENT,status,0) == SUCCESS;
+    return completion_ms(TRANSFER_EVENT,status,0,600) == SUCCESS;
 }
 
 static unsigned word(const uint8_t *ptr){ return ptr[0] | (unsigned)ptr[1] << 8; }
@@ -175,32 +190,62 @@ static unsigned word(const uint8_t *ptr){ return ptr[0] | (unsigned)ptr[1] << 8;
 static int find_endpoint(Device *dev, unsigned length){
     const uint8_t *bytes = dev->memory->descriptor;
     unsigned protocol = 0;
+    unsigned msc_iface = 0;
+    unsigned boot_proto = 0;
+    dev->endpoint = 0;
+    dev->bulk_out_ep = 0;
+    dev->boot_proto = 0;
     for(unsigned pos = 0; pos + 2 <= length;){
         const uint8_t *record = bytes + pos;
         unsigned size = record[0];
         if(size < 2 || size > length - pos) break;
         if(record[1] == 4){
             protocol = 0;
-            if(size >= 9 && record[3] == 0 && record[5] == 3 && record[6] == 1 &&
-               (record[7] == 1 || record[7] == 2)){
+            msc_iface = 0;
+            boot_proto = 0;
+            if(size >= 9 && record[3] == 0 && record[5] == 3 &&
+               ((record[6] == 1 && (record[7] == 1 || record[7] == 2)) ||
+                (record[6] == 0 && record[7] == 2))){
                 protocol = record[7];
+                boot_proto = record[6];
+                dev->interface = record[2];
+            }else if(size >= 9 && record[3] == 0 && record[5] == 8 && record[6] == 6 && record[7] == 0x50){
+                msc_iface = 1;
                 dev->interface = record[2];
             }
         }else if(protocol && record[1] == 5 && size >= 7 &&
                  (record[2] & 0x80) && (record[2] & 15) && (record[3] & 3) == 3){
             unsigned packet = word(record + 4);
-            if(packet < (protocol == 1 ? 8u : 3u) || packet > sizeof(dev->memory->report) || !record[6])
-                return 0;
+            if(packet < (protocol == 1 ? 8u : 3u) || packet > sizeof(dev->memory->report) || !record[6]){
+                protocol = 0;
+                pos += size;
+                continue;
+            }
             dev->endpoint = (record[2] & 15) * 2 + 1;
             dev->packet = packet;
             dev->interval = 0;
-            if(dev->speed == 3){
+            if(dev->speed >= 3){
                 dev->interval = record[6] < 16 ? record[6] - 1 : 15;
             }else{
                 for(unsigned units = record[6] * 8u; units > 1; units >>= 1) ++dev->interval;
             }
             dev->protocol = protocol;
+            dev->boot_proto = boot_proto;
             return 1;
+        }else if(msc_iface && record[1] == 5 && size >= 7 && (record[2] & 15) && (record[3] & 3) == 2){
+            unsigned packet = word(record + 4);
+            if(packet < 8 || packet > 1024) return 0;
+            if(record[2] & 0x80){
+                dev->endpoint = (record[2] & 15) * 2 + 1;
+                dev->packet = packet;
+            }else{
+                dev->bulk_out_ep = (record[2] & 15) * 2;
+                dev->bulk_out_packet = packet;
+            }
+            if(dev->endpoint && dev->bulk_out_ep){
+                dev->protocol = 0x50;
+                return 1;
+            }
         }
         pos += size;
     }
@@ -215,20 +260,94 @@ static void endpoint_context(uint32_t *entry, Ring *ring, unsigned type, unsigne
     uint64_t dequeue = physical(ring->trbs) | 1;
     entry[2] = (uint32_t)dequeue;
     entry[3] = (uint32_t)(dequeue >> 32);
-    entry[4] = type == 4 ? 8 : packet | (packet << 16);
+    entry[4] = type == 4 ? 8 : (type == 2 || type == 6) ? 512 : (packet | (packet << 16));
 }
 
 static void arm_report(Device *dev){
+    if(dev->protocol == 0x50) return;
     dev->transfer = enqueue(&dev->interrupt,physical(dev->memory->report),dev->packet,
                             (NORMAL << TYPE_SHIFT) | IOC | 4);
     ring_doorbell(dev->slot,dev->endpoint);
 }
 
+static int bulk_transfer_ms(Device *dev, unsigned ep, Ring *ring, uint64_t phys, unsigned len, unsigned *actual, int timeout_ms){
+    uint64_t trb = enqueue(ring, phys, len, (NORMAL << TYPE_SHIFT) | IOC | ((ep & 1) ? 4u : 0u));
+    ring_doorbell(dev->slot, ep);
+    Trb res = {0};
+    unsigned code = completion_ms(TRANSFER_EVENT, trb, &res, timeout_ms);
+    if(actual) *actual = len - (res.status & 0xffffffu);
+    return code == SUCCESS || code == SHORT_PACKET;
+}
+
+static int scsi_command_ms(Device *dev, const uint8_t *cdb, unsigned cdb_len, uint64_t data_phys, unsigned data_len, int dir_in, int timeout_ms){
+    if(!msc_dma || cdb_len > 16) return -1;
+    uint8_t *cbw = msc_dma;
+    uint8_t *csw = msc_dma + 64;
+    memset(cbw, 0, 31);
+    uint32_t tag = ++msc_tag;
+    cbw[0] = 0x55; cbw[1] = 0x53; cbw[2] = 0x42; cbw[3] = 0x43;
+    cbw[4] = (uint8_t)tag; cbw[5] = (uint8_t)(tag >> 8); cbw[6] = (uint8_t)(tag >> 16); cbw[7] = (uint8_t)(tag >> 24);
+    cbw[8] = (uint8_t)data_len; cbw[9] = (uint8_t)(data_len >> 8);
+    cbw[10] = (uint8_t)(data_len >> 16); cbw[11] = (uint8_t)(data_len >> 24);
+    cbw[12] = dir_in ? 0x80 : 0x00;
+    cbw[13] = 0;
+    cbw[14] = (uint8_t)cdb_len;
+    memcpy(cbw + 15, cdb, cdb_len);
+    if(!bulk_transfer_ms(dev, dev->bulk_out_ep, &dev->bulk_out, msc_dma_phys, 31, 0, timeout_ms)) return -1;
+    if(data_len){
+        unsigned ep = dir_in ? dev->endpoint : dev->bulk_out_ep;
+        Ring *ring = dir_in ? &dev->interrupt : &dev->bulk_out;
+        if(!bulk_transfer_ms(dev, ep, ring, data_phys, data_len, 0, timeout_ms)) return -1;
+    }
+    memset(csw, 0, 16);
+    unsigned got = 0;
+    if(!bulk_transfer_ms(dev, dev->endpoint, &dev->interrupt, msc_dma_phys + 64, 13, &got, timeout_ms) || got < 13) return -1;
+    if(csw[0] != 0x55 || csw[1] != 0x53 || csw[2] != 0x42 || csw[3] != 0x53) return -1;
+    uint32_t rtag = (uint32_t)csw[4] | ((uint32_t)csw[5] << 8) | ((uint32_t)csw[6] << 16) | ((uint32_t)csw[7] << 24);
+    if(rtag != tag) return -1;
+    return csw[12] == 0 ? 0 : -1;
+}
+
+static int scsi_command(Device *dev, const uint8_t *cdb, unsigned cdb_len, uint64_t data_phys, unsigned data_len, int dir_in){
+    return scsi_command_ms(dev, cdb, cdb_len, data_phys, data_len, dir_in, 2000);
+}
+
+static int init_msc(Device *dev){
+    if(!msc_dma){
+        int64_t phys = pmem__alloc_n(MSC_DMA_PAGES);
+        if(phys <= 0) return 0;
+        msc_dma_phys = (uint64_t)phys;
+        msc_dma = (uint8_t *)(uintptr_t)vmem__phys_to_virt(phys);
+    }
+    uint8_t cdb[16];
+    memset(cdb, 0, sizeof(cdb));
+    cdb[0] = 0x12; cdb[4] = 36;
+    if(scsi_command_ms(dev, cdb, 6, msc_dma_phys + 4096, 36, 1, 600) != 0) return 0;
+    for(int attempt = 0; attempt < 2; ++attempt){
+        memset(cdb, 0, sizeof(cdb));
+        if(scsi_command_ms(dev, cdb, 6, 0, 0, 1, 500) == 0) break;
+        memset(cdb, 0, sizeof(cdb));
+        cdb[0] = 0x03; cdb[4] = 18;
+        scsi_command_ms(dev, cdb, 6, msc_dma_phys + 4096, 18, 1, 500);
+        if(attempt == 1) return 0;
+    }
+    memset(cdb, 0, sizeof(cdb));
+    cdb[0] = 0x25;
+    if(scsi_command_ms(dev, cdb, 10, msc_dma_phys + 4096, 8, 1, 600) != 0) return 0;
+    const uint8_t *cap = msc_dma + 4096;
+    uint32_t last_lba = ((uint32_t)cap[0] << 24) | ((uint32_t)cap[1] << 16) | ((uint32_t)cap[2] << 8) | cap[3];
+    uint32_t blk_sz = ((uint32_t)cap[4] << 24) | ((uint32_t)cap[5] << 16) | ((uint32_t)cap[6] << 8) | cap[7];
+    if(blk_sz != 512 || last_lba == 0 || last_lba == 0xffffffffu) return 0;
+    dev->msc_sectors = (uint64_t)last_lba + 1;
+    return 1;
+}
+
 static int attach(Device *dev){
     DeviceMemory *memory = dev->memory;
-    unsigned initial_packet = dev->speed == 3 ? 64 : 8;
+    unsigned initial_packet = (dev->speed >= 4) ? 512 : (dev->speed == 3 ? 64 : 8);
     reset_ring(&dev->command,memory->command);
     reset_ring(&dev->interrupt,memory->interrupt);
+    reset_ring(&dev->bulk_out,memory->bulk_out);
     dma->dcbaa[dev->slot] = physical(memory->output);
     uint32_t *input = memory->input;
     input[1] = 3;
@@ -238,11 +357,17 @@ static int attach(Device *dev){
     endpoint_context(context(input,2),&dev->command,4,initial_packet,0);
     if(!command(ADDRESS_DEVICE,dev->slot,physical(input),0) || !control(dev,0x80,6,0x100,0,8)) return 0;
     unsigned packet = memory->descriptor[7];
-    if(packet != 8 && packet != 16 && packet != 32 && packet != 64) return 0;
+    if(dev->speed >= 4){
+        if(packet == 9) packet = 512;
+        else return 0;
+    }else{
+        if(packet != 8 && packet != 16 && packet != 32 && packet != 64) return 0;
+    }
     if(packet != initial_packet){
         memset(input,0,sizeof(memory->input));
         input[1] = 2;
-        context(input,2)[1] = packet << 16;
+        memcpy(context(input,2), context(memory->output,1), entry_size * 4u);
+        context(input,2)[1] = (context(input,2)[1] & 0x0000FFFFu) | (packet << 16);
         if(!command(EVALUATE,dev->slot,physical(input),0)) return 0;
     }
     if(!control(dev,0x80,6,0x200,0,9) || memory->descriptor[1] != 2) return 0;
@@ -251,12 +376,26 @@ static int attach(Device *dev){
        !control(dev,0x80,6,0x200,0,length) || !find_endpoint(dev,length)) return 0;
     unsigned configuration = memory->descriptor[5];
     memset(input,0,sizeof(memory->input));
+    if(dev->protocol == 0x50){
+        unsigned max_ep = dev->endpoint > dev->bulk_out_ep ? dev->endpoint : dev->bulk_out_ep;
+        input[1] = 1u | (1u << dev->endpoint) | (1u << dev->bulk_out_ep);
+        slot[0] = (dev->speed << 20) | (max_ep << 27);
+        slot[1] = dev->port << 16;
+        endpoint_context(context(input,dev->endpoint + 1),&dev->interrupt,6,dev->packet,0);
+        endpoint_context(context(input,dev->bulk_out_ep + 1),&dev->bulk_out,2,dev->bulk_out_packet,0);
+        if(!command(CONFIGURE_EP,dev->slot,physical(input),0) ||
+           !control(dev,0,9,configuration,0,0)) return 0;
+        if(!init_msc(dev)) return 0;
+        dev->active = 1;
+        return 1;
+    }
     input[1] = 1u | (1u << dev->endpoint);
     slot[0] = (dev->speed << 20) | (dev->endpoint << 27);
     slot[1] = dev->port << 16;
     endpoint_context(context(input,dev->endpoint + 1),&dev->interrupt,7,dev->packet,dev->interval);
     if(!command(CONFIGURE_EP,dev->slot,physical(input),0) ||
-       !control(dev,0,9,configuration,0,0) || !control(dev,0x21,11,0,dev->interface,0)) return 0;
+       !control(dev,0,9,configuration,0,0)) return 0;
+    if(dev->boot_proto) control(dev,0x21,11,0,dev->interface,0);
     dev->active = 1;
     return 1;
 }
@@ -353,39 +492,52 @@ static void release_input(Device *dev){
     if(!dev->active) return;
     unsigned buttons = mouse_buttons();
     dev->active = 0;
+    if(dev->protocol == 0x50){
+        if(msc_active_dev >= 0 && &devices[msc_active_dev] == dev) msc_active_dev = -1;
+        serial__log("USB","xHCI mass storage detached");
+        return;
+    }
     if(dev->protocol == 1){
         static const uint8_t empty[8];
         keyboard(dev,empty);
-    }else if(buttons != mouse_buttons()){
-        mouse__inject_relative(0,0,mouse_buttons(),0);
+    }else{
+        ++mouse_changes;
+        ++mouse_detaches;
+        last_mouse_port = dev->port;
+        if(buttons != mouse_buttons()) mouse__inject_relative(0,0,mouse_buttons(),0);
     }
     serial__log("USB","xHCI boot input detached");
 }
 
-static void detach(Device *dev){
+static void detach(Device *dev, int mark_dirty){
+    int was_active = dev->active;
     release_input(dev);
     /* A slot can still own DMA after a failed Disable Slot command. */
     if(command(DISABLE_SLOT,dev->slot,0,0)){
         dma->dcbaa[dev->slot] = 0;
         *dev = (Device){0};
-        ports_dirty = 1;
+        if(mark_dirty && was_active) ports_dirty = 1;
     }
 }
 
 static void probe_port(unsigned port, unsigned index, uint32_t state){
     unsigned offset = root_port(port);
     attempted_port[port] = 1;
-    write32(operational,offset,(state & PORT_WRITABLE) | PORT_RESET);
-    if(!wait_bits(operational,offset,PORT_RESET | PORT_ENABLED,PORT_ENABLED,250)) return;
-    state = read32(operational,offset);
     unsigned speed = (state >> 10) & 15;
+    if(speed < 4 || !(state & PORT_ENABLED)){
+        write32(operational,offset,(state & PORT_WRITABLE) | PORT_RESET);
+        if(!wait_bits(operational,offset,PORT_RESET | PORT_ENABLED,PORT_ENABLED,250)) return;
+        state = read32(operational,offset);
+        speed = (state >> 10) & 15;
+    }
     /* A disconnect during reset belongs to the next reconciliation. */
-    if(!(state & PORT_CONNECTED) || (state & PORT_CONNECT_CHANGE)){
+    if(!(state & PORT_CONNECTED)){
+        attempted_port[port] = 0;
         ports_dirty = 1;
         return;
     }
     write32(operational,offset,state & (PORT_WRITABLE | PORT_CHANGES));
-    if(speed < 1 || speed > 3) return;
+    if(speed < 1 || speed > 5) return;
     Trb result;
     if(!command(ENABLE_SLOT,0,0,&result)) return;
     unsigned slot = result.control >> 24;
@@ -394,39 +546,51 @@ static void probe_port(unsigned port, unsigned index, uint32_t state){
     *dev = (Device){.memory = &dma->device[index],.port = port,.slot = slot,.speed = speed};
     memset(dev->memory,0,sizeof(*dev->memory));
     if(!attach(dev)){
-        detach(dev);
+        detach(dev, 0);
         return;
     }
     arm_report(dev);
-    serial__log("USB",dev->protocol == 1 ? "xHCI boot keyboard attached" : "xHCI boot mouse attached");
+    if(dev->protocol == 2){ ++mouse_changes; ++mouse_attaches; last_mouse_port = dev->port; }
+    serial__log("USB",dev->protocol == 1 ? "xHCI boot keyboard attached" :
+                      dev->protocol == 2 ? "xHCI boot mouse attached" :
+                                           "xHCI mass storage attached");
 }
 
-static void reconcile_ports(void){
+static void reconcile_ports(int initial){
     ports_dirty = 0;
+    int64_t now = pit__uptime_ms();
+    next_port_check = now + 250;
     for(unsigned port = 1; port <= port_count; ++port){
         unsigned offset = root_port(port);
         uint32_t state = read32(operational,offset);
         if(state & PORT_CHANGES) write32(operational,offset,state & (PORT_WRITABLE | PORT_CHANGES));
         int connected = (state & PORT_CONNECTED) != 0;
         int changed = (state & PORT_CONNECT_CHANGE) != 0;
-        if(changed || !connected) attempted_port[port] = 0;
+        if(!connected || changed){
+            attempted_port[port] = 0;
+            settle_until[port] = connected && !initial ? now + 100 : 0;
+        }
         Device *existing = 0;
         for(unsigned index = 0; index < DEVICES; ++index){
             if(devices[index].slot && devices[index].port == port){ existing = &devices[index]; break; }
         }
         if(existing && (!existing->active || !connected || changed)){
-            detach(existing);
+            detach(existing, 1);
             if(existing->slot) continue;
             existing = 0;
         }
-        if(existing || !connected || attempted_port[port] || ((state >> 10) & 15) > 3) continue;
+        if(existing || !connected || attempted_port[port] || ((state >> 10) & 15) > 5) continue;
+        if(now < settle_until[port]){
+            if(next_port_check > settle_until[port]) next_port_check = settle_until[port];
+            continue;
+        }
         for(unsigned index = 0; index < DEVICES; ++index){
             if(!devices[index].slot){ probe_port(port,index,state); break; }
         }
     }
 }
 
-int64_t NOVA_ABI nova_usb_init(void){
+int64_t TEZZ_ABI tezz_usb_init(void){
     for(int64_t i = 0, count = pci__get_count(); i < count; ++i){
         int64_t bus = pci__get_bus(i), dev = pci__get_dev(i), fn = pci__get_func(i);
         uint32_t class = (uint32_t)pci__read_32(bus,dev,fn,8);
@@ -443,7 +607,7 @@ int64_t NOVA_ABI nova_usb_init(void){
             port_count = ports;
             slot_count = slots;
             power_ports();
-            reconcile_ports();
+            reconcile_ports(1);
         }
         else{
             if(operational){
@@ -460,7 +624,7 @@ int64_t NOVA_ABI nova_usb_init(void){
     return 0;
 }
 
-int64_t NOVA_ABI nova_usb_has_mouse(void){
+int64_t TEZZ_ABI tezz_usb_has_mouse(void){
     for(unsigned i = 0; i < DEVICES; ++i)
         if(devices[i].active && devices[i].protocol == 2) return 1;
     return 0;
@@ -537,10 +701,88 @@ static void dispatch_event(const Trb *message){
     }
 }
 
-int64_t NOVA_ABI nova_usb_poll(void){
+int64_t TEZZ_ABI tezz_usb_poll(void){
     if(!port_count) return 0;
+    unsigned before = mouse_attaches;
     Trb message;
     for(unsigned i = 0; i < RING_SIZE && event(&message); ++i) dispatch_event(&message);
-    if(ports_dirty) reconcile_ports();
+    if(ports_dirty || pit__uptime_ms() >= next_port_check) reconcile_ports(0);
+    return before != mouse_attaches;
+}
+
+/* The desktop runs on the same thread as the kernel poller. */
+int64_t tezz_mouse_changes(void){ return mouse_changes; }
+int64_t tezz_mouse_attaches(void){ return mouse_attaches; }
+
+int64_t TEZZ_ABI tezz_usb_info(int64_t field){
+    if(field == 0) return port_count;
+    if(field == 3) return mouse_attaches;
+    if(field == 4) return mouse_detaches;
+    if(field == 5) return last_mouse_port;
+    if(field != 1 && field != 2 && field != 0x50) return -1;
+    int count = 0;
+    for(unsigned i = 0; i < DEVICES; ++i)
+        if(devices[i].active && devices[i].protocol == field) ++count;
+    return count;
+}
+
+int64_t TEZZ_ABI tezz_usb_msc_next(void){
+    if(!port_count || !msc_dma) return 0;
+    while(msc_probe_idx < DEVICES){
+        unsigned idx = msc_probe_idx++;
+        if(devices[idx].active && devices[idx].protocol == 0x50 && devices[idx].msc_sectors > 0){
+            msc_active_dev = (int)idx;
+            return (int64_t)devices[idx].msc_sectors;
+        }
+    }
+    return 0;
+}
+
+void TEZZ_ABI tezz_usb_msc_reset(void){
+    msc_probe_idx = 0;
+    msc_active_dev = -1;
+}
+
+static int usb_msc_transfer(int64_t lba, int64_t count, void *buffer, int write){
+    if(msc_active_dev < 0 || !devices[msc_active_dev].active || !msc_dma || !buffer ||
+       lba < 0 || count < 1 || (uint64_t)lba >= devices[msc_active_dev].msc_sectors ||
+       (uint64_t)count > devices[msc_active_dev].msc_sectors - (uint64_t)lba || (uint64_t)lba > 0xffffffffu) return -1;
+    Device *dev = &devices[msc_active_dev];
+    uint8_t *ptr = (uint8_t *)buffer;
+    while(count > 0){
+        unsigned chunk = count > (MSC_CHUNK_SECTORS - 8) ? (MSC_CHUNK_SECTORS - 8) : (unsigned)count;
+        unsigned bytes = chunk * 512u;
+        uint8_t *data = msc_dma + 4096;
+        if(write) memcpy(data, ptr, bytes);
+        uint8_t cdb[16];
+        memset(cdb, 0, sizeof(cdb));
+        cdb[0] = write ? 0x2A : 0x28;
+        cdb[2] = (uint8_t)(lba >> 24); cdb[3] = (uint8_t)(lba >> 16);
+        cdb[4] = (uint8_t)(lba >> 8); cdb[5] = (uint8_t)lba;
+        cdb[7] = (uint8_t)(chunk >> 8); cdb[8] = (uint8_t)chunk;
+        if(scsi_command(dev, cdb, 10, msc_dma_phys + 4096, bytes, !write) != 0) return -1;
+        if(!write) memcpy(ptr, data, bytes);
+        lba += chunk;
+        count -= chunk;
+        ptr += bytes;
+    }
+    return 0;
+}
+
+int64_t TEZZ_ABI tezz_usb_msc_read(int64_t lba, int64_t count, void *buffer){
+    return usb_msc_transfer(lba, count, buffer, 0);
+}
+
+int64_t TEZZ_ABI tezz_usb_msc_write(int64_t lba, int64_t count, void *buffer){
+    return usb_msc_transfer(lba, count, buffer, 1);
+}
+
+int64_t TEZZ_ABI tezz_usb_msc_flush(void){
+    if(msc_active_dev < 0 || !devices[msc_active_dev].active) return -1;
+    uint8_t cdb[16];
+    memset(cdb, 0, sizeof(cdb));
+    cdb[0] = 0x35;
+    // Ignore unsupported SYNCHRONIZE CACHE on older USB sticks; treat transport errors carefully.
+    scsi_command(&devices[msc_active_dev], cdb, 10, 0, 0, 1);
     return 0;
 }

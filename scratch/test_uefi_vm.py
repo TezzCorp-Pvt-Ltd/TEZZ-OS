@@ -68,7 +68,7 @@ class Guest:
         sleep(0.1)
 
     def reconnect(self, device, port):
-        kind = device.removeprefix("nova-")
+        kind = device.removeprefix("tezz-")
         previous = self.log()
         self.call("device_del", id=device)
         self.until(lambda: self.log().count("xHCI boot input detached") >
@@ -132,8 +132,8 @@ def verify(guest, usb, empty_usb, loader):
     if usb:
         if empty_usb:
             assert "xHCI boot keyboard attached" not in guest.log(), guest.log()
-            guest.call("device_add", driver="usb-kbd", id="nova-keyboard", bus="xhci.0", port="1")
-            guest.call("device_add", driver="usb-mouse", id="nova-mouse", bus="xhci.0", port="2")
+            guest.call("device_add", driver="usb-kbd", id="tezz-keyboard", bus="xhci.0", port="1")
+            guest.call("device_add", driver="usb-mouse", id="tezz-mouse", bus="xhci.0", port="2")
             guest.until(lambda: "xHCI boot mouse attached" in guest.log(), "mouse on initially empty controller")
         assert "xHCI boot keyboard attached" in guest.log(), guest.log()
         assert "xHCI boot mouse attached" in guest.log(), guest.log()
@@ -152,9 +152,9 @@ def verify(guest, usb, empty_usb, loader):
     field = (left + 10, top + 86, 120, 32)
     if usb:
         guest.hold_key("shift")
-        guest.reconnect("nova-keyboard", 1)
-        guest.reconnect("nova-keyboard", 1)
-    guest.type("nova42x")
+        guest.reconnect("tezz-keyboard", 1)
+        guest.reconnect("tezz-keyboard", 1)
+    guest.type("tezz42x")
     guest.key("backspace")
     typed = guest.capture("desktop-note")
     assert region(typed, *field) != region(initial, *field), "Typed text did not change the editor"
@@ -214,7 +214,7 @@ def verify(guest, usb, empty_usb, loader):
     guest.move_to(system_x + 50, system_y - 14, width, height)
     if usb:
         guest.button(True)
-        guest.reconnect("nova-mouse", 2)
+        guest.reconnect("tezz-mouse", 2)
         guest.move(10, 0)
         assert region(guest.capture(), *sample) == system_color, "Detached mouse left a captured drag"
         guest.move(-10, 0)
@@ -242,7 +242,7 @@ def verify(guest, usb, empty_usb, loader):
     guest.click()
     guest.until(lambda: region(guest.capture(), *field) != region(saved, *field), "mouse opens Terminal")
     guest.type("cat /home/desktop-note.txt\n")
-    guest.until(lambda: "\nnova42\n" in guest.log().replace("\r", ""), "saved VFS note")
+    guest.until(lambda: "\ntezz42\n" in guest.log().replace("\r", ""), "saved VFS note")
     guest.type("desktop\n")
     guest.until(lambda: region(guest.capture(), *field) == region(saved, *field), "return to Notes")
     guest.capture("desktop-reopened")
@@ -286,7 +286,7 @@ def verify(guest, usb, empty_usb, loader):
     assert region(guest.capture(), *text_rect) == region(live, *text_rect), "Page Down"
     guest.type("version\n")
     guest.until(lambda: "TezzNative v1.0.0" in guest.log(), "current compiler version")
-    guest.until(lambda: "Kernel       : TEZZ KERNAL v0.1.1" in guest.log(), "kernel name")
+    guest.until(lambda: "Kernel       : TEZZ KERNAL v0.1.2" in guest.log(), "kernel name")
     guest.type("cat /boot/kernel.info\n")
     guest.until(lambda: "Image        : /boot/tezz-kernal.elf" in guest.log(), "kernel image path")
     guest.until(lambda: f"Bootloader   : {loader}" in guest.log(), "boot metadata")
@@ -355,8 +355,8 @@ def main():
     if settings.usb or settings.usb_storage:
         command += ["-device", "qemu-xhci,id=xhci"]
         if settings.usb and not settings.empty_usb:
-            command += ["-device", "usb-kbd,bus=xhci.0,port=1,id=nova-keyboard",
-                        "-device", "usb-mouse,bus=xhci.0,port=2,id=nova-mouse"]
+            command += ["-device", "usb-kbd,bus=xhci.0,port=1,id=tezz-keyboard",
+                        "-device", "usb-mouse,bus=xhci.0,port=2,id=tezz-mouse"]
     if settings.firmware:
         nvram = destination / "vars.fd"
         copyfile(settings.vars, nvram)

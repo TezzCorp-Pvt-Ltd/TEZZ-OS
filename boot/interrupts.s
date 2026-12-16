@@ -23,8 +23,8 @@
     .quad .Lspurious
 
 .section .text
-.global nova_load_idt
-nova_load_idt:
+.global tezz_load_idt
+tezz_load_idt:
     leaq .Lvectors(%rip), %r8
     leaq .Lidt(%rip), %rdx
     movw %cs, %cx
@@ -128,35 +128,35 @@ nova_load_idt:
     addq $8, %rsp
     iretq
 
-.global nova_irq_save
-nova_irq_save:
+.global tezz_irq_save
+tezz_irq_save:
     pushfq
     popq %rax
     cli
     ret
 
-.global nova_irq_restore
-nova_irq_restore:
+.global tezz_irq_restore
+tezz_irq_restore:
     testq $0x200, %rcx
     jz 1f
     sti
 1:  xorl %eax, %eax
     ret
 
-.global nova_irq_enable
-nova_irq_enable:
+.global tezz_irq_enable
+tezz_irq_enable:
     sti
     xorl %eax, %eax
     ret
 
-.global nova_cpu_idle
-nova_cpu_idle:
-    hlt
+.global tezz_cpu_pause
+tezz_cpu_pause:
+    pause
     xorl %eax, %eax
     ret
 
-.global nova_page_root
-nova_page_root:
+.global tezz_page_root
+tezz_page_root:
     movq %cr4, %rax
     testq $0x1000, %rax          /* this kernel manages four-level tables */
     jnz 1f
@@ -165,8 +165,8 @@ nova_page_root:
 1:  xorl %eax, %eax
     ret
 
-.global nova_invalidate_page
-nova_invalidate_page:
+.global tezz_invalidate_page
+tezz_invalidate_page:
     invlpg (%rcx)
     xorl %eax, %eax
     ret

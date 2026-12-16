@@ -30,7 +30,7 @@ mkdir -p -- "$out"
 out=$(cd -- "$out" && pwd)
 triple=--target=x86_64-unknown-none-elf
 objects=()
-for name in boot font interrupts; do
+for name in boot font interrupts firmware; do
     "$clang" "$triple" -c "boot/$name.s" -o "$out/$name.o"
     objects+=("$out/$name.o")
 done
@@ -41,9 +41,9 @@ objects+=("$out/tezzos.o")
 common=("$triple" -std=c11 -O2 -flto -mcmodel=kernel -mno-red-zone -ffreestanding
     -fno-pie -fno-stack-protector -fno-unwind-tables -fno-asynchronous-unwind-tables
     -I "$runtime" -DTN_MINIC_HOSTED_C_ABI=1)
-for source in "$out/desktop.c" desktop/platform.c desktop/typography.c drivers/xhci.c drivers/ahci.c drivers/e1000.c "$runtime"/{gui_scanout.c,gui_surface_heap.c,hardware/common/minic.c}; do
+for source in "$out/desktop.c" desktop/platform.c desktop/typography.c drivers/xhci.c drivers/ahci.c drivers/storage.c drivers/e1000.c drivers/net_stack.c "$runtime"/{gui_scanout.c,gui_surface_heap.c,hardware/common/minic.c}; do
     flags=(-fno-builtin)
-    if [[ $source == "$out/desktop.c" ]]; then flags=(-fbuiltin -Dmain=nova_desktop_main); fi
+    if [[ $source == "$out/desktop.c" ]]; then flags=(-fbuiltin -Dmain=tezz_desktop_main); fi
     name=${source##*/}
     object=$out/${name%.c}.o
     "$clang" "${common[@]}" "${flags[@]}" -c "$source" -o "$object"
@@ -93,6 +93,7 @@ if ((iso)); then
     cp -- "$out/tezz-kernal.elf" "$stage/boot/tezz-kernal.elf"
     cp -- boot/limine.cfg "$stage/boot/limine/limine.conf"
     cp -- "$out/BOOTX64.EFI" "$stage/EFI/BOOT/"
+    cp -- vendor/intel/LICENCE.iwlwifi-firmware "$stage/INTEL-WIFI-LICENSE.txt"
     if [[ -z $signing_key ]]; then
         cp -- "$out/tezz-kernal.elf" "$stage/KERNAL.ELF"
     else

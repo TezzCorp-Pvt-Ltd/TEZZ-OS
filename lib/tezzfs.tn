@@ -1,8 +1,9 @@
-// TEZZFS v1. Two complete snapshots on a dedicated 512-byte-sector SATA disk.
-extern fn tezz_ahci_next() -> int
-extern fn tezz_ahci_read(lba:int, count:int, address:int) -> int
-extern fn tezz_ahci_write(lba:int, count:int, address:int) -> int
-extern fn tezz_ahci_flush() -> int
+// TEZZFS v1. Two complete snapshots on a dedicated 512-byte-sector SATA or USB volume.
+extern fn tezz_blk_next() -> int
+extern fn tezz_blk_kind() -> int
+extern fn tezz_blk_read(lba:int, count:int, address:int) -> int
+extern fn tezz_blk_write(lba:int, count:int, address:int) -> int
+extern fn tezz_blk_flush() -> int
 extern fn sys_memset(dst:int, val:int, count:int) -> int
 
 let BANK_SECTORS:int = 2049
@@ -73,7 +74,7 @@ fn bank_lba(slot:int) -> int:
     ret 1 + slot * BANK_SECTORS
 
 fn read_header(slot:int) -> int:
-    if tezz_ahci_read(bank_lba(slot), 1, header()) != 0: ret 0
+    if tezz_blk_read(bank_lba(slot), 1, header()) != 0: ret 0
     addr:int = header()
     if read_le(addr, 8) != BANK_MAGIC || read_le(addr + 28, 4) != checksum(addr, 28): ret 0
     bytes:int = read_le(addr + 16, 4)
@@ -91,7 +92,7 @@ fn load(slot:int) -> int:
     bytes:int = read_le(addr + 16, 4)
     expected:int = read_le(addr + 24, 4)
     sectors:int = (bytes + 511) / 512
-    if sectors > 0 && tezz_ahci_read(bank_lba(slot) + 1, sectors, buffer()) != 0: ret -1
+    if sectors > 0 && tezz_blk_read(bank_lba(slot) + 1, sectors, buffer()) != 0: ret -1
     if checksum(buffer(), bytes) != expected: ret -1
     g_bytes = bytes
     g_entries = read_le(addr + 20, 4)
@@ -109,14 +110,16 @@ fn generation() -> int:
     if g_slot < 0: ret 0
     ret g_generation[g_slot]
 
+fn kind() -> int: ret tezz_blk_kind()
+
 fn mount() -> int:
     init_crc()
     addr:int = header()
     while 1:
-        sectors:int = tezz_ahci_next()
+        sectors:int = tezz_blk_next()
         if sectors == 0: ret 0
         if sectors < 1 + 2 * BANK_SECTORS: continue
-        if tezz_ahci_read(0, 1, addr) != 0: continue
+        if tezz_blk_read(0, 1, addr) != 0: continue
         if read_le(addr, 8) != VOLUME_MAGIC: continue
         if read_le(addr + 8, 4) != 1 || read_le(addr + 12, 4) != BANK_SECTORS || read_le(addr + 16, 4) != 512:
             ret -1
@@ -140,11 +143,11 @@ fn save(bytes:int, records:int) -> int:
     expected:int = checksum(buffer(), bytes)
     if sectors > 0:
         sys_memset(buffer() + bytes, 0, sectors * 512 - bytes)
-        if tezz_ahci_write(lba + 1, sectors, buffer()) != 0: ret -1
-        if tezz_ahci_flush() != 0: ret -1
+        if tezz_blk_write(lba + 1, sectors, buffer()) != 0: ret -1
+        if tezz_blk_flush() != 0: ret -1
         // The VFS owns the live files. Reuse its serialization scratch space
         // to check the inactive bank before publishing a new generation.
-        if tezz_ahci_read(lba + 1, sectors, buffer()) != 0: ret -1
+        if tezz_blk_read(lba + 1, sectors, buffer()) != 0: ret -1
         if checksum(buffer(), bytes) != expected: ret -1
     addr:int = header()
     sys_memset(addr, 0, 512)
@@ -154,7 +157,7 @@ fn save(bytes:int, records:int) -> int:
     write_le(addr + 20, 4, records)
     write_le(addr + 24, 4, expected)
     write_le(addr + 28, 4, checksum(addr, 28))
-    if tezz_ahci_write(lba, 1, addr) != 0 || tezz_ahci_flush() != 0: ret -1
+    if tezz_blk_write(lba, 1, addr) != 0 || tezz_blk_flush() != 0: ret -1
     // Do not advance the in-memory slot on a stale or torn header.
     if read_header(target) != current + 1: ret -1
     if read_le(addr + 16, 4) != bytes || read_le(addr + 20, 4) != records: ret -1

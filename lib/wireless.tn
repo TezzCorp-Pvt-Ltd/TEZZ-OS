@@ -1,5 +1,46 @@
 // Report PCI discovery separately from the presence of a usable wireless driver.
 import "pci"
+import "serial"
+
+extern fn tezz_iwl8265_image() -> int
+extern fn tezz_iwl8265_size() -> int
+
+static let g_image_ok:int
+static let g_iwl8265:int
+static let g_wifi_index:int = -1
+
+fn _u32(addr:int) -> int:
+  unsafe:
+    b:*u8 = addr as *u8
+    ret (b[0] as int) | ((b[1] as int) << 8) | ((b[2] as int) << 16) | ((b[3] as int) << 24)
+
+// Intel TLV format. Inspect only the container, never execute firmware on the host.
+fn inspect_8265(base:int, size:int) -> int:
+  if base == 0 || size < 88 || size > 4194304: ret 0
+  if _u32(base) != 0 || _u32(base+4) != 0x0a4c5749: ret 0
+  if _u32(base+72) != 36: ret 0
+  pos:int = 88
+  runtime_count:int = 0
+  init_count:int = 0
+  while pos < size:
+    if size - pos < 8: ret 0
+    kind:int = _u32(base+pos)
+    bytes:int = _u32(base+pos+4)
+    pos += 8
+    if bytes > size - pos: ret 0
+    if kind == 19 || kind == 20:
+      if bytes < 4: ret 0
+      if kind == 19: runtime_count += 1
+      else: init_count += 1
+    pos += (bytes + 3) & ~3
+  if pos != size || runtime_count == 0 || init_count == 0: ret 0
+  ret 1
+
+fn wifi_status() -> str:
+  if g_wifi_candidate == 0: ret "No PCI Wi-Fi adapter detected"
+  if g_iwl8265 == 0: ret "No matching wireless driver"
+  if g_image_ok == 0: ret "Invalid Intel 8265 firmware image"
+  ret "Firmware present / radio driver unavailable"
 
 struct WifiNetwork:
   ssid:str
@@ -21,16 +62,27 @@ static let g_wifi_vendor:str = ""
 static let g_wifi_candidate:int
 
 fn init() -> int:
+  g_image_ok = inspect_8265(tezz_iwl8265_image(),tezz_iwl8265_size())
+  if g_image_ok != 0: serial.log("Firmware", "Intel 8265 API 36 container OK")
+  else: serial.log("Firmware", "Invalid Intel 8265 image")
   index:int = 0
   while index < pci.get_count():
     if pci.get_class_id(index) == 2 && pci.get_subclass_id(index) == 0x80:
       g_wifi_vendor = pci.get_vendor_name(pci.get_vendor_id(index))
       g_wifi_candidate = 1
-      ret 0
+      g_wifi_index = index
+      if pci.get_vendor_id(index) == 0x8086 && pci.get_device_id(index) == 0x24fd:
+        g_iwl8265 = 1
+        g_wifi_vendor = "Intel Wireless-AC 8265 / 8275 (8086:24FD)"
+        ret 0
     index += 1
   ret 0
 
 fn wifi_is_present() -> int: ret g_wifi_candidate
+fn wifi_pci_word(offset:int) -> int:
+  if g_wifi_index < 0: ret -1
+  ret pci.read_16(pci.get_bus(g_wifi_index),pci.get_dev(g_wifi_index),pci.get_func(g_wifi_index),offset)
+fn wifi_has_8265_image() -> int: ret g_image_ok
 fn wifi_is_enabled() -> int: ret 0
 fn wifi_is_connected() -> int: ret 0
 fn wifi_get_hardware() -> str: ret g_wifi_vendor

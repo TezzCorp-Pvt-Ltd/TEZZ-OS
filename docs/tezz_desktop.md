@@ -1,6 +1,20 @@
 # TEZZOS desktop and hardware integration
 
-The x86-64 TEZZ KERNAL starts from the ELF entry shared by the TEZZOS UEFI loader and Limine BIOS boot. It initializes x86 SSE state, installs a 64-bit IDT, and sets up the PIC and PIT. Interrupt entry saves general registers and floating-point state before dispatching to TezzNative. The kernel verifies PIT delivery before using `hlt` for idle waits. Serial and polling provide an input path when legacy interrupt delivery is unavailable.
+## Laptop retest
+
+Boot the unsigned 0.1.2 x64 image on the i5-6300U laptop. Use the same firmware mode as the previous test. No serial cable is required.
+
+1. In Notes, type and edit text. Watch the small blue indicator beside the taskbar clock. If input stops, record whether the indicator keeps blinking and whether F1 opens Terminal. This helps distinguish a lost input stream from a stalled desktop.
+2. Press F1 and run `usb`. Plug a USB mouse directly into the laptop, move it, then disconnect and reconnect it. Look for the notification and compare the counts from `usb`. A rising two-note sound uses the PC speaker. Machines that only route audio through an HD Audio codec may be silent. The driver supports boot-protocol mice on xHCI root ports. External hubs and some composite receivers need additional support.
+3. Run `wifi` and `net`. Record the PCI subsystem ID and firmware status. For wired testing, connect Ethernet and check for a DHCP lease. The physical Intel I219-LM (8086:15D7) path is experimental. QEMU exercised DHCP reconnect with the Intel 82540EM.
+
+The Intel 8265/8275 (8086:24FD) path identifies the controller and checks the bundled firmware container. TEZZOS still needs a native device transport, firmware upload, scanning, association and authentication before this radio can connect. Linux kernel modules depend on Linux kernel interfaces. Copying a module into the ISO cannot supply those interfaces.
+
+The image contains the unmodified [Intel API 36 firmware](https://gitlab.com/kernel-firmware/linux-firmware/-/raw/main/intel/iwlwifi/iwlwifi-8265-36.ucode) and [Intel redistribution notice](../vendor/intel/LICENCE.iwlwifi-firmware). The firmware SHA-256 is `1336afcd028ed094d1fe33893c84c273bb5711be52970040344a75a12f276d56`.
+
+## Event loop and drivers
+
+The x86-64 TEZZ KERNAL starts from the ELF entry shared by the TEZZOS UEFI loader and Limine BIOS boot. It initializes x86 SSE state, installs a 64-bit IDT, and sets up the PIC and PIT. Interrupt entry saves general registers and floating-point state before dispatching to TezzNative. Idle waits use bounded pause instructions so polled USB input can recover if timer delivery stops. This may increase idle CPU usage. Serial and polling provide an input path when legacy interrupt delivery is unavailable.
 
 The shared i8042 input queue separates keyboard and auxiliary bytes before decoding. Both decoded queues are available to TezzShell and the desktop. The USB driver maps the PCI xHCI controller into the active page tables, hands off from firmware ownership, and submits control and interrupt transfers through DMA rings. It accepts USB 2 boot keyboards and relative boot mice on root ports, including devices attached after boot. Disconnect releases held keys and buttons. The driver reclaims a device's DMA storage after the controller confirms that its slot is disabled. Input uses the same key and pointer events as i8042. Unsupported interfaces and unavailable controllers leave the other input transports usable.
 

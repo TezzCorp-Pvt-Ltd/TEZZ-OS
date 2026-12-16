@@ -43,7 +43,7 @@ try {
 
     $triple = "--target=x86_64-unknown-none-elf"
     $objects = @()
-    foreach ($name in @("boot", "font", "interrupts")) {
+    foreach ($name in @("boot", "font", "interrupts", "firmware")) {
         $object = Join-Path $out "$name.o"
         Invoke-BuildTool clang @($triple, "-c", "boot/$name.s", "-o", $object)
         $objects += $object
@@ -59,12 +59,12 @@ try {
     $common = @($triple, "-std=c11", "-O2", "-flto", "-mcmodel=kernel", "-mno-red-zone",
         "-ffreestanding", "-fno-pie", "-fno-stack-protector", "-fno-unwind-tables",
         "-fno-asynchronous-unwind-tables", "-I", $runtime, "-DTN_MINIC_HOSTED_C_ABI=1")
-    $sources = @($desktop, "desktop/platform.c", "desktop/typography.c", "drivers/xhci.c", "drivers/ahci.c", "drivers/e1000.c")
+    $sources = @($desktop, "desktop/platform.c", "desktop/typography.c", "drivers/xhci.c", "drivers/ahci.c", "drivers/storage.c", "drivers/e1000.c", "drivers/net_stack.c")
     $sources += @("gui_scanout.c", "gui_surface_heap.c", "hardware/common/minic.c") |
         ForEach-Object { Join-Path $runtime $_ }
     foreach ($source in $sources) {
         $object = Join-Path $out ("{0}.o" -f [IO.Path]::GetFileNameWithoutExtension($source))
-        $flags = if ($source -eq $desktop) { @("-fbuiltin", "-Dmain=nova_desktop_main") } else { @("-fno-builtin") }
+        $flags = if ($source -eq $desktop) { @("-fbuiltin", "-Dmain=tezz_desktop_main") } else { @("-fno-builtin") }
         Invoke-BuildTool clang ($common + $flags + @("-c", $source, "-o", $object))
         $objects += $object
     }
@@ -95,6 +95,7 @@ try {
         Copy-Item -LiteralPath "boot/limine.cfg" -Destination "$stage/boot/limine/limine.conf"
         Copy-Item -LiteralPath $efi -Destination "$stage/EFI/BOOT/"
         Copy-Item -LiteralPath $elf -Destination "$stage/KERNAL.ELF"
+        Copy-Item -LiteralPath "vendor/intel/LICENCE.iwlwifi-firmware" -Destination "$stage/INTEL-WIFI-LICENSE.txt"
         Invoke-BuildTool python @("tools/efi_image.py", $efi, $elf, "$stage/boot/uefi.img")
         foreach ($file in @("limine-bios.sys", "limine-bios-cd.bin")) {
             Copy-Item -LiteralPath "tools/limine/$file" -Destination "$stage/boot/limine/"

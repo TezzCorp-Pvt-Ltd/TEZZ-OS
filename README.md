@@ -1,17 +1,17 @@
-# TEZZOS 0.1.1
+# TEZZOS 0.1.2
 
 TEZZOS is a freestanding x86-64 operating system written in TezzNative. The TEZZOS UEFI loader prepares page tables and hands the memory map and framebuffer to TEZZ KERNAL. The hybrid boot images also support legacy BIOS through Limine.
 
 ## Run TEZZOS
 
-- Desktop release 0.1.1, unsigned. [x64 ISO](https://tezznative.org/download/tezzos/0.1.1/tezzos-x64.iso) · [SHA-256](https://tezznative.org/download/tezzos/0.1.1/tezzos-x64.iso.sha256)
+- Desktop test image 0.1.2, unsigned. [x64 ISO](https://tezznative.org/download/tezzos/0.1.2/tezzos-x64.iso) · [SHA-256](https://tezznative.org/download/tezzos/0.1.2/tezzos-x64.iso.sha256)
 - Previous 0.1.0 signed image for owner-managed UEFI Secure Boot. [x64 ISO](https://tezznative.org/download/tezzos/0.1.0/tezzos-x64-secure.iso) · [SHA-256](https://tezznative.org/download/tezzos/0.1.0/tezzos-x64-secure.iso.sha256) · [Public UEFI certificate](https://tezznative.org/download/tezzos/0.1.0/tezzos-uefi-db.cer)
 
 The x64 ISO boots directly into Notes on a supported framebuffer. Open the app menu at the lower left or press **F1** for Terminal, **F2** for System or **F3** for Notes. Use **Alt+Tab** to switch apps and **Esc** to minimize the current view or cancel a drag. Terminal runs TezzShell in a window. Use the wheel, Page Up and Page Down to browse history. Type `desktop` or `exit` to hide Terminal. The Start menu asks for a second click before restarting.
 
 Select **Save note** to store a note at `/home/desktop-note.txt`. Attach a dedicated TEZZFS volume to keep it across boots. The boot USB alone provides no persistent storage. Run `lsblk` to check the home volume.
 
-Run `net` or `ipconfig` for link and address information. The driver binds only to the Intel 82540EM (8086:100e). It handles DHCPv4, ARP and ICMP echo requests. Unsupported PCI network devices appear with vendor and device IDs. Wi-Fi association, a full TCP/IP stack and the laptop Ethernet chipset are still open. The QEMU example uses an isolated virtual network.
+Run `net` for Ethernet and DHCP status. The emulated Intel 82540EM passed DHCP and reconnect tests. The experimental Intel I219-LM (8086:15D7) driver needs a physical test. Run `wifi` for adapter, subsystem and firmware information. The Intel 8265 firmware is included. Wireless scanning, authentication and association remain unavailable. See the [hardware retest guide](docs/tezz_desktop.md#laptop-retest).
 
 ```sh
 qemu-system-x86_64 -machine q35 -m 512M -cdrom build/tezzos.iso -boot d -serial stdio -vga std -netdev user,id=lan,restrict=on -device e1000,netdev=lan
@@ -51,7 +51,7 @@ TEZZ_OS_BUILD_DIR=build/signed \
 
 The verifier accepts `--secure-boot` with Secure Boot-capable OVMF firmware and a writable vars template already provisioned with a platform key and the signing certificate in `db`. It checks for Secure Boot in the guest and supports rejection cases.
 
-For a physical x64 boot, copy the ISO to a spare USB drive as a disk image, then select the corresponding UEFI USB entry from the machine's one-time boot menu. On the signed path, keep Secure Boot enabled and look for `TEZZOS: UEFI Secure Boot active` in the boot output. Check `version`, `gpuinfo`, and desktop input before recording a hardware pass. The previous 0.1.0 image reached the desktop via UEFI on an i5-6300U laptop with a 1366 by 768 framebuffer and PS/2 input. Restart failed there. The 0.1.1 image needs a physical retest.
+For a physical x64 boot, copy the ISO to a spare USB drive as a disk image, then select the corresponding UEFI USB entry from the machine's one-time boot menu. On the signed path, keep Secure Boot enabled and look for `TEZZOS: UEFI Secure Boot active` in the boot output. Check `version`, `gpuinfo`, and desktop input before recording a hardware pass. The previous 0.1.0 image reached the desktop via UEFI on an i5-6300U laptop with a 1366 by 768 framebuffer and PS/2 input. Restart failed there. The 0.1.2 image needs a physical retest.
 
 ## Persistent home directory
 
@@ -79,7 +79,7 @@ For the signed image, pass `--firmware` and `--vars` with a matching Secure Boot
 
 ## Verify the desktop
 
-The [0.1.1 verification record](https://tezznative.org/download/tezzos/0.1.1/release.json) lists the tested paths. The desktop suite checks GUI startup, the timer, editor input, drag and resize, window switching, VFS save and readback, repeated clear, scrolling and display reporting. Add `--ethernet --restart` for DHCP link recovery and a complete guest reboot or `--inventory --menu-restart` for an unsupported PCI device and the two-click menu command.
+The [0.1.2 verification record](https://tezznative.org/download/tezzos/0.1.2/release.json) lists the tested paths. The desktop suite checks GUI startup, the timer, editor input, drag and resize, window switching, VFS save and readback, repeated clear, scrolling and display reporting. Add `--ethernet --restart` for DHCP link recovery and a complete guest reboot or `--inventory --menu-restart` for an unsupported PCI device and the two-click menu command.
 
 ```sh
 python scratch/test_uefi_vm.py build/tezzos.iso --out build/verify-bios
@@ -123,10 +123,10 @@ The optional `--usb` flag runs with the i8042 controller disabled and adds a boo
 | --- | --- | --- |
 | Boot | x64 TEZZOS UEFI loader, owner-enrolled Secure Boot image, and Limine legacy BIOS fallback. | Physical firmware validation and ARM64. |
 | Display | Validated 32-bit RGB masks from GOP or Limine, a bitmap console, and retained TezzNative widgets. The desktop publishes damaged rectangles and uses its own backbuffer. | Physical display validation, display mode changes, and native GPU acceleration. |
-| Input and timing | Interrupt-driven i8042 input with a polled fallback, serial input, and polled xHCI USB 2 boot keyboards and relative boot mice attached to root ports at boot. The PIT wakes the kernel when timer interrupts are available. | Physical USB validation, hubs, device reattachment, richer HID reports, and additional pointing devices. |
+| Input and timing | Interrupt-driven i8042 input, bounded polling, optional serial input, xHCI root-port keyboards and relative mice. Hotplug produces a desktop notice and a PC speaker chime. | Physical USB and speaker validation, hubs and richer HID reports. |
 | Memory | Boot memory-map-based physical allocation, a kernel heap, and four-level kernel page mapping for MMIO. | Process address spaces, full memory protection, and multi-core support. |
-| OS services | TezzShell, a RAM-backed system VFS, and persistent TEZZFS home on SATA/AHCI. | NVMe and USB mass-storage drivers, userspace scheduling and executable loading, and external package installation. |
-| Network | Intel 82540EM polling driver, DHCPv4 and PCI inventory. | Other Ethernet hardware, Wi-Fi, DNS resolution and transport protocols. |
+| OS services | TezzShell, VFS, Files, Browser, SATA/AHCI and experimental USB mass storage. | Physical USB persistence, NVMe, process isolation and executable loading. |
+| Network | Intel 82540EM DHCPv4, PCI inventory and experimental I219 support. Basic DNS and HTTP code is under verification. | Wireless transport, broader Ethernet coverage, HTTPS and asynchronous browser requests. |
 | Architecture | x86-64 kernel and x64 ISO. | Native ARM64 kernel port. |
 
-Architectural details and the platform references are in [Desktop and hardware integration](docs/nova_desktop.md).
+Architectural details and the platform references are in [Desktop and hardware integration](docs/tezz_desktop.md).

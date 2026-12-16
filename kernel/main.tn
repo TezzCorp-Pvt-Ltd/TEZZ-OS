@@ -57,8 +57,8 @@ let COLOR_WHITE:int         = 15
 
 let TEZZOS_VERSION_MAJOR:int = 0
 let TEZZOS_VERSION_MINOR:int = 1
-let TEZZOS_VERSION_PATCH:int = 0
-let TEZZOS_VERSION_STR:str   = "0.1.1"
+let TEZZOS_VERSION_PATCH:int = 2
+let TEZZOS_VERSION_STR:str   = "0.1.2"
 let TEZZOS_BUILD_ARCH:str    = "x86_64"
 
 // ─────────────────────────────────────────────────────────────────
@@ -100,10 +100,10 @@ let _kstack_top:int = 0                    // set by entry stub
 extern fn _bss_start() -> void
 extern fn _bss_end() -> void
 extern fn _tezzos_entry() -> void  // raw ELF entry — see boot stub
-extern fn nova_desktop_run() -> int
-extern fn nova_framebuffer_ready() -> int
-extern fn nova_usb_init() -> int
-extern fn nova_usb_has_mouse() -> int
+extern fn tezz_desktop_run() -> int
+extern fn tezz_framebuffer_ready() -> int
+extern fn tezz_usb_init() -> int
+extern fn tezz_usb_has_mouse() -> int
 
 fn bss_clear() -> int:
   ret 0
@@ -142,8 +142,8 @@ fn hardware_init() -> int:
   vfs.init()
   serial.log("HW", "12. MASTER HARDWARE (CPU, PCI, ATA, GPU, WIRELESS)")
   hw.init()
+  tezz_usb_init()
   vfs.mount_home()
-  nova_usb_init()
   pic.enable_irq(1)
   if mouse.available() != 0:
     pic.enable_irq(2)
@@ -214,7 +214,7 @@ fn kmain() -> int:
   serial.print("\r\n")
 
   // Initialize display (linear framebuffer if available)
-  if nova_framebuffer_ready() != 0:
+  if tezz_framebuffer_ready() != 0:
     vga.init_fb(g_bootinfo.fb_addr, g_bootinfo.fb_width, g_bootinfo.fb_height, g_bootinfo.fb_pitch, g_bootinfo.fb_bpp)
   else:
     serial.log("Display", "No supported framebuffer; using the serial console")
@@ -231,7 +231,7 @@ fn kmain() -> int:
   if vga.is_fb() != 0:
     mouse.set_console_cursor(0)
     vga.cursor_hide()
-    result:int = nova_desktop_run()
+    result:int = tezz_desktop_run()
     serial.log("Desktop", "Falling back to console")
     vga.init_fb(g_bootinfo.fb_addr, g_bootinfo.fb_width, g_bootinfo.fb_height, g_bootinfo.fb_pitch, g_bootinfo.fb_bpp)
     mouse.set_console_cursor(1)
@@ -278,14 +278,14 @@ fn kmain() -> int:
   vga.print("  Storage: ")
   vga.set_color(COLOR_WHITE, COLOR_BLACK)
   if vfs.volume_status() == 1:
-    vga.print("TEZZFS /home on SATA/AHCI\n")
+    vga.print("TEZZFS /home on SATA/USB\n")
   else:
     vga.print("RAM-backed /home\n")
 
   // Mouse status line
   vga.set_color(COLOR_LIGHT_CYAN, COLOR_BLACK)
   vga.print("  Mouse:   ")
-  if nova_usb_has_mouse() != 0:
+  if tezz_usb_has_mouse() != 0:
     vga.set_color(COLOR_LIGHT_GREEN, COLOR_BLACK)
     vga.print("USB HID detected\n")
   else if mouse.available() != 0:
@@ -369,7 +369,7 @@ fn boot_banner() -> int:
   vga.set_color(COLOR_WHITE, COLOR_BLACK)
   vga.print("║  Version: ")
   vga.set_color(COLOR_LIGHT_GREEN, COLOR_BLACK)
-  vga.print("0.1.1")
+  vga.print("0.1.2")
   vga.set_color(COLOR_WHITE, COLOR_BLACK)
   vga.print("  ")
   vga.set_color(COLOR_YELLOW, COLOR_BLACK)

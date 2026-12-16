@@ -1,8 +1,8 @@
 // The i8042 controller multiplexes the keyboard and auxiliary bytes in one port.
 import "sys"
 
-extern fn nova_irq_save() -> int
-extern fn nova_irq_restore(flags:int) -> int
+extern fn tezz_irq_save() -> int
+extern fn tezz_irq_restore(flags:int) -> int
 
 struct Ps2Queue:
   head:int
@@ -37,8 +37,8 @@ fn interrupt() -> int:
 fn irq_count() -> int: ret g_irq_count
 
 fn _read(queue:*Ps2Queue) -> int:
-  flags:int = nova_irq_save()
-  defer nova_irq_restore(flags)
+  flags:int = tezz_irq_save()
+  defer tezz_irq_restore(flags)
   unsafe:
     if queue[0].head == queue[0].tail: _capture()
     if queue[0].head == queue[0].tail: ret -1

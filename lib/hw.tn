@@ -251,7 +251,7 @@ fn print_lsblk() -> int:
 
   vga.set_color(15, 0)
   if vfs.volume_status() == 1:
-    vga.print("tezzfs         -    -      -  0 fs    /home       TEZZFS (AHCI)\n")
+    vga.print("tezzfs         -    -      -  0 fs    /home       TEZZFS (AHCI/USB)\n")
   else if vfs.volume_status() < 0:
     vga.print("home           -    -      -  - fs    /home       Storage unavailable\n")
   else:
@@ -357,10 +357,20 @@ fn print_gpuinfo() -> int:
 
 fn print_wifi() -> int:
   if wireless.wifi_is_present() != 0:
-    vga.print("PCI wireless candidate: ")
+    vga.print("Wireless adapter: ")
     vga.print(wireless.wifi_get_hardware())
     vga.print("\n")
-  vga.print("Wi-Fi driver unavailable.\n")
+    vga.print("PCI subsystem ")
+    vga.print_hex(wireless.wifi_pci_word(0x2c),4)
+    vga.print(":")
+    vga.print_hex(wireless.wifi_pci_word(0x2e),4)
+    vga.print("   Revision ")
+    vga.print_hex(wireless.wifi_pci_word(8) & 255,2)
+    vga.print("\n")
+  if wireless.wifi_has_8265_image() != 0:
+    vga.print("Bundled image: Intel 8265 API 36 (container checked)\n")
+  vga.print(wireless.wifi_status())
+  vga.print("\n")
   ret 0
 
 fn print_bt() -> int:

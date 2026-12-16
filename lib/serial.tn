@@ -10,8 +10,11 @@
 import "sys"
 
 let COM1:int = 0x3F8
+static let g_present:int = 0
 
 fn init(baud:int) -> int:
+  // A floating LPC bus returns 0xff, which also has the data-ready bit set.
+  if baud <= 0 || sys.sys_inb(COM1 + 5) == 0xff: ret -1
   divisor:int = 115200 / baud
   sys.sys_outb(COM1 + 1, 0x00)          // Disable interrupts
   sys.sys_outb(COM1 + 3, 0x80)          // Enable DLAB
@@ -20,21 +23,29 @@ fn init(baud:int) -> int:
   sys.sys_outb(COM1 + 3, 0x03)          // 8 bits, no parity, one stop
   sys.sys_outb(COM1 + 2, 0xC7)          // FIFO control
   sys.sys_outb(COM1 + 4, 0x0B)          // IRQs, RTS/DSR set
+  g_present = 1
   ret 0
 
 fn _tx_ready() -> int:
   ret (sys.sys_inb(COM1 + 5) & 0x20) != 0
 
 fn has_char() -> int:
-  ret (sys.sys_inb(COM1 + 5) & 1) != 0
+  if g_present == 0: ret 0
+  status:int = sys.sys_inb(COM1 + 5)
+  ret status != 0xff && (status & 1) != 0
 
 fn getc() -> int:
-  if (sys.sys_inb(COM1 + 5) & 1) == 0: ret (0 - 1)
+  if has_char() == 0: ret -1
   ret sys.sys_inb(COM1) & 0xFF
 
 fn putc(ch:int) -> int:
-  while (sys.sys_inb(COM1 + 5) & 0x20) == 0:
-    1
+  if g_present == 0: ret -1
+  spins:int = 4096
+  while _tx_ready() == 0:
+    spins -= 1
+    if spins == 0:
+      g_present = 0
+      ret -1
   sys.sys_outb(COM1, ch)
   ret 0
 

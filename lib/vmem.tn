@@ -9,8 +9,8 @@
 
 import "pmem"
 
-extern fn nova_page_root() -> int
-extern fn nova_invalidate_page(addr:int) -> int
+extern fn tezz_page_root() -> int
+extern fn tezz_invalidate_page(addr:int) -> int
 
 static let g_hhdm_offset:int = 0
 static let g_pml4:int        = 0
@@ -27,7 +27,7 @@ let ADDRESS_MASK:int = 0x000ffffffffff000
 fn init(hhdm_offset:int) -> int:
   if hhdm_offset == 0: ret -1
   g_hhdm_offset = hhdm_offset
-  root:int = nova_page_root() & ADDRESS_MASK
+  root:int = tezz_page_root() & ADDRESS_MASK
   if root == 0: ret -1
   g_pml4 = phys_to_virt(root)
   g_inited = 1
@@ -75,7 +75,7 @@ fn map_page(virt:int, phys:int, flags:int) -> int:
   unsafe:
     if (leaf[0] & PAGE_PRESENT) != 0: ret -1
     leaf[0] = phys | flags | PAGE_PRESENT
-  nova_invalidate_page(virt)
+  tezz_invalidate_page(virt)
   ret 0
 
 fn unmap_page(virt:int) -> int:
@@ -85,7 +85,7 @@ fn unmap_page(virt:int) -> int:
     if (leaf[0] & PAGE_PRESENT) == 0: ret -1
     phys:int = leaf[0] & ADDRESS_MASK
     leaf[0] = 0
-    nova_invalidate_page(virt)
+    tezz_invalidate_page(virt)
     ret phys
 
 fn alloc_page(virt:int, flags:int) -> int:
@@ -96,7 +96,7 @@ fn alloc_page(virt:int, flags:int) -> int:
   ret -1
 
 fn map_mmio(phys:int, bytes:int) -> int:
-  if phys <= 0 || (phys >> 52) != 0 || bytes <= 0 || bytes > 65536: ret 0
+  if phys <= 0 || (phys >> 52) != 0 || bytes <= 0 || bytes > 262144: ret 0
   offset:int = phys & 4095
   first:int = phys - offset
   pages:int = (offset + bytes + 4095) / 4096

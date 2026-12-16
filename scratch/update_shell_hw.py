@@ -117,7 +117,7 @@ old_neofetch = """fn _cmd_neofetch() -> int:
   vga.set_color(COLOR_WHITE, COLOR_BLACK)
   vga.print("   OS: ")
   vga.set_color(COLOR_LIGHT_GREEN, COLOR_BLACK)
-  vga.print("TEZZ-OS 0.1.0 \\"Nova\\"\\n")
+  vga.print("TEZZ-OS 0.1.0 \\"TEZZ\\"\\n")
 
   vga.set_color(COLOR_LIGHT_CYAN, COLOR_BLACK)
   vga.print("  ╚══██╔══╝██╔════╝╚══███╔╝╚══███╔╝")
@@ -205,7 +205,7 @@ new_neofetch = """fn _cmd_neofetch() -> int:
   vga.set_color(COLOR_WHITE, COLOR_BLACK)
   vga.print("   OS: ")
   vga.set_color(COLOR_LIGHT_GREEN, COLOR_BLACK)
-  vga.print("TEZZ-OS 0.1.0 \\"Nova\\"\\n")
+  vga.print("TEZZ-OS 0.1.0 \\"TEZZ\\"\\n")
 
   vga.set_color(COLOR_LIGHT_CYAN, COLOR_BLACK)
   vga.print("  ╚══██╔══╝██╔════╝╚══███╔╝╚══███╔╝")

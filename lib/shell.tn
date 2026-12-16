@@ -42,10 +42,14 @@ import "boot_status"
 import "display"
 import "fb"
 
-extern fn nova_desktop_run() -> int
+extern fn tezz_desktop_run() -> int
 extern fn sys_outw(port:int, value:int) -> int
 extern fn tezz_reset() -> int
 extern fn tezz_net_info(field:int) -> int
+extern fn tezz_net_adapter_name() -> str
+extern fn tezz_wifi_info(field:int) -> int
+extern fn tezz_usb_info(field:int) -> int
+extern fn tezz_usb_make_persist() -> int
 static let g_windowed:int = 0
 
 let COLOR_BLACK:int         = 0
@@ -321,15 +325,19 @@ fn _get_command_name(idx:int) -> str:
   if idx == 50: ret "desktop"
   if idx == 51: ret "net"
   if idx == 52: ret "ipconfig"
+  if idx == 53: ret "type"
+  if idx == 54: ret "lstxt"
+  if idx == 55: ret "mkpersist"
+  if idx == 56: ret "usb"
   ret ""
 
 fn _tab_complete() -> int:
   if g_input_len == 0: ret 0
   partial:str = _buf_to_str(&g_input[0], g_input_len)
-  matches:[str;53]
+  matches:[str;57]
   n_matches:int = 0
   i:int = 0
-  while i < 53:
+  while i < 57:
     cmd_name:str = _get_command_name(i)
     if _str_starts(cmd_name, partial) != 0:
       matches[n_matches] = cmd_name
@@ -486,6 +494,18 @@ fn _cmd_help() -> int:
   vga.print("  mv <src> <d>")
   vga.set_color(g_fg, g_bg)
   vga.print("Move or rename file\n")
+  vga.set_color(COLOR_WHITE, COLOR_BLACK)
+  vga.print("  type <file> ")
+  vga.set_color(g_fg, g_bg)
+  vga.print("Display text file content in terminal\n")
+  vga.set_color(COLOR_WHITE, COLOR_BLACK)
+  vga.print("  lstxt [dir] ")
+  vga.set_color(g_fg, g_bg)
+  vga.print("List text files (.txt/.tn/.md/.conf/.log) in directory\n")
+  vga.set_color(COLOR_WHITE, COLOR_BLACK)
+  vga.print("  mkpersist   ")
+  vga.set_color(g_fg, g_bg)
+  vga.print("Create persistent TEZZFS /home partition in free USB space\n")
 
   vga.set_color(COLOR_LIGHT_CYAN, COLOR_BLACK)
   vga.print("\nUtilities:\n")
@@ -559,6 +579,7 @@ fn _cmd_help() -> int:
   vga.print("  wifi [cmd]  ")
   vga.set_color(g_fg, g_bg)
   vga.print("Display wireless driver status\n")
+  vga.print("  usb         Show xHCI devices and mouse hotplug counters\n")
   vga.set_color(COLOR_WHITE, COLOR_BLACK)
   vga.print("  bt [cmd]    ")
   vga.set_color(g_fg, g_bg)
@@ -598,12 +619,12 @@ fn _cmd_version() -> int:
   vga.set_color(COLOR_WHITE, COLOR_BLACK)
   vga.print(" version ")
   vga.set_color(COLOR_LIGHT_GREEN, COLOR_BLACK)
-  vga.print("0.1.1")
+  vga.print("0.1.2")
   vga.print("\n")
   vga.set_color(g_fg, g_bg)
   vga.print("  Architecture : x86_64\n")
   vga.print("  Built with   : TezzNative v1.0.0\n")
-  vga.print("  Kernel       : TEZZ KERNAL v0.1.1\n")
+  vga.print("  Kernel       : TEZZ KERNAL v0.1.2\n")
   vga.print("  Boot         : ")
   vga.print(boot_status.name())
   vga.print("\n")
@@ -757,14 +778,14 @@ fn _cmd_neofetch() -> int:
   vga.set_color(COLOR_WHITE, COLOR_BLACK)
   vga.print("   OS: ")
   vga.set_color(COLOR_LIGHT_GREEN, COLOR_BLACK)
-  vga.print("TEZZOS 0.1.1\n")
+  vga.print("TEZZOS 0.1.2\n")
 
   vga.set_color(COLOR_LIGHT_CYAN, COLOR_BLACK)
   vga.print("  ╚══██╔══╝██╔════╝╚══███╔╝╚══███╔╝")
   vga.set_color(COLOR_WHITE, COLOR_BLACK)
   vga.print("   Kernel: ")
   vga.set_color(COLOR_LIGHT_GREEN, COLOR_BLACK)
-  vga.print("TEZZ KERNAL v0.1.1\n")
+  vga.print("TEZZ KERNAL v0.1.2\n")
 
   vga.set_color(COLOR_LIGHT_CYAN, COLOR_BLACK)
   vga.print("     ██║   █████╗    ███╔╝   ███╔╝ ")
@@ -1138,21 +1159,25 @@ fn _cmd_ls(path:str) -> int:
   vga.print(" bytes in files)\n\n")
   ret 0
 
-fn _cmd_cat(path:str) -> int:
+fn _cmd_cat_as(path:str, prog:str) -> int:
   if _str_len(path) == 0:
-    vga.print("Usage: cat <file>\n")
+    vga.print("Usage: ")
+    vga.print(prog)
+    vga.print(" <file>\n")
     ret 0
   node:int = vfs.vfs_resolve_path(path)
   if node == (0 - 1):
     vga.set_color(COLOR_LIGHT_RED, COLOR_BLACK)
-    vga.print("cat: ")
+    vga.print(prog)
+    vga.print(": ")
     vga.print(path)
     vga.print(": No such file or directory\n")
     vga.set_color(g_fg, g_bg)
     ret 1
   if vfs.node_type(node) == 2:
     vga.set_color(COLOR_LIGHT_RED, COLOR_BLACK)
-    vga.print("cat: ")
+    vga.print(prog)
+    vga.print(": ")
     vga.print(path)
     vga.print(": Is a directory\n")
     vga.set_color(g_fg, g_bg)
@@ -1169,6 +1194,105 @@ fn _cmd_cat(path:str) -> int:
     if cl > 0 && p[cl - 1] != 10 as char:
       vga.print("\n")
   ret 0
+
+fn _cmd_cat(path:str) -> int:
+  ret _cmd_cat_as(path, "cat")
+
+fn _cmd_type(path:str) -> int:
+  ret _cmd_cat_as(path, "type")
+
+fn _str_ends_ci(s:str, suffix:str) -> int:
+  slen:int = _str_len(s)
+  xlen:int = _str_len(suffix)
+  if xlen > slen: ret 0
+  sp:*char = s as *char
+  xp:*char = suffix as *char
+  i:int = 0
+  unsafe:
+    while i < xlen:
+      a:int = sp[slen - xlen + i] as int
+      b:int = xp[i] as int
+      if a >= 65 && a <= 90: a = a + 32
+      if b >= 65 && b <= 90: b = b + 32
+      if a != b: ret 0
+      i += 1
+  ret 1
+
+fn _is_text_filename(name:str) -> int:
+  if _str_ends_ci(name, ".txt") != 0: ret 1
+  if _str_ends_ci(name, ".tn") != 0: ret 1
+  if _str_ends_ci(name, ".md") != 0: ret 1
+  if _str_ends_ci(name, ".conf") != 0: ret 1
+  if _str_ends_ci(name, ".info") != 0: ret 1
+  if _str_ends_ci(name, ".log") != 0: ret 1
+  if _str_ends_ci(name, ".cfg") != 0: ret 1
+  if _str_ends_ci(name, ".ini") != 0: ret 1
+  if _str_ends_ci(name, ".json") != 0: ret 1
+  if _str_ends_ci(name, ".csv") != 0: ret 1
+  if _str_eq(name, "README") != 0: ret 1
+  ret 0
+
+fn _cmd_lstxt(path:str) -> int:
+  target_node:int = vfs.vfs_get_cwd_idx()
+  if _str_len(path) > 0:
+    resolved:int = vfs.vfs_resolve_path(path)
+    if resolved == (0 - 1):
+      vga.set_color(COLOR_LIGHT_RED, COLOR_BLACK)
+      vga.print("lstxt: cannot access '")
+      vga.print(path)
+      vga.print("': No such file or directory\n")
+      vga.set_color(g_fg, g_bg)
+      ret 1
+    target_node = resolved
+  if vfs.node_type(target_node) != 2:
+    vga.set_color(COLOR_LIGHT_RED, COLOR_BLACK)
+    vga.print("lstxt: not a directory\n")
+    vga.set_color(g_fg, g_bg)
+    ret 1
+  vga.set_color(COLOR_LIGHT_CYAN, COLOR_BLACK)
+  vga.print("Text files:\n")
+  vga.set_color(g_fg, g_bg)
+  child:int = vfs.node_first_child(target_node)
+  found:int = 0
+  while child != (0 - 1):
+    if vfs.node_type(child) == 1:
+      nname:str = vfs.node_name(child)
+      if _is_text_filename(nname) != 0:
+        vga.print("  ")
+        vga.set_color(COLOR_WHITE, COLOR_BLACK)
+        vga.print_int(vfs.node_size(child))
+        vga.print(" B\t")
+        vga.set_color(COLOR_LIGHT_GREEN, COLOR_BLACK)
+        vga.print(nname)
+        vga.print("\n")
+        vga.set_color(g_fg, g_bg)
+        found += 1
+    child = vfs.node_next_sibling(child)
+  if found == 0:
+    vga.print("  (no text files in this directory)\n")
+  ret 0
+
+fn _cmd_mkpersist() -> int:
+  res:int = tezz_usb_make_persist()
+  if res == 1:
+    vga.print("Persistent TEZZFS /home is already mounted.\n")
+    ret 0
+  if res < 0:
+    vga.set_color(COLOR_LIGHT_RED, COLOR_BLACK)
+    vga.print("mkpersist: no USB flash drive with empty partition slot 2 and >= 4 MB free space.\n")
+    vga.set_color(g_fg, g_bg)
+    ret 1
+  vfs.mount_home()
+  if vfs.volume_status() == 1:
+    vfs.sync()
+    vga.set_color(COLOR_LIGHT_GREEN, COLOR_BLACK)
+    vga.print("Persistent TEZZFS /home created and mounted on USB!\n")
+    vga.set_color(g_fg, g_bg)
+    ret 0
+  vga.set_color(COLOR_LIGHT_RED, COLOR_BLACK)
+  vga.print("mkpersist: wrote USB partition, reboot to mount /home.\n")
+  vga.set_color(g_fg, g_bg)
+  ret 1
 
 fn _cmd_touch(path:str) -> int:
   if _str_len(path) == 0:
@@ -1625,9 +1749,31 @@ static let g_word1:[char;64]
 static let g_word2:[char;64]
 
 
+fn _cmd_usb() -> int:
+  if tezz_usb_info(0) == 0:
+    vga.print("No active xHCI controller. PS/2 devices are separate.\n")
+    ret 1
+  vga.print("xHCI root ports: ")
+  vga.print_int(tezz_usb_info(0))
+  vga.print("   Keyboards: ")
+  vga.print_int(tezz_usb_info(1))
+  vga.print("   Mice: ")
+  vga.print_int(tezz_usb_info(2))
+  vga.print("   Storage: ")
+  vga.print_int(tezz_usb_info(0x50))
+  vga.print("\nMouse connects: ")
+  vga.print_int(tezz_usb_info(3))
+  vga.print("   Disconnects: ")
+  vga.print_int(tezz_usb_info(4))
+  vga.print("   Last port: ")
+  vga.print_int(tezz_usb_info(5))
+  vga.print("\n")
+  ret 0
+
 fn _cmd_wifi(command:str, argument:str) -> int:
   if _str_len(command) == 0 || _str_eq(command, "status") != 0: ret hw.print_wifi()
-  vga.print("Wi-Fi operation unavailable.\n")
+  hw.print_wifi()
+  vga.print("Scanning and association are unavailable. Use a wired connection.\n")
   ret 1
 
 fn _cmd_bt(command:str, argument:str) -> int:
@@ -1741,10 +1887,18 @@ fn _network() -> int:
         count += 1
       i += 1
     if count == 0: vga.print("None detected\n")
+    if tezz_wifi_info(0) != 0: hw.print_wifi()
     ret 0
-  vga.print("Intel 82540EM Ethernet   ")
-  if state == 1: ret vga.print("Cable disconnected\n")
-  if state == 2: ret vga.print("Getting an address via DHCP\n")
+  vga.print(tezz_net_adapter_name())
+  vga.print("   ")
+  if state == 1:
+    vga.print("Cable disconnected\n")
+    if tezz_wifi_info(0) != 0: hw.print_wifi()
+    ret 0
+  if state == 2:
+    vga.print("Getting an address via DHCP\n")
+    if tezz_wifi_info(0) != 0: hw.print_wifi()
+    ret 0
   vga.print("Connected\nIPv4      ")
   _ipv4(tezz_net_info(1))
   vga.print("Gateway   ")
@@ -1758,6 +1912,7 @@ fn _network() -> int:
   vga.print("  TX frames ")
   vga.print_int(tezz_net_info(6))
   vga.print("\n")
+  if tezz_wifi_info(0) != 0: hw.print_wifi()
   ret 0
 
 fn _dispatch(line:str) -> int:
@@ -1802,7 +1957,7 @@ fn _dispatch(line:str) -> int:
       ret 1
     vga.cursor_hide()
     mouse.set_console_cursor(0)
-    result:int = nova_desktop_run()
+    result:int = tezz_desktop_run()
     fb.restore()
     mouse.set_console_cursor(1)
     vga.cursor_show()
@@ -1880,8 +2035,17 @@ fn _dispatch(line:str) -> int:
   if _str_eq(cmd, "ls") != 0 || _str_eq(cmd, "dir") != 0:
     ret _cmd_ls(arg_str)
 
-  if _str_eq(cmd, "cat") != 0 || _str_eq(cmd, "type") != 0:
+  if _str_eq(cmd, "cat") != 0:
     ret _cmd_cat(arg_str)
+
+  if _str_eq(cmd, "type") != 0:
+    ret _cmd_type(arg_str)
+
+  if _str_eq(cmd, "lstxt") != 0:
+    ret _cmd_lstxt(arg_str)
+
+  if _str_eq(cmd, "mkpersist") != 0:
+    ret _cmd_mkpersist()
 
   if _str_eq(cmd, "touch") != 0:
     ret _cmd_touch(arg_str)
@@ -1944,6 +2108,7 @@ fn _dispatch(line:str) -> int:
   if _str_eq(cmd, "gpuinfo") != 0:
     ret hw.print_gpuinfo()
 
+  if _str_eq(cmd, "usb") != 0: ret _cmd_usb()
   if _str_eq(cmd, "wifi") != 0:
     ret _cmd_wifi(arg_str, arg_str2)
 

@@ -10,7 +10,7 @@ extern fn fb_put_pixel_32(addr:int, color:int) -> int
 extern fn fb_get_pixel_32(addr:int) -> int
 extern fn fb_fill_32(addr:int, count:int, color:int) -> int
 extern fn fb_copy_32(dst:int, src:int, count:int) -> int
-extern fn nova_console_color(rgb:int) -> int
+extern fn tezz_console_color(rgb:int) -> int
 
 // Physical geometry is independent of the active console surface.
 static let g_screen_w:int = 0
@@ -77,7 +77,7 @@ fn _palette(c:int) -> int:
   if c == 15: ret 0x00F8FAFC   // Pure bright white
   ret 0x00F8FAFC
 
-fn vga_to_rgb(c:int) -> int: ret nova_console_color(_palette(c))
+fn vga_to_rgb(c:int) -> int: ret tezz_console_color(_palette(c))
 
 fn is_active() -> int: ret g_inited
 fn cols() -> int:      ret g_cols
@@ -149,7 +149,7 @@ fn init(addr:int, width:int, height:int, pitch:int, bpp:int) -> int:
 
 fn put_pixel(x:int, y:int, color:int) -> int:
   if x < 0 || x >= g_width || y < 0 || y >= g_height: ret 0
-  fb_put_pixel_32(g_fb_addr + y * g_pitch + x * 4, nova_console_color(color))
+  fb_put_pixel_32(g_fb_addr + y * g_pitch + x * 4, tezz_console_color(color))
   ret 0
 
 // ─── Direct Glyph Rendering ──────────────────────────────────────
@@ -188,13 +188,13 @@ fn draw_scrollbar() -> int:
   if g_fb_addr == 0: ret 0
   sb_x:int = g_width - 16
 
-  c_border:int = nova_console_color(0x001E293B)
-  c_track:int  = nova_console_color(0x000B1120)
+  c_border:int = tezz_console_color(0x001E293B)
+  c_track:int  = tezz_console_color(0x000B1120)
   c_btn_bg:int = c_border
-  c_btn_fg:int = nova_console_color(0x0038BDF8)
-  c_thumb:int  = nova_console_color(0x00475569)
+  c_btn_fg:int = tezz_console_color(0x0038BDF8)
+  c_thumb:int  = tezz_console_color(0x00475569)
   if g_scroll_offset > 0:
-    c_thumb = nova_console_color(0x000284C7)
+    c_thumb = tezz_console_color(0x000284C7)
 
   // 1. Separator line at sb_x
   y:int = 0
@@ -290,7 +290,7 @@ fn draw_scrollbar() -> int:
   // 3 grip bars in center of thumb
   if thumb_h >= 24:
     mid:int = thumb_y + thumb_h / 2
-    c_grip:int = nova_console_color(0x00CBD5E1)
+    c_grip:int = tezz_console_color(0x00CBD5E1)
     fb_fill_32(g_fb_addr + (mid - 3) * g_pitch + (sb_x + 5) * 4, 7, c_grip)
     fb_fill_32(g_fb_addr + mid * g_pitch + (sb_x + 5) * 4, 7, c_grip)
     fb_fill_32(g_fb_addr + (mid + 3) * g_pitch + (sb_x + 5) * 4, 7, c_grip)
@@ -825,7 +825,7 @@ fn mouse_draw(mx:int, my:int) -> int:
   g_mouse_y = my
 
   c_black:int = 0x00000000
-  c_white:int = nova_console_color(0x00FFFFFF)
+  c_white:int = tezz_console_color(0x00FFFFFF)
 
   // 1. Save background
   y:int = 0

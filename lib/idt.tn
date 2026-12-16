@@ -7,7 +7,7 @@ import "pit"
 import "ps2"
 import "serial"
 
-extern fn nova_load_idt() -> int
+extern fn tezz_load_idt() -> int
 
 let COLOR_BLACK:int         = 0
 let COLOR_BLUE:int          = 1
@@ -70,4 +70,4 @@ fn handle_irq(irq:int) -> int:
   ret 0
 
 fn init() -> int:
-  ret nova_load_idt()
+  ret tezz_load_idt()

@@ -22,8 +22,9 @@ import "sys"
 import "vga"
 import "serial"
 import "ps2"
+import "pit"
 
-extern fn nova_usb_poll() -> int
+extern fn tezz_usb_poll() -> int
 
 // ─── I/O ports ──────────────────────────────────────────────────
 
@@ -393,7 +394,10 @@ fn init() -> int:
   ret 0
 
 fn poll() -> int:
-  nova_usb_poll()
+  if tezz_usb_poll() != 0:
+    pit.mouse_chime()
+    serial.log("USB", "Mouse connected, chime requested")
+  pit.service_chime()
   // Device replies and bytes from the auxiliary port are kept out of the decoder.
   scan:int = ps2.keyboard_byte()
   if scan >= 0 && scan != 0xfa && scan != 0xfe && scan != 0xff:

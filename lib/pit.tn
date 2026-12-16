@@ -6,8 +6,10 @@ import "sys"
 import "pic"
 
 extern fn sys_rdtsc() -> int
-extern fn nova_irq_enable() -> int
-extern fn nova_cpu_idle() -> int
+extern fn tezz_irq_enable() -> int
+extern fn tezz_irq_save() -> int
+extern fn tezz_irq_restore(flags:int) -> int
+extern fn tezz_cpu_pause() -> int
 
 let PIT_CMD:int       = 0x43
 let PIT_DATA0:int     = 0x40
@@ -20,6 +22,42 @@ static let g_start_tsc:int  = 0
 static let g_tsc_per_ms:int = 2000000
 static let g_calibrated:int = 0
 static let g_irq_ready:bool = false
+static let g_tone_start:int = 0
+static let g_tone_stage:int = 0
+static let g_tone_saved:int = 0
+
+// PIT channel 2 is independent of the system tick on channel 0.
+fn _tone(hz:int) -> int:
+  divisor:int = PIT_BASE_FREQ / hz
+  sys.sys_outb(PIT_CMD, 0xb6)
+  sys.sys_outb(PIT_DATA2, divisor & 255)
+  sys.sys_outb(PIT_DATA2, (divisor >> 8) & 255)
+  sys.sys_outb(0x61, sys.sys_inb(0x61) | 3)
+  ret 0
+
+fn mouse_chime() -> int:
+  flags:int = tezz_irq_save()
+  defer tezz_irq_restore(flags)
+  port:int = sys.sys_inb(0x61)
+  if port == 255: ret -1
+  if g_tone_stage == 0: g_tone_saved = port & 3
+  g_tone_start = uptime_ms()
+  g_tone_stage = 1
+  ret _tone(784)
+
+fn service_chime() -> int:
+  if g_tone_stage == 0: ret 0
+  flags:int = tezz_irq_save()
+  defer tezz_irq_restore(flags)
+  if g_tone_stage == 0: ret 0
+  elapsed:int = uptime_ms() - g_tone_start
+  if elapsed >= 155 || elapsed < 0:
+    sys.sys_outb(0x61, (sys.sys_inb(0x61) & 252) | g_tone_saved)
+    g_tone_stage = 0
+  else if g_tone_stage == 1 && elapsed >= 65:
+    g_tone_stage = 2
+    _tone(1175)
+  ret 0
 
 fn init(freq_hz:int) -> int:
   g_hz = freq_hz
@@ -57,12 +95,15 @@ fn init(freq_hz:int) -> int:
 
 fn tick() -> int:
   g_ticks = g_ticks + 1
+  // A synchronous firmware or disk call can delay the next input poll.
+  // Keep the speaker from sustaining a tone while the foreground is busy.
+  if g_tone_stage != 0 && uptime_ms() - g_tone_start >= 155: service_chime()
   ret 0
 
 fn enable_wakeup() -> int:
   before:int = g_ticks
   pic.enable_irq(0)
-  nova_irq_enable()
+  tezz_irq_enable()
   _delay_ms(24)
   g_irq_ready = g_ticks > before
   if !g_irq_ready: pic.disable_irq(0)
@@ -71,8 +112,14 @@ fn enable_wakeup() -> int:
 fn irq_ticks() -> int: ret g_ticks
 
 fn idle() -> int:
-  if g_irq_ready: ret nova_cpu_idle()
-  ret _delay_ms(1)
+  // USB is polled. A successful boot-time IRQ test does not guarantee
+  // another PIT interrupt after firmware hands off a laptop controller.
+  start:int = sys_rdtsc()
+  spins:int = 4096
+  while spins > 0 && sys_rdtsc() - start < g_tsc_per_ms:
+    tezz_cpu_pause()
+    spins -= 1
+  ret 0
 
 fn ticks() -> int:
   ret uptime_ms()

@@ -534,7 +534,7 @@ fn _cmd_cowsay(line:str) -> int:
 
 fn _cmd_matrix() -> int:
   vga.set_color(COLOR_LIGHT_GREEN, COLOR_BLACK)
-  vga.print("01011010  TEZZ-OS NOVA MATRIX STREAM  01100101\\n")
+  vga.print("01011010  TEZZ-OS TEZZ MATRIX STREAM  01100101\\n")
   vga.print("10100101  Wake up, user... The TEZZ kernel has you.  11010010\\n")
   vga.print("00110011  Follow the cyan rabbit. https://tezzcorp.com  01010101\\n")
   vga.set_color(g_fg, g_bg)

@@ -218,7 +218,7 @@ def main():
         copyfile(args.desktop_volume, desktop)
         def verify_desktop(guest):
             assert MOUNT in guest.log(), guest.log()
-            guest_command(guest, "cat /home/desktop-note.txt", "nova42")
+            guest_command(guest, "cat /home/desktop-note.txt", "tezz42")
         use_volume(args, desktop, "07-desktop-cold-read", verify_desktop, uefi=bool(args.firmware))
     print(json.dumps({"status": "pass", "image_sha256": sha256(args.iso.read_bytes()).hexdigest(),
                       "backend": "Q35 SATA/AHCI", "secure_boot_storage": bool(args.firmware),

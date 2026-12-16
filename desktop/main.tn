@@ -12,18 +12,38 @@ import "tzgui.widgets"
 import "./lib/compositor.tn"
 
 extern fn tezz_storage() -> int
-extern fn nova_desktop_surface(out:int) -> int
-extern fn nova_desktop_poll(out:int) -> int
-extern fn nova_desktop_micros() -> int
-extern fn nova_desktop_wait(timeout:int) -> void
-extern fn nova_desktop_present(x:int, y:int, width:int, height:int) -> int
-extern fn nova_desktop_pointer() -> int
-extern fn nova_desktop_read() -> str
-extern fn nova_desktop_save(text:str) -> int
+extern fn tezz_desktop_surface(out:int) -> int
+extern fn tezz_desktop_poll(out:int) -> int
+extern fn tezz_desktop_micros() -> int
+extern fn tezz_desktop_wait(timeout:int) -> void
+extern fn tezz_desktop_present(x:int, y:int, width:int, height:int) -> int
+extern fn tezz_desktop_pointer() -> int
+extern fn tezz_desktop_read() -> str
+extern fn tezz_desktop_save(text:str) -> int
+extern fn tezz_browser_fetch(url:str) -> int
+extern fn tezz_browser_status() -> str
+extern fn tezz_browser_line_count() -> int
+extern fn tezz_browser_line(idx:int) -> str
+extern fn tezz_fm_open(path:str) -> int
+extern fn tezz_fm_up() -> int
+extern fn tezz_fm_path() -> str
+extern fn tezz_fm_status() -> str
+extern fn tezz_fm_count() -> int
+extern fn tezz_fm_selected() -> int
+extern fn tezz_fm_entry(idx:int) -> str
+extern fn tezz_fm_activate(idx:int) -> int
+extern fn tezz_fm_preview_count() -> int
+extern fn tezz_fm_preview_line(idx:int) -> str
+extern fn tezz_fm_new_file(name:str) -> int
+extern fn tezz_fm_new_dir(name:str) -> int
+extern fn tezz_fm_delete_selected() -> int
+extern fn tezz_fm_sync() -> int
 
 static let app:TzApp
 static let window:TzAppWindow
 static let system_view:TzAppWindow
+static let files_view:TzAppWindow
+static let browser_view:TzAppWindow
 static let desktop:Desktop
 static let editor:TzRetainedInput
 static let status_id:int
@@ -33,6 +53,36 @@ static let panel_id:int
 static let headline_id:int
 static let subtitle_id:int
 static let system_labels:[int;5]
+
+static let fm_panel_id:int
+static let fm_path_id:int
+static let fm_name_input:TzRetainedInput
+static let fm_newfile_id:int
+static let fm_newdir_id:int
+static let fm_sync_id:int
+static let fm_up_id:int
+static let fm_refresh_id:int
+static let fm_del_id:int
+static let fm_prev_btn_id:int
+static let fm_next_btn_id:int
+static let fm_status_id:int
+static let fm_row_ids:[int;10]
+static let fm_prev_panel_id:int
+static let fm_prev_title_id:int
+static let fm_prev_ids:[int;11]
+static let fm_scroll:int = 0
+static let fm_was_open:bool = false
+
+static let br_panel_id:int
+static let br_hint_id:int
+static let br_url_input:TzRetainedInput
+static let br_go_id:int
+static let br_pgup_id:int
+static let br_pgdn_id:int
+static let br_status_id:int
+static let br_page_panel_id:int
+static let br_lines:[int;14]
+static let br_scroll:int = 0
 
 fn label(tree:*TzWidgetTree, text:str, x:int, y:int, width:int, height:int, size:int, color:int) -> int:
     unsafe:
@@ -56,6 +106,27 @@ fn button(tree:*TzWidgetTree, key:int, text:str, x:int, y:int, width:int, primar
         if tzgui.layout.widget_set_style(tree,id,&style) < 0: ret -1
         ret id
 
+fn small_button(tree:*TzWidgetTree, key:int, text:str, x:int, y:int, width:int, height:int, primary:bool) -> int:
+    unsafe:
+        control:TzControl = TzControl{kind:TZ_CONTROL_BUTTON}
+        spec:TzWidgetSpec = TzWidgetSpec{visible:1,x:x,y:y,w:width,h:height,text:text}
+        id:int = tzgui.controls.control_mount(tree,key,&spec,&control)
+        if id <= 0: ret -1
+        style:TzWidgetStyle = TzWidgetStyle{bg:0x26384B,fg:0xEDF6FA,border_color:0x46677B,border_width:1,radius:6,font_size:13,focus_color:0x94EBD2}
+        if primary:
+            style.bg = 0x2364C7
+            style.border_color = 0x448AF3
+        if tzgui.layout.widget_set_style(tree,id,&style) < 0: ret -1
+        ret id
+
+fn _min(a:int, b:int) -> int:
+    if a < b: ret a
+    ret b
+
+fn _max(a:int, b:int) -> int:
+    if a > b: ret a
+    ret b
+
 fn set_status(view:*TzAppWindow, text:str, color:int) -> int:
     unsafe:
         if tzgui.widgets.widget_set_colors(&view[0].tree,status_id,0x172635,color) < 0: ret -1
@@ -71,7 +142,7 @@ fn activate(view:*TzAppWindow, id:int) -> int:
         note:[char;512]
         unsafe:
             if tzgui.retained_input.retained_input_get(&editor,&note[0],512) < 0: ret -1
-            if nova_desktop_save((&note[0]) as str) < 0:
+            if tezz_desktop_save((&note[0]) as str) < 0:
                 ret set_status(view,"Could not save the note",0xFFD0B4)
         ret set_status(view,"Saved to /home/desktop-note.txt",0x8CE6CD)
     ret 0
@@ -118,7 +189,7 @@ fn mount(tree:*TzWidgetTree) -> int:
         if tzgui.retained_input.retained_input_mount(tree,1,&input,&editor,&options) <= 0: ret -1
         field:TzWidgetStyle = TzWidgetStyle{bg:0x0F1A26,fg:0xEAF3FC,border_color:0x406077,border_width:1,radius:7,font_size:16,focus_color:0x7FE2CA}
         if tzgui.layout.widget_set_style(tree,editor.widget,&field) < 0: ret -1
-        let saved = nova_desktop_read()
+        let saved = tezz_desktop_read()
         if saved != 0 && tzgui.retained_input.retained_input_set(&editor,saved) < 0: ret -1
         half:int = (width - 10) / 2
         save_id = button(tree,2,"Save note",x,y+height-80,half,true)
@@ -156,6 +227,264 @@ fn arrange_system(view:*TzAppWindow, resized:bool) -> int:
             i += 1
         ret 0
 
+fn refresh_files(view:*TzAppWindow) -> int:
+    unsafe:
+        tree:*TzWidgetTree = &view[0].tree
+        count:int = tezz_fm_count()
+        if fm_scroll >= count: fm_scroll = 0
+        if fm_scroll < 0: fm_scroll = 0
+        if tzgui.widgets.widget_set_text_copy(tree,fm_path_id,tezz_fm_path()) < 0: ret -1
+        if tzgui.widgets.widget_set_text_copy(tree,fm_status_id,tezz_fm_status()) < 0: ret -1
+        sel:int = tezz_fm_selected()
+        i:int = 0
+        while i < len(fm_row_ids):
+            idx:int = fm_scroll + i
+            id:int = fm_row_ids[i]
+            if idx < count:
+                if tzgui.widgets.widget_set_visible(tree,id,true) < 0: ret -1
+                if tzgui.widgets.widget_set_text_copy(tree,id,tezz_fm_entry(idx)) < 0: ret -1
+                if idx == sel:
+                    tzgui.widgets.widget_set_colors(tree,id,0x214B75,0xFFFFFF)
+                else:
+                    tzgui.widgets.widget_set_colors(tree,id,0x0F1A26,0xDCE8F4)
+            else:
+                if tzgui.widgets.widget_set_visible(tree,id,false) < 0: ret -1
+                if tzgui.widgets.widget_set_text_copy(tree,id,"") < 0: ret -1
+            i += 1
+        pcount:int = tezz_fm_preview_count()
+        j:int = 0
+        while j < len(fm_prev_ids):
+            if j < pcount:
+                if tzgui.widgets.widget_set_text_copy(tree,fm_prev_ids[j],tezz_fm_preview_line(j)) < 0: ret -1
+            else:
+                if j == 0:
+                    if tzgui.widgets.widget_set_text_copy(tree,fm_prev_ids[0],"Click a file to preview") < 0: ret -1
+                else:
+                    if tzgui.widgets.widget_set_text_copy(tree,fm_prev_ids[j],"") < 0: ret -1
+            j += 1
+        ret 0
+
+fn mount_files(tree:*TzWidgetTree) -> int:
+    unsafe:
+        w:int = tree[0].width
+        h:int = tree[0].height
+        if tzgui.tree.tree_set_clear_color(tree,0x162433) < 0: ret -1
+        panel:TzWidgetSpec = TzWidgetSpec{kind:tzgui.state._get_TZ_WIDGET_PANEL(),visible:1,x:0,y:0,w:w,h:h,bg:0x162433}
+        fm_panel_id = tzgui.tree.widget_add(tree,&panel)
+        if fm_panel_id <= 0: ret -1
+        fm_path_id = label(tree,"/home",14,10,w - 28,22,15,0xF2F7FC)
+        if fm_path_id <= 0: ret -1
+        inp_w:int = _max(120, w - 260)
+        spec:TzWidgetSpec = TzWidgetSpec{visible:1,x:14,y:38,w:inp_w,h:34}
+        opts:TzRetainedInputOptions = TzRetainedInputOptions{placeholder:"New file or folder name",name:"Name",limit:95}
+        if tzgui.retained_input.retained_input_mount(tree,1,&spec,&fm_name_input,&opts) <= 0: ret -1
+        fstyle:TzWidgetStyle = TzWidgetStyle{bg:0x0F1A26,fg:0xEAF3FC,border_color:0x406077,border_width:1,radius:6,font_size:13,focus_color:0x7FE2CA}
+        if tzgui.layout.widget_set_style(tree,fm_name_input.widget,&fstyle) < 0: ret -1
+        bx:int = 20 + inp_w
+        fm_newfile_id = small_button(tree,2,"+ File",bx,38,72,34,false)
+        fm_newdir_id = small_button(tree,3,"+ Dir",bx + 78,38,68,34,false)
+        fm_sync_id = small_button(tree,4,"Sync",bx + 152,38,w - bx - 166,34,true)
+        fm_up_id = small_button(tree,5,"Up",14,78,60,30,false)
+        fm_refresh_id = small_button(tree,6,"Refresh",80,78,78,30,false)
+        fm_del_id = small_button(tree,7,"Delete",164,78,72,30,false)
+        fm_prev_btn_id = small_button(tree,8,"Prev",242,78,58,30,false)
+        fm_next_btn_id = small_button(tree,9,"Next",306,78,58,30,false)
+        fm_status_id = label(tree,"Ready",374,84,w - 388,20,12,0x8CE6CD)
+        if fm_newfile_id <= 0 || fm_newdir_id <= 0 || fm_sync_id <= 0: ret -1
+        if fm_up_id <= 0 || fm_refresh_id <= 0 || fm_del_id <= 0 || fm_prev_btn_id <= 0 || fm_next_btn_id <= 0 || fm_status_id <= 0: ret -1
+        left_w:int = (w - 36) / 2
+        i:int = 0
+        while i < len(fm_row_ids):
+            rid:int = small_button(tree,20 + i,"",14,116 + i * 28,left_w,26,false)
+            if rid <= 0: ret -1
+            tzgui.widgets.widget_set_colors(tree,rid,0x0F1A26,0xDCE8F4)
+            fm_row_ids[i] = rid
+            i += 1
+        rx:int = 22 + left_w
+        rw:int = w - 36 - left_w
+        rh:int = _max(120, h - 128)
+        pspec:TzWidgetSpec = TzWidgetSpec{kind:tzgui.state._get_TZ_WIDGET_PANEL(),visible:1,x:rx,y:116,w:rw,h:rh,bg:0x0F1A26}
+        fm_prev_panel_id = tzgui.tree.widget_add(tree,&pspec)
+        if fm_prev_panel_id <= 0: ret -1
+        pstyle:TzWidgetStyle = TzWidgetStyle{bg:0x0F1A26,border_color:0x344F64,border_width:1,radius:6}
+        if tzgui.layout.widget_set_style(tree,fm_prev_panel_id,&pstyle) < 0: ret -1
+        fm_prev_title_id = label(tree,"Preview",rx + 10,122,rw - 20,18,12,0x9AD8FF)
+        if fm_prev_title_id <= 0: ret -1
+        j:int = 0
+        while j < len(fm_prev_ids):
+            lid:int = label(tree,"",rx + 10,144 + j * 23,rw - 20,20,12,0xDDEAF5)
+            if lid <= 0: ret -1
+            fm_prev_ids[j] = lid
+            j += 1
+        tezz_fm_open("/home")
+        fm_scroll = 0
+        ret refresh_files(&files_view)
+
+fn arrange_files(view:*TzAppWindow, resized:bool) -> int:
+    if !resized: ret 0
+    unsafe:
+        tree:*TzWidgetTree = &view[0].tree
+        w:int = tree[0].width
+        h:int = tree[0].height
+        tzgui.layout.widget_update_bounds(tree,fm_panel_id,0,0,w,h)
+        tzgui.layout.widget_update_bounds(tree,fm_path_id,14,10,w - 28,22)
+        inp_w:int = _max(120, w - 260)
+        tzgui.layout.widget_update_bounds(tree,fm_name_input.widget,14,38,inp_w,34)
+        bx:int = 20 + inp_w
+        tzgui.layout.widget_update_bounds(tree,fm_newfile_id,bx,38,72,34)
+        tzgui.layout.widget_update_bounds(tree,fm_newdir_id,bx + 78,38,68,34)
+        tzgui.layout.widget_update_bounds(tree,fm_sync_id,bx + 152,38,_max(48, w - bx - 166),34)
+        tzgui.layout.widget_update_bounds(tree,fm_status_id,374,84,_max(60, w - 388),20)
+        left_w:int = (w - 36) / 2
+        i:int = 0
+        while i < len(fm_row_ids):
+            tzgui.layout.widget_update_bounds(tree,fm_row_ids[i],14,116 + i * 28,left_w,26)
+            i += 1
+        rx:int = 22 + left_w
+        rw:int = w - 36 - left_w
+        rh:int = _max(120, h - 128)
+        tzgui.layout.widget_update_bounds(tree,fm_prev_panel_id,rx,116,rw,rh)
+        tzgui.layout.widget_update_bounds(tree,fm_prev_title_id,rx + 10,122,rw - 20,18)
+        j:int = 0
+        while j < len(fm_prev_ids):
+            tzgui.layout.widget_update_bounds(tree,fm_prev_ids[j],rx + 10,144 + j * 23,rw - 20,20)
+            j += 1
+        ret 0
+
+fn activate_files(view:*TzAppWindow, id:int) -> int:
+    unsafe:
+        name:[char;96]
+        if id == fm_refresh_id:
+            tezz_fm_open(tezz_fm_path())
+            ret refresh_files(view)
+        if id == fm_up_id:
+            tezz_fm_up()
+            fm_scroll = 0
+            ret refresh_files(view)
+        if id == fm_newfile_id:
+            if tzgui.retained_input.retained_input_get(&fm_name_input,&name[0],96) < 0: ret -1
+            tezz_fm_new_file((&name[0]) as str)
+            ret refresh_files(view)
+        if id == fm_newdir_id:
+            if tzgui.retained_input.retained_input_get(&fm_name_input,&name[0],96) < 0: ret -1
+            tezz_fm_new_dir((&name[0]) as str)
+            ret refresh_files(view)
+        if id == fm_del_id:
+            tezz_fm_delete_selected()
+            ret refresh_files(view)
+        if id == fm_sync_id:
+            tezz_fm_sync()
+            ret refresh_files(view)
+        if id == fm_prev_btn_id:
+            fm_scroll = _max(0, fm_scroll - 10)
+            ret refresh_files(view)
+        if id == fm_next_btn_id:
+            if fm_scroll + 10 < tezz_fm_count(): fm_scroll += 10
+            ret refresh_files(view)
+        i:int = 0
+        while i < len(fm_row_ids):
+            if id == fm_row_ids[i]:
+                res:int = tezz_fm_activate(fm_scroll + i)
+                if res == 1: fm_scroll = 0
+                ret refresh_files(view)
+            i += 1
+        ret 0
+
+fn refresh_browser(view:*TzAppWindow) -> int:
+    unsafe:
+        tree:*TzWidgetTree = &view[0].tree
+        if tzgui.widgets.widget_set_text_copy(tree,br_status_id,tezz_browser_status()) < 0: ret -1
+        total:int = tezz_browser_line_count()
+        max_sc:int = _max(0, total - len(br_lines))
+        if br_scroll > max_sc: br_scroll = max_sc
+        if br_scroll < 0: br_scroll = 0
+        i:int = 0
+        while i < len(br_lines):
+            idx:int = br_scroll + i
+            if idx < total:
+                if tzgui.widgets.widget_set_text_copy(tree,br_lines[i],tezz_browser_line(idx)) < 0: ret -1
+            else:
+                if tzgui.widgets.widget_set_text_copy(tree,br_lines[i],"") < 0: ret -1
+            i += 1
+        ret 0
+
+fn mount_browser(tree:*TzWidgetTree) -> int:
+    unsafe:
+        w:int = tree[0].width
+        h:int = tree[0].height
+        if tzgui.tree.tree_set_clear_color(tree,0x162433) < 0: ret -1
+        panel:TzWidgetSpec = TzWidgetSpec{kind:tzgui.state._get_TZ_WIDGET_PANEL(),visible:1,x:0,y:0,w:w,h:h,bg:0x162433}
+        br_panel_id = tzgui.tree.widget_add(tree,&panel)
+        if br_panel_id <= 0: ret -1
+        br_hint_id = label(tree,"TEZZOS Web Browser (HTTP/1.1)  -  http://10.0.2.2:8080/ or http://example.com/",14,10,w - 28,18,12,0xBACBDC)
+        if br_hint_id <= 0: ret -1
+        uw:int = _max(140, w - 246)
+        uspec:TzWidgetSpec = TzWidgetSpec{visible:1,x:14,y:34,w:uw,h:34}
+        uopts:TzRetainedInputOptions = TzRetainedInputOptions{placeholder:"http://...",name:"URL",limit:255}
+        if tzgui.retained_input.retained_input_mount(tree,1,&uspec,&br_url_input,&uopts) <= 0: ret -1
+        ustyle:TzWidgetStyle = TzWidgetStyle{bg:0x0F1A26,fg:0xEAF3FC,border_color:0x406077,border_width:1,radius:6,font_size:13,focus_color:0x7FE2CA}
+        if tzgui.layout.widget_set_style(tree,br_url_input.widget,&ustyle) < 0: ret -1
+        tzgui.retained_input.retained_input_set(&br_url_input,"http://example.com/")
+        bx:int = 20 + uw
+        br_go_id = small_button(tree,2,"Go",bx,34,68,34,true)
+        br_pgup_id = small_button(tree,3,"PgUp",bx + 74,34,66,34,false)
+        br_pgdn_id = small_button(tree,4,"PgDn",bx + 146,34,w - bx - 160,34,false)
+        br_status_id = label(tree,"Ready - Enter an http:// URL and press Go",14,74,w - 28,20,12,0x8CE6CD)
+        if br_go_id <= 0 || br_pgup_id <= 0 || br_pgdn_id <= 0 || br_status_id <= 0: ret -1
+        ph:int = _max(120, h - 108)
+        pspec:TzWidgetSpec = TzWidgetSpec{kind:tzgui.state._get_TZ_WIDGET_PANEL(),visible:1,x:14,y:98,w:w - 28,h:ph,bg:0x0F1A26}
+        br_page_panel_id = tzgui.tree.widget_add(tree,&pspec)
+        if br_page_panel_id <= 0: ret -1
+        pstyle:TzWidgetStyle = TzWidgetStyle{bg:0x0F1A26,border_color:0x344F64,border_width:1,radius:6}
+        if tzgui.layout.widget_set_style(tree,br_page_panel_id,&pstyle) < 0: ret -1
+        i:int = 0
+        while i < len(br_lines):
+            lid:int = label(tree,"",24,106 + i * 23,w - 48,20,12,0xEAF3FC)
+            if lid <= 0: ret -1
+            br_lines[i] = lid
+            i += 1
+        ret 0
+
+fn arrange_browser(view:*TzAppWindow, resized:bool) -> int:
+    if !resized: ret 0
+    unsafe:
+        tree:*TzWidgetTree = &view[0].tree
+        w:int = tree[0].width
+        h:int = tree[0].height
+        tzgui.layout.widget_update_bounds(tree,br_panel_id,0,0,w,h)
+        tzgui.layout.widget_update_bounds(tree,br_hint_id,14,10,w - 28,18)
+        uw:int = _max(140, w - 246)
+        tzgui.layout.widget_update_bounds(tree,br_url_input.widget,14,34,uw,34)
+        bx:int = 20 + uw
+        tzgui.layout.widget_update_bounds(tree,br_go_id,bx,34,68,34)
+        tzgui.layout.widget_update_bounds(tree,br_pgup_id,bx + 74,34,66,34)
+        tzgui.layout.widget_update_bounds(tree,br_pgdn_id,bx + 146,34,_max(48, w - bx - 160),34)
+        tzgui.layout.widget_update_bounds(tree,br_status_id,14,74,w - 28,20)
+        tzgui.layout.widget_update_bounds(tree,br_page_panel_id,14,98,w - 28,_max(120, h - 108))
+        i:int = 0
+        while i < len(br_lines):
+            tzgui.layout.widget_update_bounds(tree,br_lines[i],24,106 + i * 23,w - 48,20)
+            i += 1
+        ret 0
+
+fn activate_browser(view:*TzAppWindow, id:int) -> int:
+    unsafe:
+        if id == br_go_id || id == br_url_input.widget:
+            url:[char;256]
+            if tzgui.retained_input.retained_input_get(&br_url_input,&url[0],256) < 0: ret -1
+            tzgui.widgets.widget_set_text(&view[0].tree,br_status_id,"Fetching page...")
+            compositor.desktop_invalidate(&desktop)
+            tezz_browser_fetch((&url[0]) as str)
+            br_scroll = 0
+            ret refresh_browser(view)
+        if id == br_pgup_id:
+            br_scroll = _max(0, br_scroll - 10)
+            ret refresh_browser(view)
+        if id == br_pgdn_id:
+            br_scroll += 10
+            ret refresh_browser(view)
+        ret 0
+
 fn present() -> int:
     unsafe:
         if compositor.desktop_collect(&desktop) != 0: ret -1
@@ -168,10 +497,10 @@ fn present() -> int:
                 index += 1
                 continue
             if compositor.desktop_paint(&desktop,&region) < 0: ret -1
-            if nova_desktop_present(region.x,region.y,region.w,region.h) != 0: ret -1
+            if tezz_desktop_present(region.x,region.y,region.w,region.h) != 0: ret -1
             index += 1
         frame.tz_damage_reset(&desktop.damage)
-    ret nova_desktop_pointer()
+    ret tezz_desktop_pointer()
 
 fn main() -> int:
     unsafe:
@@ -179,12 +508,16 @@ fn main() -> int:
         window = TzAppWindow{}
         system_view = TzAppWindow{}
         editor = TzRetainedInput{}
+        files_view = TzAppWindow{}
+        browser_view = TzAppWindow{}
+        fm_name_input = TzRetainedInput{}
+        br_url_input = TzRetainedInput{}
         fields:[int;5]
-        if nova_desktop_surface((&fields[0]) as int) != 0: ret 1
+        if tezz_desktop_surface((&fields[0]) as int) != 0: ret 1
         surface:GuiSurface = GuiSurface{addr:fields[0] as *char,width:fields[1],height:fields[2],pitch:fields[3],bpp:32}
         desktop = Desktop{screen:surface,drag:-1,capture:-1}
         defer compositor.desktop_release(&desktop)
-        if tzgui.app.app_set_clock(&app,nova_desktop_micros()) != 0: ret 2
+        if tzgui.app.app_set_clock(&app,tezz_desktop_micros()) != 0: ret 2
         defer tzgui.app.app_deinit(&app)
         notes_width:int = frame._tz_min(surface.width,584)
         notes_height:int = frame._tz_min(216,surface.height - 72)
@@ -198,28 +531,47 @@ fn main() -> int:
         if compositor.desktop_attach(&desktop,&app,&window,0,notes,"Notes",true) != 0: ret 3
         if compositor.desktop_attach(&desktop,&app,&system_view,1,info,"System",false) != 0: ret 3
         if compositor.attach_terminal(&desktop) < 0: ret 3
+        fm_w:int = frame._tz_min(surface.width - 32, 660)
+        fm_h:int = frame._tz_min(surface.height - 72, 420)
+        fm_rect:TzRect = TzRect{x:(surface.width - fm_w) / 2,y:_max(28,(surface.height - 44 - fm_h) / 2),w:fm_w,h:fm_h}
+        br_w:int = frame._tz_min(surface.width - 24, 720)
+        br_h:int = frame._tz_min(surface.height - 72, 440)
+        br_rect:TzRect = TzRect{x:(surface.width - br_w) / 2,y:_max(28,(surface.height - 44 - br_h) / 2),w:br_w,h:br_h}
+        if compositor.desktop_attach(&desktop,&app,&files_view,3,fm_rect,"Files",false) != 0: ret 3
+        if compositor.desktop_attach(&desktop,&app,&browser_view,4,br_rect,"Browser",false) != 0: ret 3
         if mount(&window.tree) < 0: ret 4
-        if mount_system(&system_view.tree) < 0 || compositor.desktop_invalidate(&desktop) < 0: ret 4
+        if mount_system(&system_view.tree) < 0: ret 4
+        if mount_files(&files_view.tree) < 0: ret 4
+        if mount_browser(&browser_view.tree) < 0 || compositor.desktop_invalidate(&desktop) < 0: ret 4
         window.handlers.activate = activate
         window.handlers.prepare = arrange_notes
         system_view.handlers.prepare = arrange_system
+        files_view.handlers.activate = activate_files
+        files_view.handlers.prepare = arrange_files
+        browser_view.handlers.activate = activate_browser
+        browser_view.handlers.prepare = arrange_browser
         if tzgui.app.app_focus(&window,editor.widget) < 0: ret 5
         if tzgui.app.app_timer(&window,0,120,0,ready,0 as *char,0 as fn(*char)->int) <= 0: ret 6
         while true:
             handled:int = 0
             input:GuiEvent
             while handled < 64:
-                available:int = nova_desktop_poll((&input) as int)
+                available:int = tezz_desktop_poll((&input) as int)
                 if available < 0: ret 7
                 if available == 0: break
                 routed:int = compositor.desktop_input(&desktop,&input)
                 if routed < 0: ret 8
                 // Positive counts indicate consumed events or new damage.
                 handled += 1
-            if tzgui.app.app_set_clock(&app,nova_desktop_micros()) != 0: ret 9
+            if tzgui.app.app_set_clock(&app,tezz_desktop_micros()) != 0: ret 9
             active:int = tzgui.app.app_step(&app)
             if active < 0: ret 10
             if window.app == 0: ret 0
-            if compositor.desktop_tick(&desktop,nova_desktop_micros()) < 0: ret 12
+            fm_open_now:bool = desktop.views[3].visible && !desktop.views[3].minimized
+            if fm_open_now && !fm_was_open:
+                tezz_fm_open(tezz_fm_path())
+                refresh_files(&files_view)
+            fm_was_open = fm_open_now
+            if compositor.desktop_tick(&desktop,tezz_desktop_micros()) < 0: ret 12
             if present() != 0: ret 11
-            if handled < 64: nova_desktop_wait(tzgui.app.app_wait_timeout_ms(&app))
+            if handled < 64: tezz_desktop_wait(tzgui.app.app_wait_timeout_ms(&app))

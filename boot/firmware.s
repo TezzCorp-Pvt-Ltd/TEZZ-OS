@@ -1,0 +1,16 @@
+.section .rodata
+.balign 16
+.Liwl8265:
+    .incbin "vendor/intel/iwlwifi-8265-36.ucode"
+.Liwl8265_end:
+    .incbin "vendor/intel/LICENCE.iwlwifi-firmware"
+    .byte 0
+.text
+.global tezz_iwl8265_image
+tezz_iwl8265_image:
+    leaq .Liwl8265(%rip), %rax
+    ret
+.global tezz_iwl8265_size
+tezz_iwl8265_size:
+    movq $(.Liwl8265_end - .Liwl8265), %rax
+    ret
