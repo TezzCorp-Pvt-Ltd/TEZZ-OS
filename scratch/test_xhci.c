@@ -115,6 +115,43 @@ int main(void){
     assert(pending.ready);
     poll_at(1271);
     assert(!hub_pending && !devices[1].slot && timeouts == 2);
-    puts("PASS: stuck disable, stalled reset, active mouse, idle filtering, bounded port events, interleaved IO");
+
+    /* The boot stick stays connected and addressed on port 3. The mouse
+       starts polling only after the stick has dropped its bulk endpoints. */
+    Device *disk = &devices[2], *mouse = &devices[1];
+    *disk = (Device){.port=3,.slot=3,.protocol=0x50,.memory=&mock.device[2],.active=1};
+    *mouse = (Device){.port=2,.slot=2,.protocol=2,.endpoint=3,.packet=4,
+                      .memory=&mock.device[1],.active=1};
+    reset_ring(&disk->command,disk->memory->command);
+    reset_ring(&mouse->interrupt,mouse->memory->interrupt);
+    mmio[root_port(2)/4] = mmio[root_port(3)/4] = PORT_CONNECTED | PORT_ENABLED;
+    attempted_port[2] = mouse_port[2] = 1;
+    msc_active_dev = 2;
+    boot_scan = 1;
+    unsigned cmd = commands.index;
+    mock.events[event_index] = (Trb){physical(&mock.commands[cmd]),SUCCESS << 24,
+                                      (COMMAND_EVENT << TYPE_SHIFT) | event_cycle};
+    next = event_index + 1;
+    mock.events[next%RING_SIZE] = (Trb){physical(&disk->memory->command[1]),SUCCESS << 24,
+        (TRANSFER_EVENT << TYPE_SHIFT) | (event_cycle ^ (next/RING_SIZE))};
+    tezz_usb_finish_boot(0);
+    assert((mock.commands[cmd].control & (1u << 9)) && (mock.commands[cmd].control >> 24) == 3);
+    assert(disk->parked && !disk->active && disk->slot == 3 && msc_active_dev == -1);
+    assert(mouse->transfer && !boot_scan);
+    report(1,0);
+    poll_at(1400);
+    assert(mouse->reports == 1 && tezz_usb_info(1026) == 1);
+    /* A transaction error with no disconnect must trigger a bounded retry. */
+    report(0,0);
+    mock.events[event_index].status = 4u << 24;
+    poll_at(1430);
+    assert(pending.type == COMMAND_EVENT && !mouse->active && last_error[2] == 4);
+    mock.events[event_index] = (Trb){pending.parameter,SUCCESS << 24,
+                                      (COMMAND_EVENT << TYPE_SHIFT) | event_cycle};
+    poll_at(1431);
+    assert(!mouse->slot && !attempted_port[2] && recoveries[2] == 1);
+    assert(disk->parked && disk->slot == 3 && probe_stage[3] == 10);
+    assert(settle_until[2] > now && !hub_pending);
+    puts("PASS: bounded waits, interleaved IO, parked boot storage, mouse recovery without disconnect");
     return 0;
 }

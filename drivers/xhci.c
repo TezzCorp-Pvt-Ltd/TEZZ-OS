@@ -23,7 +23,7 @@ enum { MMIO_SIZE = 65536, PAGE = 4096, RING_SIZE = 64, DEVICES = 12, SCRATCH_LIM
        MSC_DMA_PAGES = 8, MSC_CHUNK_SECTORS = 64 };
 enum { CYCLE = 1, TYPE_SHIFT = 10, IOC = 32, IDT = 64 };
 enum { NORMAL = 1, SETUP = 2, DATA = 3, STATUS = 4, LINK = 6, ENABLE_SLOT = 9,
-       DISABLE_SLOT = 10, ADDRESS_DEVICE = 11, CONFIGURE_EP = 12, EVALUATE = 13,
+       DISABLE_SLOT = 10, ADDRESS_DEVICE = 11, CONFIGURE_EP = 12, EVALUATE = 13, STOP_EP = 15,
        TRANSFER_EVENT = 32, COMMAND_EVENT = 33, PORT_EVENT = 34 };
 enum { PORT_CONNECTED = 1, PORT_ENABLED = 2, PORT_RESET = 16, PORT_POWER = 512,
        PORT_CONNECT_CHANGE = 1u << 17, PORT_CHANGES = 0xfe0000,
@@ -54,7 +54,9 @@ typedef struct {
     uint64_t msc_sectors;
     uint8_t keyboard[8];
     int buttons;
-    int active, quarantined;
+    int active, quarantined, stopping, parked;
+    unsigned reports;
+    int64_t first_check;
 } Device;
 
 static uint8_t *registers, *operational, *interrupter, *doorbells;
@@ -68,6 +70,9 @@ static int ports_dirty;
 static int hid_only;
 static unsigned controller_stage, mouse_reports;
 static uint8_t probe_stage[256], retries[256];
+static uint8_t mouse_port[256], last_error[256], recoveries[256];
+static unsigned rescan_requested;
+static int boot_scan;
 static uint32_t device_ids[256];
 
 /* One cooperative root-hub worker. Only the foreground dispatches events.
@@ -317,6 +322,7 @@ static void endpoint_context(uint32_t *entry, Ring *ring, unsigned type, unsigne
 
 static void arm_report(Device *dev){
     if(dev->protocol == 0x50) return;
+    if(dev->protocol == 2 && !dev->reports) dev->first_check = pit__uptime_ms() + 500;
     dev->transfer = enqueue(&dev->interrupt,physical(dev->memory->report),dev->packet,
                             (NORMAL << TYPE_SHIFT) | IOC | 4);
     ring_doorbell(dev->slot,dev->endpoint);
@@ -593,6 +599,34 @@ static void detach(Device *dev, int mark_dirty){
     }
 }
 
+/* Stop a live mouse endpoint before discarding its ring. A completion can
+   race the stop command and must not submit another report in that window. */
+static int stop_mouse(Device *dev){
+    if(!dev->transfer) return 1;
+    dev->stopping = 1;
+    uint64_t trb = enqueue(&commands,0,0,(STOP_EP << TYPE_SHIFT) |
+                           (dev->endpoint << 16) | (dev->slot << 24));
+    ring_doorbell(0,0);
+    int code = completion_ms(COMMAND_EVENT,trb,0,600);
+    unsigned state = *(volatile uint32_t *)context(dev->memory->output,dev->endpoint) & 7;
+    if(code == SUCCESS || (code == 19 && (state == 2 || state == 3))) return 1;
+    last_error[dev->port] = code ? code : 255;
+    release_input(dev);
+    dev->quarantined = 1;
+    probe_stage[dev->port] = 11;
+    return 0;
+}
+
+/* One bad interrupt transfer must not permanently strand a connected mouse.
+   Keep the budget across successful enumeration until a real report arrives. */
+static void retry_mouse(unsigned port){
+    if(recoveries[port] >= 2) return;
+    ++recoveries[port];
+    attempted_port[port] = 0;
+    settle_until[port] = pit__uptime_ms() + 125 * recoveries[port];
+    if(next_port_check > settle_until[port]) next_port_check = settle_until[port];
+}
+
 static void probe_port(unsigned port, unsigned index, uint32_t state){
     unsigned offset = root_port(port);
     int parked = probe_stage[port] == 10;
@@ -624,11 +658,13 @@ static void probe_port(unsigned port, unsigned index, uint32_t state){
     *dev = (Device){.memory = &dma->device[index],.port = port,.slot = slot,.speed = speed};
     memset(dev->memory,0,sizeof(*dev->memory));
     if(!attach(dev)){
+        if(dev->protocol == 2) mouse_port[port] = 1;
         detach(dev, 0);
         return;
     }
     probe_stage[port] = 8;
-    arm_report(dev);
+    if(dev->protocol == 2) mouse_port[port] = 1;
+    if(!boot_scan) arm_report(dev);
     if(dev->protocol == 2){ ++mouse_changes; ++mouse_attaches; last_mouse_port = dev->port; }
     serial__log("USB",dev->protocol == 1 ? "xHCI boot keyboard attached" :
                       dev->protocol == 2 ? "xHCI boot mouse attached" :
@@ -637,21 +673,28 @@ static void probe_port(unsigned port, unsigned index, uint32_t state){
 
 static void reconcile_ports(int initial){
     ports_dirty = 0;
+    unsigned rescan = rescan_requested;
+    rescan_requested = 0;
     int64_t now = pit__uptime_ms();
     next_port_check = now + 1000;
     int probed = 0;
+    /* Give low/full-speed input devices first choice of slots, regardless
+       of whether the boot stick occupies a lower numbered root port. */
+    for(unsigned pass = initial ? 0 : 1; pass < 2; ++pass)
     for(unsigned port = 1; port <= port_count; ++port){
         if(!initial && port > 1 && (port - 1) % 4 == 0) hub_yield(0);
         now = pit__uptime_ms();
         unsigned offset = root_port(port);
         uint32_t state = read32(operational,offset);
         if(state == UINT32_MAX) continue;
+        if(initial && (((state >> 10) & 15) <= 2) != (pass == 0)) continue;
         if(state & PORT_CHANGES) write32(operational,offset,state & (PORT_WRITABLE | PORT_CHANGES));
         int connected = (state & PORT_CONNECTED) != 0;
         int changed = (state & PORT_CONNECT_CHANGE) != 0;
         if(!connected || changed){
             attempted_port[port] = 0;
             retries[port] = probe_stage[port] = 0;
+            mouse_port[port] = last_error[port] = recoveries[port] = 0;
             device_ids[port] = 0;
             settle_until[port] = connected && !initial ? now + 100 : 0;
         }
@@ -659,11 +702,31 @@ static void reconcile_ports(int initial){
         for(unsigned index = 0; index < DEVICES; ++index){
             if(devices[index].slot && devices[index].port == port){ existing = &devices[index]; break; }
         }
-        if(existing && (!existing->active || !connected || changed)){
+        if(connected && !changed && existing && existing->active && existing->protocol == 2){
+            if(rescan || !(state & PORT_ENABLED)){
+                if(rescan) recoveries[port] = 0;
+                if(!stop_mouse(existing)) continue;
+                detach(existing,1);
+                if(!existing->slot) retry_mouse(port);
+                continue;
+            }
+            /* A doorbell is a notification, not a second transfer. Never
+               reset an idle mouse just because the user hasn't moved it. */
+            if(existing->first_check && now >= existing->first_check && !existing->reports){
+                existing->first_check = 0;
+                ring_doorbell(existing->slot,existing->endpoint);
+            }
+        }
+        if(existing && ((!existing->active && !existing->parked) || !connected || changed)){
             detach(existing, 1);
             if(existing->slot) probe_stage[port] = 11;
+            else if(connected && !changed && mouse_port[port]) retry_mouse(port);
             /* Never probe from a PORTSC snapshot taken before a wait. */
             continue;
+        }
+        if(rescan && !existing && connected && !changed &&
+           (mouse_port[port] || (probe_stage[port] >= 1 && probe_stage[port] <= 5))){
+            attempted_port[port] = retries[port] = recoveries[port] = 0;
         }
         if(existing || !connected || attempted_port[port] || ((state >> 10) & 15) > 5) continue;
         if(!initial && probed){
@@ -679,7 +742,9 @@ static void reconcile_ports(int initial){
             probe_port(port,index,state);
             // One deferred retry for a slow port or descriptor. Never retry
             // unsupported interfaces, live DMA slots or storage commands.
-            if(!devices[index].slot && probe_stage[port] <= 5 && !retries[port]){
+            if(!devices[index].slot && mouse_port[port]){
+                retry_mouse(port);
+            }else if(!devices[index].slot && probe_stage[port] <= 5 && !retries[port]){
                 retries[port] = 1;
                 attempted_port[port] = 0;
                 settle_until[port] = pit__uptime_ms() + 250;
@@ -700,21 +765,49 @@ static _Noreturn void hub_worker(void){
     }
 }
 
-/* The loader is already resident. Drop unused storage slots once, leaving
-   the mounted home disk and all HID slots alone. No disk writes here. */
+/* xHCI 4.6.6. A still-connected stick is not a disconnect. Remove the bulk
+   endpoints but reserve the slot/address until the physical port changes.
+   The mounted home disk and input slots never enter this path. */
 int64_t TEZZ_ABI tezz_usb_finish_boot(int64_t keep_home){
     for(unsigned i = 0; i < DEVICES; ++i){
         Device *dev = &devices[i];
         if(!dev->active || dev->protocol != 0x50 || (keep_home && (int)i == msc_active_dev)) continue;
         unsigned port = dev->port;
-        detach(dev,0);
-        if(!dev->slot){
+        uint32_t state = read32(operational,root_port(port));
+        if((state & (PORT_CONNECTED|PORT_ENABLED|PORT_CONNECT_CHANGE)) !=
+           (PORT_CONNECTED|PORT_ENABLED)) continue;
+        if(msc_active_dev == (int)i) msc_active_dev = -1;
+        dev->active = 0;
+        uint64_t trb = enqueue(&commands,0,0,(CONFIGURE_EP << TYPE_SHIFT) |
+                              (1u << 9) | (dev->slot << 24));
+        ring_doorbell(0,0);
+        if(completion_ms(COMMAND_EVENT,trb,0,600) == SUCCESS && control(dev,0,9,0,0,0)){
+            dev->parked = 1;
             probe_stage[port] = 10;
             attempted_port[port] = 1;
-            serial__log("USB","Unused storage slot released");
+            serial__log("USB","Unused storage parked");
+        }else{
+            /* Do not recycle DMA after an unconfirmed command. */
+            dev->quarantined = 1;
+            probe_stage[port] = 11;
         }
     }
+    /* No HID transfer can complete during the boot disk probe, when the
+       input queues are still being initialized or cleared. */
+    boot_scan = 0;
+    for(unsigned i = 0; i < DEVICES; ++i){
+        Device *dev = &devices[i];
+        if(dev->active && !dev->transfer) arm_report(dev);
+    }
+    ports_dirty = 1;
     return 0;
+}
+
+int64_t TEZZ_ABI tezz_usb_rescan(void){
+    if(!port_count) return 0;
+    rescan_requested = 1;
+    ports_dirty = 1;
+    return 1;
 }
 
 /* Explicit mkpersist can reclaim parked drives. Do not compete with a
@@ -726,7 +819,11 @@ int64_t TEZZ_ABI tezz_usb_prepare_storage(void){
         uint32_t state = read32(operational,root_port(port));
         if(!(state & PORT_CONNECTED) || (state & PORT_CONNECT_CHANGE)) return -1;
         for(unsigned i = 0; i < DEVICES; ++i){
-            if(devices[i].slot) continue;
+            if(!devices[i].parked || devices[i].port != port) continue;
+            detach(&devices[i],0);
+            if(devices[i].slot) return -1;
+            state = read32(operational,root_port(port));
+            if(!(state & PORT_CONNECTED) || (state & PORT_CONNECT_CHANGE)) return -1;
             probe_port(port,i,state);
             break;
         }
@@ -755,7 +852,8 @@ int64_t TEZZ_ABI tezz_usb_init(int64_t input_only){
             slot_count = slots;
             controller_stage = 6;
             power_ports();
-            settle(25);
+            settle(100);
+            boot_scan = 1;
             reconcile_ports(1);
         }
         else{
@@ -839,9 +937,11 @@ static void dispatch_event(const Trb *message){
     for(unsigned index = 0; index < DEVICES; ++index){
         Device *dev = &devices[index];
         if(!dev->active || dev->protocol == 0x50 || dev->slot != slot || dev->transfer != message->parameter) continue;
+        if(dev->stopping || !dev->transfer) return;
         if((code != SUCCESS && code != SHORT_PACKET) || residue > dev->packet ||
            !(read32(operational,root_port(dev->port)) & PORT_CONNECTED)){
             probe_stage[dev->port] = 9;
+            last_error[dev->port] = code;
             release_input(dev);
             ports_dirty = 1;
             return;
@@ -851,6 +951,8 @@ static void dispatch_event(const Trb *message){
         if(dev->protocol == 1 && length >= 8) keyboard(dev,report);
         else if(dev->protocol == 2 && length >= 3){
             ++mouse_reports;
+            ++dev->reports;
+            recoveries[dev->port] = 0;
             int buttons = report[0] & 7, wheel = length >= 4 ? -(int8_t)report[3] : 0;
             if(buttons != dev->buttons || report[1] || report[2] || wheel){
                 dev->buttons = buttons;
@@ -907,6 +1009,13 @@ int64_t TEZZ_ABI tezz_usb_info(int64_t field){
     if(field == 13) return ignored_reports;
     if(field > 256 && field <= 256 + port_count) return probe_stage[field - 256];
     if(field > 512 && field <= 512 + port_count) return device_ids[field - 512];
+    if(field > 768 && field <= 768 + port_count) return last_error[field - 768];
+    if(field > 1024 && field <= 1024 + port_count){
+        for(unsigned i = 0; i < DEVICES; ++i)
+            if(devices[i].active && devices[i].port == field - 1024 && devices[i].protocol == 2)
+                return devices[i].reports;
+        return -1;
+    }
     if(field == 0) return port_count;
     if(field == 3) return mouse_attaches;
     if(field == 4) return mouse_detaches;

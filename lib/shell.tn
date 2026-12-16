@@ -51,6 +51,7 @@ extern fn tezz_net_info(field:int) -> int
 extern fn tezz_net_adapter_name() -> str
 extern fn tezz_wifi_info(field:int) -> int
 extern fn tezz_usb_info(field:int) -> int
+extern fn tezz_usb_rescan() -> int
 extern fn tezz_paint_pixels(written:int) -> int
 extern fn tezz_usb_make_persist() -> int
 static let g_windowed:int = 0
@@ -584,6 +585,7 @@ fn _cmd_help() -> int:
   vga.set_color(g_fg, g_bg)
   vga.print("Display wireless driver status\n")
   vga.print("  usb         Show xHCI devices and mouse hotplug counters\n")
+  vga.print("  usb rescan  Restart USB mice and retry failed detection\n")
   vga.set_color(COLOR_WHITE, COLOR_BLACK)
   vga.print("  bt [cmd]    ")
   vga.set_color(g_fg, g_bg)
@@ -623,12 +625,12 @@ fn _cmd_version() -> int:
   vga.set_color(COLOR_WHITE, COLOR_BLACK)
   vga.print(" version ")
   vga.set_color(COLOR_LIGHT_GREEN, COLOR_BLACK)
-  vga.print("0.1.7")
+  vga.print("0.1.8")
   vga.print("\n")
   vga.set_color(g_fg, g_bg)
   vga.print("  Architecture : x86_64\n")
   vga.print("  Built with   : TezzNative v1.0.0\n")
-  vga.print("  Kernel       : TEZZ KERNAL v0.1.7\n")
+  vga.print("  Kernel       : TEZZ KERNAL v0.1.8\n")
   vga.print("  Boot         : ")
   vga.print(boot_status.name())
   vga.print("\n")
@@ -782,14 +784,14 @@ fn _cmd_neofetch() -> int:
   vga.set_color(COLOR_WHITE, COLOR_BLACK)
   vga.print("   OS: ")
   vga.set_color(COLOR_LIGHT_GREEN, COLOR_BLACK)
-  vga.print("TEZZOS 0.1.7\n")
+  vga.print("TEZZOS 0.1.8\n")
 
   vga.set_color(COLOR_LIGHT_CYAN, COLOR_BLACK)
   vga.print("  ╚══██╔══╝██╔════╝╚══███╔╝╚══███╔╝")
   vga.set_color(COLOR_WHITE, COLOR_BLACK)
   vga.print("   Kernel: ")
   vga.set_color(COLOR_LIGHT_GREEN, COLOR_BLACK)
-  vga.print("TEZZ KERNAL v0.1.7\n")
+  vga.print("TEZZ KERNAL v0.1.8\n")
 
   vga.set_color(COLOR_LIGHT_CYAN, COLOR_BLACK)
   vga.print("     ██║   █████╗    ███╔╝   ███╔╝ ")
@@ -1770,12 +1772,16 @@ static let g_word1:[char;64]
 static let g_word2:[char;64]
 
 
-fn _cmd_usb() -> int:
+fn _cmd_usb(arg:str) -> int:
   if tezz_usb_info(0) == 0:
     vga.print("No active xHCI controller. Setup stage: ")
     vga.print_int(tezz_usb_info(6))
     vga.print("\n")
     ret 1
+  if _str_eq(arg, "rescan") != 0:
+    if tezz_usb_rescan() == 0: ret 1
+    vga.print("USB mouse rescan queued. Move the mouse, then run usb.\n")
+    ret 0
   vga.print("xHCI root ports: ")
   vga.print_int(tezz_usb_info(0))
   vga.print("   Keyboards: ")
@@ -1813,7 +1819,11 @@ fn _cmd_usb() -> int:
       vga.print("   VID/PID ")
       vga.print_hex(tezz_usb_info(512+port),8)
       vga.print("   ")
-      if stage == 8: vga.print("active")
+      reports:int = tezz_usb_info(1024+port)
+      if reports >= 0:
+        vga.print("mouse reports ")
+        vga.print_int(reports)
+      else if stage == 8: vga.print("active")
       else if stage == 6: vga.print("unsupported interface")
       else if stage == 9: vga.print("report transfer failed")
       else if stage == 10: vga.print("storage parked")
@@ -1821,6 +1831,10 @@ fn _cmd_usb() -> int:
       else:
         vga.print("stopped at stage ")
         vga.print_int(stage)
+      err:int = tezz_usb_info(768+port)
+      if err > 0:
+        vga.print("  last error ")
+        vga.print_int(err)
     port += 1
   vga.print("\n")
   ret 0
@@ -2167,7 +2181,7 @@ fn _dispatch(line:str) -> int:
   if _str_eq(cmd, "gpuinfo") != 0:
     ret hw.print_gpuinfo()
 
-  if _str_eq(cmd, "usb") != 0: ret _cmd_usb()
+  if _str_eq(cmd, "usb") != 0: ret _cmd_usb(arg_str)
   if _str_eq(cmd, "wifi") != 0:
     ret _cmd_wifi(arg_str, arg_str2)
 

@@ -59,8 +59,8 @@ let COLOR_WHITE:int         = 15
 
 let TEZZOS_VERSION_MAJOR:int = 0
 let TEZZOS_VERSION_MINOR:int = 1
-let TEZZOS_VERSION_PATCH:int = 7
-let TEZZOS_VERSION_STR:str   = "0.1.7"
+let TEZZOS_VERSION_PATCH:int = 8
+let TEZZOS_VERSION_STR:str   = "0.1.8"
 let TEZZOS_BUILD_ARCH:str    = "x86_64"
 
 // ─────────────────────────────────────────────────────────────────
@@ -172,6 +172,7 @@ fn hardware_init() -> int:
     serial.log("Input", "PS/2 pointer not detected")
   ps2.start_counting()
   if g_bootinfo.boot_mode == 1 || g_bootinfo.boot_mode == 2:
+    tezz_usb_finish_boot(0)
     serial.log("Boot", "Recovery input ready, storage and network skipped")
     ret 0
   if g_bootinfo.boot_mode == 0:
@@ -256,7 +257,7 @@ fn kmain() -> int:
     serial.log("Display", "No supported framebuffer; using the serial console")
     vga.init_serial()
   vga.set_color(COLOR_LIGHT_CYAN, COLOR_BLACK)
-  vga.print("TEZZOS 0.1.7   /   TEZZ KERNAL x64\n")
+  vga.print("TEZZOS 0.1.8   /   TEZZ KERNAL x64\n")
   vga.set_color(COLOR_LIGHT_GREY, COLOR_BLACK)
   if g_bootinfo.loader == 1 && g_bootinfo.boot_mode == 0:
     vga.print("If startup stops here, restart and press 2 or 3 at the TEZZOS menu.\n\n")
@@ -415,7 +416,7 @@ fn boot_banner() -> int:
   vga.set_color(COLOR_WHITE, COLOR_BLACK)
   vga.print("║  Version: ")
   vga.set_color(COLOR_LIGHT_GREEN, COLOR_BLACK)
-  vga.print("0.1.7")
+  vga.print("0.1.8")
   vga.set_color(COLOR_WHITE, COLOR_BLACK)
   vga.print("  ")
   vga.set_color(COLOR_YELLOW, COLOR_BLACK)

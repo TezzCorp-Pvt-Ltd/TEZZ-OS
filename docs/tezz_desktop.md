@@ -4,12 +4,12 @@
 
 ### Latitude 5480 input and desktop
 
-Use the [single-partition USB image](https://tezznative.org/download/tezzos/0.1.7/tezzos-usb.img) for this test. The UEFI loader contains the same TEZZ KERNAL as the ISO. It does not need to open a separate kernel file on the USB. It prefers the console display, preserves compatible panel modes and tries lower resolutions in recovery. The 0.1.7 images are unsigned.
+Use the [single-partition USB image](https://tezznative.org/download/tezzos/0.1.8/tezzos-usb.img) for this test. The UEFI loader contains the same TEZZ KERNAL as the ISO. It does not need to open a separate kernel file on the USB. It prefers the console display, preserves compatible panel modes and tries lower resolutions in recovery. The 0.1.8 images are unsigned.
 
-On the Latitude 5480, removing the boot pendrive after startup restored smooth input. Reconnecting it left input smooth. This points to a startup interaction. The specific firmware or driver trigger remains unconfirmed.
+With 0.1.7 the Latitude 5480 keyboard and trackpad worked, but a wired mouse only became usable when the boot pendrive was removed. This retest keeps both devices plugged in.
 
 1. Press F12 at the Dell logo, select the **UEFI** USB entry and choose **1**. Leave the pendrive connected. Type a sentence in Notes, move the pointer and drag the title bar. Try a wired mouse plugged directly into the laptop.
-2. Press **F1**, run `version` to confirm 0.1.7, then run `usb` and `mouse`. Repeat after moving both pointers and typing for 30 seconds. Photograph both outputs if input still stalls. Leave Ethernet off for this comparison. Keep any mounted storage connected.
+2. Press **F1**, run `version` to confirm 0.1.8, then run `usb` and `mouse`. Move the wired mouse, type for 30 seconds and run both commands again. If the mouse is silent, run `usb rescan`, wait two seconds, move it again and run `usb`. Photograph the output before and after recovery. Leave Ethernet off for this comparison. Keep any mounted storage connected.
 3. Compare with **2** for polled input and USB without storage or networking, then **5** for basic PS/2 input with USB takeover skipped. A USB mouse will be unavailable in **5**. **3** opens the safe Terminal. **4** provides keyboard-only recovery.
 4. To test the experimental I219 in normal mode, press F6 and Enter. If input stops, record whether this happened before or after Connect and whether the blue light next to the clock kept blinking.
 
@@ -17,8 +17,10 @@ On the Latitude 5480, removing the boot pendrive after startup restored smooth i
 
 - `mouse` shows the keyboard scanning acknowledgement, i8042 interrupt count, errors, keyboard bytes and auxiliary bytes. A zero interrupt count is normal in polled recovery. Increasing byte counts with poor response point to a problem after capture. The display counters show the number of pixels written and requested by desktop repaint operations, excluding cursor overlays.
 - `usb` shows root ports, detected VID/PID pairs and the number of mouse reports. An active device with an increasing report count is sending data. A keyboard or pad on the built-in PS/2 controller does not contribute to USB counts.
-- `storage parked` means the loader finished with an unused drive and the controller released its slot. A USB drive hosting a mounted TEZZFS volume should remain active. `slot quarantined` means the controller failed to confirm a slot release. The driver keeps its memory reserved until reboot.
+- `storage parked` means the unused drive keeps its USB address and the controller has disabled its data endpoints. A USB drive hosting a mounted TEZZFS volume should remain active. `slot quarantined` means the controller failed to confirm a slot release. The driver keeps its memory reserved until reboot.
 - `USB poll max ms` and `>=8 ms` report the longest foreground USB poll and the number taking at least eight milliseconds. These exclude the initial scan and explicit disk operations. Rising port events while the hardware is still suggest a noisy port. Timeouts include boot and runtime waits. Hub slices count resumptions of the port worker.
+- The mouse report count on each port starts over when that mouse reconnects. The total at the top is cumulative. A nonzero last error is the last xHCI transfer or stop error seen on that port. Code 255 indicates a missing stop reply.
+- `usb rescan` asks the background port worker to restart mouse endpoints and retry devices whose identification failed. It leaves active keyboards and mounted or parked storage alone. It does not reset the controller. `mouse reset` is for the PS/2 pointing device.
 - With no active xHCI controller, setup stages 0 through 5 mean no controller selected, PCI BAR, mapping or ownership, halt, reset, and queue setup respectively. Per-port stages 1 through 5 mean reset, slot, address, device descriptor and configuration descriptor. Stage 7 means endpoint or device configuration. An unsupported interface can also be a storage device intentionally skipped during recovery.
 
 ### Normal desktop checks
@@ -63,6 +65,12 @@ In one QEMU q35 software-display comparison, the host injected 24 keys per app t
 The [freestanding network modules](https://github.com/TezzCorp-Pvt-Ltd/TezzNative/blob/c81be82623787feefbd811c77a02ef443f72e48b/docs/FREESTANDING_NETWORK.md) use kernel Ethernet frames and monotonic milliseconds. Only one HTTP exchange runs at a time. The 64 KiB limit includes the headers. The browser lays out basic HTML as text with printable ASCII glyphs. It supports a limited set of type, class, ID and inline CSS rules for text, whitespace, visibility and alignment. Scripts stay inert. There is no TLS, general CSS layout or process isolation. The transport has four TCP channels and link-local IPv6. Browser uses channel zero. Use test pages without private data.
 
 Run `tezzc run scratch/test_native_network.tn --bc` from the TEZZOS checkout to exercise parsing without a NIC. For a QEMU end-to-end test, use an e1000 adapter and user networking on a test machine. The restricted network in the README allows DHCP but blocks external browsing. With a local HTTP test server on the host loopback interface at port 18089 and unrestricted QEMU user networking, open `http://10.0.2.2:18089/`. Check that a redirect to a chunked HTML page loads, follow a link, then start a four-second delayed response. Press F1 and run `version` before the page completes.
+
+## 0.1.8 wired mouse verification
+
+TEZZOS configures input devices before starting their report transfers. It waits until after boot storage discovery and keyboard and trackpad setup to start polling them. A connected, unused storage device is deconfigured using the [xHCI Configure Endpoint command, section 4.6.6](https://cdrdv2-public.intel.com/625472/625472_xHCI_Rev1_2b.pdf#page=102). Its slot stays reserved until removal or explicit storage preparation. A failed mouse report gets up to two delayed retries without waiting for an unrelated device to disconnect.
+
+In two QEMU runs the virtual boot drive stayed connected on port 1 and the wired mouse stayed on port 2. One controller had USB 2 ports only and one supported SuperSpeed. Both runs delivered 32 mouse reports before `usb rescan` and 32 more afterward, with zero timeouts. A separate driver test injected a failed transaction on a connected mouse and verified a retry was scheduled while the stick remained parked. See the [release record](https://tezznative.org/download/tezzos/0.1.8/release.json). Physical validation on the Latitude is pending.
 
 ## 0.1.7 USB input verification
 
