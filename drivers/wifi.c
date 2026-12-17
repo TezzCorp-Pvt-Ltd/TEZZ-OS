@@ -25,7 +25,8 @@ extern int64_t ABI tezz_net_request(int64_t);
 extern void tezz_nic_wifi(const TezzUsbEther *);
 
 typedef struct {
-    uint8_t ap[6], ssid[32], rsn[257];
+    uint8_t ap[6], ssid[32], rsn[257], rsnxe[18];
+    unsigned kind, h2e, xe_len;
     unsigned channel, ssid_len, rsn_len, interval, caps;
 } Target;
 
@@ -36,19 +37,28 @@ static struct {
     enum Phase phase;
     Target b;
     Keys k;
+    Sae sae;
+    enum Phase resume;
     uint64_t now, deadline, tx_timeout, last_rx, retry, tsf;
+    unsigned time_uid, time_tries, time_wait;
+    uint64_t time_limit;
     unsigned gp, beacon_gp, dtim, count, aid, channel, rate, index, tries;
     unsigned configured, sent4, busy, seq, pending, head, tail, rx_head, rx_tail;
     Frame tx[16], rx[16];
 } w;
 static const char *message;
 static uint32_t generation;
-static unsigned last_cmd, last_rx, tx_status;
+static unsigned last_cmd, last_rx, tx_status, time_reply, time_action, time_status, time_attempts, time_size;
 int64_t ABI tezz_station_generation(void) { return generation; }
 int64_t ABI tezz_station_info(int64_t field) {
     if(field==0) return last_cmd;
     if(field==1) return last_rx;
     if(field==2) return tx_status;
+    if(field==4) return time_reply;
+    if(field==5) return time_action;
+    if(field==6) return time_status;
+    if(field==7) return time_attempts;
+    if(field==8) return time_size;
     return w.index;
 }
 static const uint8_t snap[]={170,170,3,0,0,0};
@@ -70,7 +80,7 @@ int64_t ABI tezz_station_open(int64_t now) {
     tezz_station_close();
     w.now=now;
     generation++;
-    last_cmd=last_rx=tx_status=0;
+    last_cmd=last_rx=tx_status=time_reply=time_action=time_status=time_attempts=time_size=0;
     w.deadline=now+180000;
     w.phase=SELECT;
     message="Scan complete / select a network";
@@ -100,15 +110,22 @@ static int target(int64_t index,Target *b) {
             memcpy(b->ssid,f+i+2,len);
             b->ssid_len=len;
         } else if(f[i]==48) {
-            if(b->rsn_len || !supported(f+i+2,len)) return -1;
+            int kind=security(f+i+2,len);
+            if(b->rsn_len || kind<0) return -1;
+            b->kind=kind;
             memcpy(b->rsn,f+i,len+2);
             b->rsn_len=len+2;
+        } else if(f[i]==244) {
+            if(!len || len!=(f[i+2]&15)+1 || b->xe_len) return -1;
+            b->xe_len=len+2;
+            b->h2e=!!(f[i+2]&32);
+            memcpy(b->rsnxe,f+i,b->xe_len);
         } else if(f[i]==3 && len==1 && f[i+2]!=b->channel) return -1;
         else if(f[i]==37 || f[i]==60) return -1; /* channel switch */
         i+=len+2;
     }
     if(!b->ssid_len || !!(b->caps&16)!=!!b->rsn_len) return -1;
-    return b->rsn_len?1:0;
+    return b->kind;
 }
 int64_t ABI tezz_station_kind(int64_t index) {
     Target b={0};
@@ -119,8 +136,17 @@ int64_t ABI tezz_station_join(int64_t index,const uint8_t *pass,int64_t len) {
     int kind=target(index,&b);
     if(w.phase!=SELECT || kind<0 || !iwl_scan__local_mac()) return -1;
     if(kind) {
-        if(!pass || len<8 || len>63 || !nonce(w.k.snonce)) return -1;
-        br_hmac_key_init(&w.k.prf,&br_sha1_vtable,pass,len);
+        if(!pass || len<(kind==2?1:8) || len>63 || !nonce(w.k.snonce)) return -1;
+        if(kind==2) {
+            if(!sae_prepare(&w.sae,iwl_scan__local_mac(),b.ap,b.ssid,b.ssid_len,pass,len,b.h2e)) {
+                erase(&w.k,sizeof w.k);
+                return -1;
+            }
+            w.k.sae=1;
+            w.k.h2e=b.h2e;
+            w.k.xe_len=b.xe_len;
+            memcpy(w.k.rsnxe,b.rsnxe,b.xe_len);
+        } else br_hmac_key_init(&w.k.prf,&br_sha1_vtable,pass,len);
     } else if(len) return -1;
     w.b=b;
     w.index=index;
@@ -178,7 +204,7 @@ static void authorize(void) {
     w.phase=ONLINE;
     message="Wi-Fi associated";
     tezz_nic_wifi(&nic);
-    tezz_net_request(1);
+    if(tezz_net_request(1)<0) fail("Could not start DHCP");
 }
 /* A late MCC notification may arrive while the chooser is visible.
  * Suspend selection until the firmware confirms its new channel map. */
@@ -192,6 +218,55 @@ static int refresh_region(void) {
     }
     w.phase=SELECT;
     message="Scan complete / select a network";
+    return 0;
+}
+/* TIME_EVENT_CMD v2 reserves a station association window. Firmware
+ * returns the event UID first, then sends TIME_EVENT_NOTIFICATION with
+ * the actual scheduling decision. Never transmit on the reply alone. */
+static int protect(void) {
+    uint8_t p[36]={0};
+    if(w.time_tries>=3) return fail("Intel did not grant channel time");
+    time_attempts=++w.time_tries;
+    put32(p+4,1);                  /* ADD, MAC 0, aggressive association */
+    put32(p+16,500); put32(p+24,1);
+    put32(p+28,w.time_tries==1?1000:500);
+    p[32]=1;
+    put16(p+34,0x803);             /* immediate, notify start and end */
+    w.time_wait=0;
+    message="Reserving Wi-Fi channel";
+    return command(PROTECT,0x29,p,sizeof p);
+}
+static int defer_event(void) {
+    if(w.time_tries>=3) return fail("No Intel channel start after 3 attempts");
+    w.time_wait=2;
+    w.time_limit=w.now+50*w.time_tries;
+    message="Retrying Wi-Fi channel reservation";
+    return 0;
+}
+static int time_event(const uint8_t *p,unsigned n) {
+    int active=w.phase==AUTH || w.phase==ASSOC;
+    if(!active && (w.phase!=PROTECT || w.time_wait!=1)) return 0;
+    if(n!=24) return fail("Invalid Intel channel notification");
+    if(number(p+8,4)!=w.time_uid || number(p+12,4)!=0) return 0;
+    time_action=number(p+16,4);
+    time_status=number(p+20,4);
+    if(active) {
+        if(time_action&2) {
+            w.resume=w.phase;
+            return protect();
+        }
+        return 0;
+    }
+    if(!time_status || (time_action&2)) return defer_event();
+    if(!(time_action&1)) return 0;
+    w.time_wait=0;
+    /* Also stop retries if an END notification is lost. Leave margin
+     * for a desktop turn and the scheduler's TU-to-ms conversion. */
+    w.time_limit=w.now+(w.time_tries==1?980:480);
+    w.phase=w.resume?w.resume:AUTH;
+    w.retry=w.now;
+    if(w.phase==ASSOC) message="Associating with access point";
+    else message=w.k.sae?"WPA3 authentication":"Authenticating with access point";
     return 0;
 }
 static int reply(const uint8_t *r,unsigned n) {
@@ -212,14 +287,16 @@ static int reply(const uint8_t *r,unsigned n) {
     case QUEUE: return station(0);
     case ADD:
         if(n<4 || r[0]!=1) return fail("Intel AP station rejected");
-        put32(p+4,1); put32(p+16,500); put32(p+24,1); put32(p+28,3000);
-        p[32]=1; put16(p+34,0x803);
-        return command(PROTECT,0x29,p,36);
+        return protect();
     case PROTECT:
-        if(n<4 || !(r[0]&1)) return fail("Wi-Fi channel time denied");
-        w.phase=AUTH;
-        w.retry=w.now+10;
-        message="Authenticating with access point";
+        time_size=n;
+        time_reply=n>=4?number(r,4):0;
+        if(n!=16 || number(r+4,4)!=0 || number(r+12,4)!=0)
+            return fail("Invalid Intel channel reservation reply");
+        w.time_uid=number(r+8,4);
+        w.time_wait=1;
+        w.time_limit=w.now+750;
+        message="Waiting for Intel channel start";
         return 0;
     case UPDATE:
         if(n<4 || r[0]!=1) return fail("Intel association rejected");
@@ -232,7 +309,7 @@ static int reply(const uint8_t *r,unsigned n) {
     case QUOTA:
         w.configured=1;
         w.phase=KEYS;
-        message="Waiting for WPA2 handshake";
+        message="Waiting for Wi-Fi key exchange";
         authorize();
         return 0;
     default: return fail("Unexpected Intel station response");
@@ -251,7 +328,24 @@ static int management(void) {
     if(!q) return -1;
     uint8_t *f=q->data;
     memcpy(f+16,w.b.ap,6);
-    if(w.phase==AUTH) { f[0]=0xb0; put16(f+26,1); q->n=30; }
+    if(w.phase==AUTH && w.k.sae) {
+        Sae *s=&w.sae;
+        f[0]=0xb0;
+        put16(f+24,3);
+        if(s->confirm) {
+            put16(f+26,2);
+            put16(f+30,w.tries+1);
+            sae_confirm(s,w.tries+1,1,f+32);
+            q->n=64;
+        } else {
+            put16(f+26,1);
+            put16(f+28,w.k.h2e?126:0);
+            put16(f+30,19);
+            memcpy(f+32+(w.k.h2e?96:0),s->token,s->token_len);
+            memcpy(f+32+(w.k.h2e?0:s->token_len),s->local,96);
+            q->n=128+s->token_len;
+        }
+    } else if(w.phase==AUTH) { f[0]=0xb0; put16(f+26,1); q->n=30; }
     else {
         put16(f+24,w.b.caps&0x431);
         put16(f+26,10);
@@ -262,7 +356,11 @@ static int management(void) {
         f[pos++]=1; f[pos++]=8;
         memcpy(f+pos,rates+(w.b.channel>14?4:0),8); pos+=8;
         if(w.b.channel<=14) { f[pos++]=50; f[pos++]=4; memcpy(f+pos,rates+8,4); pos+=4; }
-        if(w.b.rsn_len) { memcpy(f+pos,rsn_ie,sizeof rsn_ie); pos+=sizeof rsn_ie; }
+        if(w.b.rsn_len) {
+            unsigned len=w.k.sae?28+3*w.k.h2e:sizeof rsn_ie;
+            memcpy(f+pos,w.k.sae?sae_ie:rsn_ie,len);
+            pos+=len;
+        }
         q->n=pos;
     }
     w.tail++;
@@ -296,9 +394,82 @@ static int net_recv(uint8_t *p,unsigned cap) {
     memcpy(p,q->data,q->n);
     return q->n;
 }
+static void sae_receive(const uint8_t *f,unsigned n) {
+    Sae *s=&w.sae;
+    unsigned seq=le(f+26),status=le(f+28);
+    if(seq==1 && !s->confirm) {
+        if(status==76) {
+            if(n<=32 || le(f+30)!=19 || n-32>sizeof s->token || ++s->challenges>2 ||
+               (w.k.h2e && (n<=35 || f[32]!=255 || f[33]!=n-34 || f[34]!=93))) {
+                fail("Invalid SAE token challenge");
+                return;
+            }
+            s->token_len=n-32;
+            memcpy(s->token,f+32,s->token_len);
+        } else {
+            if(status!=(w.k.h2e?126:0) || n!=128 || le(f+30)!=19 ||
+               !sae_peer(s,f+32,w.k.pmk)) {
+                fail("WPA3 SAE commit rejected");
+                return;
+            }
+            s->confirm=1;
+            message="Verifying WPA3 password";
+        }
+    } else if(seq==2 && s->confirm) {
+        uint8_t check[32];
+        if(n!=64 || status) { fail("WPA3 confirmation rejected"); return; }
+        sae_confirm(s,le(f+30),0,check);
+        int ok=equal(check,f+32,32);
+        erase(check,sizeof check);
+        erase(s,sizeof *s);
+        if(!ok) { fail("WPA3 failed / check password"); return; }
+        w.phase=ASSOC;
+        message="Associating with access point";
+    } else return;
+    w.tries=0;
+    w.retry=w.now;
+}
+
+/* Validate the trailing MMIE before advancing the group replay counter. */
+static int bip(const uint8_t *f,unsigned n) {
+    if(n<44 || n>2304 || (f[1]&64)) return 0;
+    const uint8_t *m=f+n-18;
+    uint64_t ipn=number(m+4,6);
+    if(m[0]!=76 || m[1]!=16 || le(m+2)!=w.k.igtk_id || ipn<=w.k.ipn) return 0;
+    uint8_t buf[2304], tag[16];
+    buf[0]=f[0]; buf[1]=f[1]&0xc7;
+    memcpy(buf+2,f+4,18);
+    memcpy(buf+20,f+24,n-24);
+    memset(buf+n-12,0,8);
+    cmac(w.k.igtk,buf,n-4,tag);
+    if(!equal(tag,m+10,8)) return 0;
+    w.k.ipn=ipn;
+    return 1;
+}
+static void protected_management(uint8_t *f,unsigned n) {
+    if(!w.k.installed || (f[1]&3) || !equal(f+16,w.b.ap,6)) return;
+    if(f[4]&1) {
+        if(f[0]==0xd0 || !bip(f,n)) return;
+    } else if(!(f[1]&64) || n<42 || !ccmp(&w.k,f,24,n,0)) return;
+    if(f[0]!=0xd0) { fail("Disconnected by access point"); return; }
+    if(n!=44 || f[32]!=8 || f[33]) return;
+    Frame *q=reserve();
+    if(!q) return;
+    uint8_t *r=q->data;
+    r[0]=0xd0; r[1]=64;
+    memcpy(r+16,w.b.ap,6);
+    memcpy(r+32,f+32,4);
+    r[33]=1;
+    q->n=44;
+    if(ccmp(&w.k,r,24,q->n,1)) w.tail++;
+}
 static void receive(uint8_t *f,unsigned n) {
     if(w.phase<AUTH || n<24 || w.channel!=w.b.channel || !equal(f+10,w.b.ap,6) ||
        (f[1]&4) || (f[22]&15) || (!(f[4]&1) && !equal(f+4,nic.mac,6))) return;
+    if(w.k.sae && (f[0]==0xa0 || f[0]==0xc0 || f[0]==0xd0)) {
+        protected_management(f,n);
+        return;
+    }
     if(!(f[1]&0x43) && equal(f+16,w.b.ap,6)) {
         if(f[0]==0x80 && n>=36 && le(f+32)==w.b.interval) {
             for(unsigned i=36;i+2<=n;) {
@@ -315,6 +486,10 @@ static void receive(uint8_t *f,unsigned n) {
             w.last_rx=w.now;
         }
         if(!equal(f+4,nic.mac,6) || !w.tries) return;
+        if(w.phase==AUTH && w.k.sae && f[0]==0xb0 && n>=30) {
+            if(le(f+24)==3) sae_receive(f,n);
+            return;
+        }
         if(w.phase==AUTH && f[0]==0xb0 && n>=30 && !le(f+24) && le(f+26)==2) {
             if(le(f+28)) { fail("AP rejected authentication"); return; }
             w.phase=ASSOC; w.tries=0; w.retry=w.now;
@@ -338,9 +513,9 @@ static void receive(uint8_t *f,unsigned n) {
     if(!equal(s,snap,6)) return;
     if(be(s+6)==0x888e) {
         if(!w.b.rsn_len || !equal(f+4,nic.mac,6) || !equal(f+16,w.b.ap,6)) return;
-        uint8_t response[123]={0x88,0x8e};
+        uint8_t response[132]={0x88,0x8e};
         int type=handshake(&w.k,nic.mac,w.b.ap,w.b.rsn,w.b.rsn_len,s+8,bytes,response+2);
-        if(type && data(w.b.ap,response,type==2?123:101,0,type)) fail("WPA2 queue full");
+        if(type && data(w.b.ap,response,101+be(response+99),0,type)) fail("Wi-Fi key queue full");
         return;
     }
     if(w.phase!=ONLINE || secure!=!!w.b.rsn_len || bytes>1500 || w.rx_tail-w.rx_head>=16) return;
@@ -361,6 +536,9 @@ static int events(void) {
             if(reply(p,n)<0) return -1;
         } else if(id<512) {
             switch(id&255) {
+            case 0x2a:
+                if(time_event(p,n)<0) return -1;
+                break;
             case 0xc9:
                 /* Do not learn another country from neighboring beacons
                  * while associated. Other sources require revalidation. */
@@ -402,9 +580,12 @@ int64_t ABI tezz_station_step(int64_t now) {
     if(w.phase!=ONLINE && w.now>=w.deadline) {
         if(w.phase==SELECT) return fail("Scan expired / run wifi scan");
         if(w.phase==SYNC && !w.dtim) return fail("Missing AP beacon timing");
-        return fail(w.phase==KEYS?"WPA2 timeout / check password":"Station setup timed out");
+        return fail(w.phase==KEYS?"Key timeout / check password":"Station setup timed out");
     }
-    if(w.phase==DERIVE && (!w.b.rsn_len || derive(&w.k,w.b.ssid,w.b.ssid_len))) {
+    if(w.busy && w.now>=w.tx_timeout) return fail("Intel Wi-Fi TX timed out");
+    if(w.phase==PROTECT && w.time_wait && w.now>=w.time_limit)
+        return w.time_wait==1?defer_event():protect();
+    if(w.phase==DERIVE && (!w.b.rsn_len || w.k.sae || derive(&w.k,w.b.ssid,w.b.ssid_len))) {
         uint8_t p[36]={0};
         put32(p+4,2); p[16]=w.b.channel<=14; p[17]=w.b.channel;
         put32(p+20,iwl_scan__tx_chains()); put32(p+24,0x1400|(iwl_scan__rx_chains()<<1));
@@ -412,9 +593,15 @@ int64_t ABI tezz_station_step(int64_t now) {
         return command(PHY,8,p,36);
     }
     if(w.phase==ONLINE && w.now-w.last_rx>15000) return fail("Wi-Fi link lost / rescan");
-    if(w.busy && w.now>=w.tx_timeout) return fail("Intel Wi-Fi TX timed out");
     if((w.phase==AUTH || w.phase==ASSOC) && w.now>=w.retry && !w.busy) {
-        if(w.tries>=4 || management()<0) return fail(w.phase==AUTH?"No authentication reply":"No association reply");
+        if(w.now>=w.time_limit) {
+            w.resume=w.phase;
+            return protect();
+        }
+        if(w.tries>=4 || management()<0) {
+            if(w.phase==ASSOC) return fail("No association reply");
+            return fail(w.k.sae?"SAE timeout / check password":"No authentication reply");
+        }
     }
     if(!w.busy && w.tail!=w.head) {
         Frame *q=&w.tx[w.head%16];

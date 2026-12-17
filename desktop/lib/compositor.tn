@@ -536,7 +536,7 @@ fn _wifi_input(d:*Desktop,e:GuiEvent) -> int:
                 if count > 0: submit = true
                 else if tezz_wifi_phase() == 0: action = true
             else if form:
-                if d[0].wifi_kind == 1 && (e.mods & 6) == 0 && (e.data == 8 || (e.data >= 32 && e.data < 127)):
+                if d[0].wifi_kind > 0 && (e.mods & 6) == 0 && (e.data == 8 || (e.data >= 32 && e.data < 127)):
                     d[0].wifi_hint = ""
                     if tezz_wifi_edit(e.data) < 0: d[0].wifi_hint = "Maximum 63 characters"
                 else: ret 0
@@ -581,10 +581,12 @@ fn _wifi_input(d:*Desktop,e:GuiEvent) -> int:
                 _wifi_clear(d)
                 d[0].wifi_kind = tezz_wifi_kind(d[0].wifi_row)
                 if d[0].wifi_kind == -2: d[0].wifi_hint = "This channel is restricted to scanning."
-                else if d[0].wifi_kind < 0: d[0].wifi_hint = "Requires an open or WPA2 Personal AES network."
+                else if d[0].wifi_kind < 0: d[0].wifi_hint = "Use open, WPA2 or WPA3 Personal with AES."
                 else:
                     d[0].wifi_generation = tezz_wifi_generation()
                     d[0].wifi_selected = d[0].wifi_row+1
+            else if d[0].wifi_kind == 2 && tezz_wifi_edit(0) == 0:
+                d[0].wifi_hint = "Enter a WPA3 password"
             else if d[0].wifi_kind == 1 && tezz_wifi_edit(0) < 8:
                 d[0].wifi_hint = "Enter at least 8 characters"
             else:
@@ -879,16 +881,19 @@ fn _wifi_paint(d:*Desktop,screen:*GuiSurface,clip:*TzRect) -> int:
             action = "Connect"
             status = "Open network"
             if d[0].wifi_kind == 1: status = "WPA2 Personal"
+            if d[0].wifi_kind == 2: status = "WPA3 Personal"
             ssid:str = tezz_wifi_ssid(d[0].wifi_selected-1)
             size:int = 14
             if len(ssid) > 26: size = 12
             if _wifi_label(screen,clip,x+16,y+72,w-32,ssid,0xF4FAFF,size) < 0: ret -1
-            if d[0].wifi_kind == 1:
+            if d[0].wifi_kind > 0:
                 if _panel(screen,clip,TzRect{x:x+14,y:y+99,w:w-28,h:32},0x59D6FF,0x102239) < 0: ret -1
                 mask:str = tezz_wifi_mask()
                 if tezz_wifi_edit(0) == 0: mask = "Type Wi-Fi password"
                 if _wifi_label(screen,clip,x+24,y+107,w-48,mask,0xF4FAFF,14) < 0: ret -1
-                if box.h >= 220 && _text_c(screen,clip,x+16,y+143,"8 to 63 characters. Password is not saved.",0xACCAE5,12) < 0: ret -1
+                hint:str = "8 to 63 characters. Password is not saved."
+                if d[0].wifi_kind == 2: hint = "1 to 63 characters. Password is not saved."
+                if box.h >= 220 && _text_c(screen,clip,x+16,y+143,hint,0xACCAE5,12) < 0: ret -1
             else:
                 if _text_c(screen,clip,x+16,y+104,"This connection is unencrypted.",0xFFD0B4,12) < 0: ret -1
         else if count > 0:
@@ -906,8 +911,9 @@ fn _wifi_paint(d:*Desktop,screen:*GuiSurface,clip:*TzRect) -> int:
                 security:str = "Scan only"
                 tone:int = 0xBACBDC
                 if kind == 0: security = "Open"
-                if kind == 1:
+                if kind > 0:
                     security = "WPA2"
+                    if kind == 2: security = "WPA3"
                     tone = 0x8CE6CD
                 if _wifi_label(screen,clip,x+24,top+9,w-146,tezz_wifi_ssid(idx),0xF4FAFF,13) < 0: ret -1
                 if _text_c(screen,clip,x+w-114,top+10,security,tone,12) < 0: ret -1

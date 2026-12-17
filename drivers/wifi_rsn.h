@@ -1,4 +1,4 @@
-/* WPA2 Personal, RSN descriptor version 2, CCMP-128 only.
+/* WPA2 PSK and WPA3 SAE, CCMP-128 and BIP-CMAC-128.
  * No key material is persistent. This file is private to wifi.c. */
 #include "bearssl.h"
 
@@ -22,25 +22,46 @@ static uint64_t number(const uint8_t *p,unsigned n) {
     return v;
 }
 static const uint8_t rsn_ie[]={48,20,1,0,0,15,172,4,1,0,0,15,172,4,1,0,0,15,172,2,0,0};
-static int supported(const uint8_t *ie,unsigned n) {
-    if(n<18 || !equal(ie,rsn_ie+2,6)) return 0;
-    unsigned pos=6;
+/* RSN IE for SAE, PMF required + capable, BIP-CMAC-128. */
+static const uint8_t sae_ie[]={48,26,1,0,0,15,172,4,1,0,0,15,172,4,1,0,0,15,172,8,
+    0xc0,0,0,0,0,15,172,6,244,1,32};
+static int security(const uint8_t *ie,unsigned n) {
+    if(n<18 || !equal(ie,rsn_ie+2,6)) return -1;
+    unsigned pos=6, psk=0, sae=0, aes=0;
     for(unsigned j=0;j<2;j++) {
-        if(n-pos<2) return 0;
-        unsigned count=le(ie+pos), found=0;
+        if(n-pos<2) return -1;
+        unsigned count=le(ie+pos);
         pos+=2;
-        if(count>(n-pos)/4) return 0;
-        while(count--) { found |= equal(ie+pos,rsn_ie+10+j*6,4); pos+=4; }
-        if(!found) return 0;
+        if(!count || count>(n-pos)/4) return -1;
+        while(count--) {
+            if(!j) aes|=equal(ie+pos,rsn_ie+10,4);
+            else {
+                psk|=equal(ie+pos,rsn_ie+16,4);
+                sae|=equal(ie+pos,sae_ie+16,4);
+            }
+            pos+=4;
+        }
     }
-    return pos==n || (n-pos>=2 && !(le(ie+pos)&64)); /* no required PMF */
+    if(!aes || n-pos==1) return -1;
+    unsigned caps=pos==n?0:le(ie+pos);
+    if(pos<n) pos+=2;
+    if(pos<n) {
+        if(n-pos<2 || le(ie+pos)>(n-pos-2)/16) return -1;
+        pos+=2+16*le(ie+pos);
+        if(pos<n && (n-pos!=4 || !equal(ie+pos,sae_ie+24,4))) return -1;
+    }
+    if(sae) return (caps&128)?2:-1;
+    return psk && !(caps&64)?1:-1;
 }
 
 typedef struct {
     br_hmac_key_context prf;
     unsigned round;
     uint8_t u[20], pmk[40], ptk[48], snonce[32], anonce[32], gtk[16];
-    uint64_t replay, tx, rx[2][17];
+    uint64_t replay, tx, rx[2][18];
+    uint8_t igtk[16], rsnxe[18];
+    uint64_t ipn;
+    unsigned igtk_id, sae, h2e, xe_len;
     unsigned key_index, started, installed;
 } Keys;
 
@@ -53,7 +74,9 @@ static void hmac(const br_hmac_key_context *key,const void *data,unsigned n,uint
 }
 static int nonce(uint8_t *out) {
 #ifdef WIFI_TEST
-    for(unsigned i=0;i<32;i++) out[i]=i+1;
+    static unsigned test_nonce;
+    for(unsigned i=0;i<32;i++) out[i]=i+1+32*(test_nonce%6);
+    test_nonce++;
 #else
     uint32_t a,b,c,d;
     __asm__ volatile("cpuid":"=a"(a),"=b"(b),"=c"(c),"=d"(d):"a"(1));
@@ -71,6 +94,8 @@ static int nonce(uint8_t *out) {
 #endif
     return 1;
 }
+#include "wifi_sae.h"
+
 /* Slice PBKDF2 across desktop turns before starting firmware association. */
 static int derive(Keys *k,const uint8_t *ssid,unsigned n) {
     for(unsigned i=0;i<128 && k->round<8192;i++,k->round++) {
@@ -98,6 +123,10 @@ static void pair_key(Keys *k,const uint8_t *mac,const uint8_t *ap) {
     ordered(buf+23,mac,ap,6);
     ordered(buf+35,k->snonce,k->anonce,32);
     br_hmac_key_context key;
+    if(k->sae) {
+        kdf256(k->pmk,"Pairwise key expansion",buf+23,76,k->ptk,48);
+        return;
+    }
     br_hmac_key_init(&key,&br_sha1_vtable,k->pmk,32);
     for(unsigned i=0;i<3;i++) {
         buf[99]=i;
@@ -105,7 +134,33 @@ static void pair_key(Keys *k,const uint8_t *mac,const uint8_t *ap) {
     }
     erase(&key,sizeof key);
 }
+/* AES-CMAC, RFC 4493. */
+static void cmac(const uint8_t *key,const uint8_t *p,unsigned n,uint8_t *tag) {
+    br_aes_ct64_ctrcbc_keys aes;
+    uint8_t sub[16]={0}, last[16]={0};
+    br_aes_ct64_ctrcbc_init(&aes,key,16);
+    br_aes_ct64_ctrcbc_mac(&aes,sub,last,16);
+    uint8_t chain[16]={0};
+    unsigned full=n?(n-1)&~15u:0;
+    if(full) br_aes_ct64_ctrcbc_mac(&aes,chain,p,full);
+    memcpy(last,p+full,n-full);
+    if(n-full<16) last[n-full]=128;
+    for(unsigned j=0;j<1+(n-full<16);j++) {
+        unsigned carry=0;
+        for(int i=15;i>=0;i--) {
+            unsigned v=sub[i]*2+carry;
+            sub[i]=v; carry=v>>8;
+        }
+        sub[15]^=0x87u*(uint8_t)carry;
+    }
+    for(unsigned i=0;i<16;i++) last[i]^=sub[i];
+    br_aes_ct64_ctrcbc_mac(&aes,chain,last,16);
+    memcpy(tag,chain,16);
+    erase(chain,sizeof chain);
+    erase(&aes,sizeof aes); erase(last,16); erase(sub,16);
+}
 static void mic(Keys *k,const uint8_t *m,unsigned n,uint8_t *out) {
+    if(k->sae) { cmac(k->ptk,m,n,out); return; }
     br_hmac_key_context key;
     br_hmac_key_init(&key,&br_sha1_vtable,k->ptk,16);
     hmac(&key,m,n,out,16);
@@ -135,13 +190,22 @@ static int unwrap(const uint8_t *key,uint8_t *buf,unsigned n) {
 static int install(Keys *k,uint8_t *p,unsigned n,const uint8_t *rsn,unsigned rlen,uint64_t rsc) {
     if(k->installed || !unwrap(k->ptk+16,p,n)) return 0;
     int seen=0;
-    const uint8_t *gtk=NULL;
+    const uint8_t *gtk=NULL,*igtk=NULL;
+    int xe=0;
     for(unsigned i=8;i+2<=n;) {
         unsigned len=p[i+1]+2;
         if(len>n-i) return 0;
         if(p[i]==48) {
             if(seen || len!=rlen || !equal(p+i,rsn,len)) return 0;
             seen=1;
+        }
+        if(k->sae && p[i]==244) {
+            if(xe || len!=k->xe_len || !equal(p+i,k->rsnxe,len)) return 0;
+            xe=1;
+        }
+        if(k->sae && p[i]==221 && len>=6 && number(p+i+2,4)==0x09ac0f00) {
+            if(igtk || len!=30) return 0;
+            igtk=p+i+6;
         }
         if(p[i]==221 && len>=6 && equal(p+i+2,(const uint8_t *)"\x00\x0f\xac\x01",4)) {
             if(gtk || len!=24) return 0;
@@ -150,6 +214,11 @@ static int install(Keys *k,uint8_t *p,unsigned n,const uint8_t *rsn,unsigned rle
         i+=len;
     }
     if(!seen || !gtk || !(gtk[0]&3)) return 0;
+    if(k->sae) {
+        if(!igtk || (le(igtk)!=4 && le(igtk)!=5) || (!!k->xe_len!=xe)) return 0;
+        k->igtk_id=le(igtk); k->ipn=number(igtk+2,6);
+        memcpy(k->igtk,igtk+8,16);
+    }
     k->key_index=gtk[0]&3;
     memcpy(k->gtk,gtk+2,16);
     for(unsigned i=0;i<17;i++) k->rx[1][i]=rsc;
@@ -161,13 +230,14 @@ static int install(Keys *k,uint8_t *p,unsigned n,const uint8_t *rsn,unsigned rle
  * reissue M4, never reset CCMP packet numbers or reinstall a key. */
 static int handshake(Keys *k,const uint8_t *mac,const uint8_t *ap,const uint8_t *rsn,
                      unsigned rlen,uint8_t *m,unsigned n,uint8_t *out) {
-    if(n<99 || n>1024 || (m[0]!=1 && m[0]!=2) || m[1]!=3 || be(m+2)!=n-4 ||
+    if(n<99 || n>1024 || (m[0]<1 || m[0]>3) || m[1]!=3 || be(m+2)!=n-4 ||
        m[4]!=2 || be(m+97)!=n-99 || be(m+7)!=16) return 0;
     unsigned flags=be(m+5);
     uint64_t rc=0;
     for(unsigned i=9;i<17;i++) rc=(rc<<8)|m[i];
     if(k->started && rc<k->replay) return 0;
-    int first=flags==0x008a;
+    unsigned ver=k->sae?0:2;
+    int first=flags==(0x88|ver);
     if(first) {
         if(k->installed || (k->started && !equal(k->anonce,m+17,32))) return 0;
         if(!k->started) {
@@ -176,7 +246,7 @@ static int handshake(Keys *k,const uint8_t *mac,const uint8_t *ap,const uint8_t 
             k->started=1;
         }
     } else {
-        if(flags!=0x13ca || !k->started || (!k->installed && rc<=k->replay) ||
+        if(flags!=(0x13c8|ver) || !k->started || (!k->installed && rc<=k->replay) ||
            !equal(m+17,k->anonce,32)) return 0;
         uint8_t received[16], tag[16];
         memcpy(received,m+81,16);
@@ -190,15 +260,15 @@ static int handshake(Keys *k,const uint8_t *mac,const uint8_t *ap,const uint8_t 
         }
     }
     k->replay=rc;
-    unsigned len=first?sizeof rsn_ie:0;
+    unsigned len=first?(k->sae?28+3*k->h2e:sizeof rsn_ie):0;
     memset(out,0,99+len);
     out[0]=m[0]; out[1]=3; putbe(out+2,95+len); out[4]=2;
-    putbe(out+5,first?0x10a:0x30a);
+    putbe(out+5,(first?0x108:0x308)|ver);
     memcpy(out+9,m+9,8);
     if(first) {
         memcpy(out+17,k->snonce,32);
         putbe(out+97,len);
-        memcpy(out+99,rsn_ie,len);
+        memcpy(out+99,k->sae?sae_ie:rsn_ie,len);
     }
     mic(k,out,99+len,out+81);
     return first?2:4;
@@ -208,6 +278,8 @@ static int handshake(Keys *k,const uint8_t *mac,const uint8_t *ap,const uint8_t 
 static int ccmp(Keys *k,uint8_t *f,unsigned hdr,unsigned n,int encrypt) {
     uint8_t *iv=f+hdr, aad[24], nonce_bytes[13];
     unsigned group=(f[4]&1), tid=hdr==26?(f[24]&15):16;
+    int mgmt=!(f[0]&12);
+    if(mgmt) tid=17;
     uint64_t pn;
     if(!k->installed || n<hdr+16) return 0;
     if(encrypt) {
@@ -219,10 +291,10 @@ static int ccmp(Keys *k,uint8_t *f,unsigned hdr,unsigned n,int encrypt) {
         pn=le(iv)|(number(iv+4,4)<<16);
         if(pn<=k->rx[group][tid]) return 0;
     }
-    nonce_bytes[0]=tid&15;
+    nonce_bytes[0]=mgmt?16:tid&15;
     memcpy(nonce_bytes+1,f+10,6);
     for(unsigned i=0;i<6;i++) nonce_bytes[7+i]=pn>>(40-8*i);
-    aad[0]=f[0]&0x8f; aad[1]=f[1]&0xc7;
+    aad[0]=mgmt?f[0]:f[0]&0x8f; aad[1]=f[1]&0xc7;
     memcpy(aad+2,f+4,18);
     aad[20]=f[22]&15; aad[21]=0; aad[22]=tid&15; aad[23]=0;
     br_aes_ct64_ctrcbc_keys aes;

@@ -4,7 +4,7 @@
 
 ### Latitude 5480 input and desktop
 
-Use the [single-partition USB image](https://tezznative.org/download/tezzos/0.1.21/tezzos-usb.img) for this test. The UEFI loader contains the same TEZZ KERNAL as the ISO. It does not need to open a separate kernel file on the USB. It prefers the console display, preserves compatible panel modes and tries lower resolutions in recovery. The 0.1.21 images are unsigned.
+Use the [single-partition USB image](https://tezznative.org/download/tezzos/0.1.22/tezzos-usb.img) for this test. The UEFI loader contains the same TEZZ KERNAL as the ISO. It does not need to open a separate kernel file on the USB. It prefers the console display, preserves compatible panel modes and tries lower resolutions in recovery. The 0.1.22 images are unsigned.
 
 ### Android USB tethering
 
@@ -35,7 +35,7 @@ Retry code `-6` means selection was deferred before the write. Codes `-7`, `-8` 
 
 The percentage uses remaining capacity divided by the last full capacity. The driver checks repeated readings, voltage and consistency with the SMBIOS design energy. If the charge stays unknown, run `battery` again after 30 seconds and record the retry code, sample slot and any raw values. Code `-11` at slot 16 now indicates inconsistent full-capacity samples.
 
-### 0.1.21 network retest
+### 0.1.22 network retest
 
 The Latitude 5480 on 0.1.20 collected 17 calibration records, read 38 channels and found six networks. The driver stopped on Intel notification `0xC9` during stage 20. It displayed results after releasing the radio, so the listed networks could no longer be selected. The [scan service](../lib/iwl_service.tn) now queues a region update until the passive scan finishes. A later update pauses selection while the [station](../drivers/wifi.c) requests the new profile. Each reply is checked against board and radio limits. See the [Intel notification format](https://codebrowser.dev/linux/linux/drivers/net/wireless/intel/iwlwifi/fw/api/nvm-reg.h.html#405) and [iwlwifi handling](https://codebrowser.dev/linux/linux/drivers/net/wireless/intel/iwlwifi/mvm/nvm.c.html#591).
 
@@ -180,17 +180,19 @@ The [NVM read](https://github.com/torvalds/linux/blob/v6.6/drivers/net/wireless/
 | 19, 20 | [Passive scan](https://github.com/torvalds/linux/blob/v6.12/drivers/net/wireless/intel/iwlwifi/fw/api/scan.h) configuration and request |
 | 21, 25 | Wait for completion and apply pending region changes before enabling selection |
 
-Test in normal mode with a nearby open or WPA2 Personal (AES-CCMP) test network. Use a temporary test password. The station implementation is experimental.
+Test in normal mode with a nearby open, WPA2 Personal or WPA3 Personal (AES-CCMP) test network. Use a temporary test password. The station implementation is experimental.
 
 1. Select the network within three minutes of scan completion. Use **Next** or **Prev** for additional results. The wheel, arrow keys, Page Up, Page Down and Enter also work. Select a **Scan only** entry to see whether its channel or security prevents a join.
-2. For WPA2 Personal, type 8 to 63 printable ASCII characters in the masked field. Click **Connect** or press **Enter**. **Back** or **Esc** clears the entry. An open network requires confirmation without a password.
+2. Enter 8 to 63 printable ASCII characters for WPA2 Personal or 1 to 63 for WPA3 Personal in the masked field. Click **Connect** or press **Enter**. **Back** or **Esc** clears the entry. An open network requires confirmation without a password.
 3. Wait for **Connected** and an IPv4 address. Select **Disconnect** to release the radio. If the connection fails, record the message and the outputs of `wifi` and `net` without including any password.
 
 For a Terminal test, use `wifi scan`, wait for `wifi` to show selectable results, then run `wifi join N` with the listed number. Type a password only at the hidden prompt. Run `wifi off` to disconnect.
 
-The driver uses a single 20 MHz channel. Hidden networks, WPA3-only, enterprise authentication, required protected management frames, roaming, key rotation and saved profiles are unsupported. A key change or link loss may require another scan and join.
+When the Intel adapter replies to a reservation request, the [station](../drivers/wifi.c) waits for a [start notification](https://codebrowser.dev/linux/linux/drivers/net/wireless/intel/iwlwifi/fw/api/time-event.h.html#238) for the same event and MAC context. A missing or refused start triggers a bounded retry. Include the `Channel attempt` line from `wifi` when reporting a failure.
 
-`scratch/test_iwl_transport.ps1` and `scratch/test_iwl_scan.tn` cover simulated calibration, region changes, scan and beacon handling. `python scratch/test_wifi_station.py` uses a simulated access point for open association, WPA2 handshake, encrypted traffic, replay rejection and link loss. Physical region refresh, association and DHCP need a Latitude retest. QEMU has no 8265 radio in this suite.
+The driver uses a single 20 MHz channel. WPA3 Personal uses [SAE](../drivers/wifi_sae.h) group 19 with hunting and pecking or hash-to-element, CCMP-128 and protected management frames with BIP-CMAC-128. When a network offers both PSK and SAE, TEZZOS chooses SAE and does not fall back after a failed handshake. The implementation is experimental and has not had an independent security review. Hidden networks, enterprise authentication, WPA2 with mandatory management protection, other SAE groups, password identifiers, roaming, key rotation and saved profiles are unsupported. A key change or link loss may require another scan and join.
+
+`scratch/test_iwl_transport.ps1` and `scratch/test_iwl_scan.tn` cover simulated calibration, region changes, scan and beacon handling. `python scratch/test_wifi_station.py --dhcp` uses a simulated access point for channel reservations, open association, WPA2 and WPA3 handshakes, protected management frames, encrypted DHCP, replay rejection and link loss. Association and DHCP need a Latitude retest. QEMU has no 8265 radio in this suite.
 
 ### Reading the input counters
 
@@ -213,7 +215,7 @@ Repeat these checks on the Latitude or the previous i5-6300U laptop. No serial c
 4. Press F6. If a lease is present, select Ethernet with Tab, then press Enter to disable and again to re-enable it. Close with Esc. Check whether the IP address, gateway and DNS reappear. Open Browser with F5, press Enter to load the default HTTPS page and immediately switch back to Notes to check typing.
 5. Try moving a window in outline and live modes. Leave the activity light on for freeze reports. Record the mode, input device, last action and whether the clock advances.
 
-The Intel 8265/8275 (8086:24FD) path identifies the controller and checks the bundled firmware container. The physical INIT test passed on the Latitude. Discovery and joining still need a physical test. Linux kernel modules depend on Linux kernel interfaces. Copying a module into the ISO cannot supply those interfaces.
+The Intel 8265/8275 (8086:24FD) path identifies the controller and checks the bundled firmware container. The Latitude completed INIT and discovered nearby networks. Joining still needs a physical test. Linux kernel modules depend on Linux kernel interfaces. Copying a module into the ISO cannot supply those interfaces.
 
 The image contains the unmodified [Intel API 36 firmware](https://gitlab.com/kernel-firmware/linux-firmware/-/raw/main/intel/iwlwifi/iwlwifi-8265-36.ucode) and [Intel redistribution notice](../vendor/intel/LICENCE.iwlwifi-firmware). The firmware SHA-256 is `1336afcd028ed094d1fe33893c84c273bb5711be52970040344a75a12f276d56`.
 
@@ -272,7 +274,7 @@ The following QEMU measurements include capture overhead. Each set uses 24 keyst
 | 0.1.5 | 15.74 / 26.52 ms | 16.00 / 32.02 ms |
 | 0.1.6 | 15.55 / 28.42 ms | 15.79 / 28.42 ms |
 
-The [release record](https://tezznative.org/download/tezzos/0.1.21/release.json) separates the x64 ISO and USB checks. QEMU emulates the display and network interface. A successful run does not establish that the Latitude panel, firmware, I219 or Intel 8265 works. The current desktop still composites in software, and all built-in apps share kernel privileges.
+The [release record](https://tezznative.org/download/tezzos/0.1.22/release.json) separates the x64 ISO and USB checks. QEMU emulates the display and network interface. A successful run does not establish that the Latitude panel, firmware, I219 or Intel 8265 works. The current desktop still composites in software, and all built-in apps share kernel privileges.
 
 With QEMU VGA requesting 1366 × 768, OVMF reported a pitch of 5464 bytes but the captured display was 1360 pixels wide. That combination produced diagonal bands. The loader now prefers an aligned alternative when available. The same QEMU test selected 1280 × 800 and showed readable Terminal output with COM1 disabled. This is one reproducible display fault. The cause of the original physical black screen remains unconfirmed.
 

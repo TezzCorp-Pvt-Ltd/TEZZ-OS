@@ -3,6 +3,7 @@
 #include <assert.h>
 #define WIFI_TEST
 #include "../drivers/wifi.c"
+#include "wifi_sae_vectors.h"
 
 static const uint8_t mac[]={2,0,0,0,0,1}, ap[]={2,0,0,0,0,2};
 static uint8_t beacon[96], packet[1600], sent[1600];
@@ -33,6 +34,11 @@ int64_t iwl_transport__send(int64_t t,int64_t op,const void *p,int64_t n) {
     assert(!cmd && t==now && p && n>0);
     cmd=op;
     if(op==0x128) assert(n==148);
+    if(op==0x129) {
+        const uint8_t *q=p;
+        assert(n==36 && number(q+4,4)==1 && !number(q+8,4));
+        assert(number(q+28,4)==(time_attempts==1?1000:500) && le(q+34)==0x803);
+    }
     if(op==0x1c8) assert(n==28 && number(p,4)==0x5494e);
     return 0;
 }
@@ -50,7 +56,11 @@ static void ack(unsigned op) {
     assert(cmd==(op|0x100));
     cmd=0;
     event=2; bytes=4;
-    put32(packet,op==0x18 || op==0x29);
+    put32(packet,op==0x18);
+    if(op==0x29) {
+        bytes=16; memset(packet,0,16);
+        put32(packet+8,41+w.time_tries);
+    }
     step();
 }
 static void complete(void) {
@@ -75,6 +85,10 @@ static void associate(int secure) {
     memcpy(beacon+36,"\x00\x04IEEE\x05\x04\x00\x01\x00\x00",12);
     memcpy(beacon+48,rsn_ie,sizeof rsn_ie);
     beacon_len=48+(secure?sizeof rsn_ie:0);
+    if(secure==2) {
+        memcpy(beacon+48,sae_ie,sizeof sae_ie);
+        beacon_len=48+sizeof sae_ie;
+    }
     assert(tezz_station_kind(1)<0 && tezz_station_kind(0)==secure);
     id=0xc9; event=1; bytes=4; put32(packet,0x5494e); step();
     assert(w.phase==REGION && tezz_station_kind(0)<0);
@@ -83,20 +97,65 @@ static void associate(int secure) {
     if(secure) {
         beacon[68]=64;
         assert(tezz_station_kind(0)<0);
-        beacon[68]=0;
+        beacon[68]=secure==2?192:0;
         assert(tezz_station_join(0,NULL,0)<0);
     }
     assert(!tezz_station_join(0,(const uint8_t *)"password",secure?8:0));
-    for(int i=0;i<(secure?64:1);i++) step();
+    for(int i=0;i<(secure==1?64:1);i++) step();
     ack(8); ack(0x28); ack(0x2b); ack(0x1d); ack(0x18); ack(0x29);
     now+=10; step();
-    assert(sent_len==30 && sent[0]==0xb0); complete();
+    assert(!sent_len && w.phase==PROTECT);
+    bytes=24; id=0x2a; event=1; memset(packet,0,24);
+    put32(packet+8,7); put32(packet+16,1); put32(packet+20,1); step();
+    assert(!sent_len && w.phase==PROTECT);
+    if(!secure) {
+        put32(packet+8,42); put32(packet+20,0); event=1; step();
+        assert(!sent_len && !cmd);
+        now+=55; step(); ack(0x29);
+        assert(!sent_len && time_attempts==2);
+    }
+    bytes=24; id=0x2a; event=1; memset(packet,0,24);
+    put32(packet+8,w.time_uid); put32(packet+16,1); put32(packet+20,1); step();
+    assert(sent_len==(secure==2?128:30) && sent[0]==0xb0);
+    if(secure==2) {
+        assert(le(sent+24)==3 && le(sent+26)==1 && le(sent+28)==126 && le(sent+30)==19);
+        assert(equal(w.sae.pwe+1,h2e_pwe,64));
+    }
+    complete();
+    if(secure==1) {
+        id=0x2a; event=1; bytes=24; memset(packet,0,24);
+        put32(packet+8,w.time_uid); put32(packet+16,2); put32(packet+20,1); step();
+        assert(w.phase==PROTECT && !sent_len);
+        ack(0x29);
+        memset(packet,0,24); bytes=24; event=1;
+        put32(packet+8,w.time_uid); put32(packet+16,1); put32(packet+20,1); step();
+        assert(sent_len==30 && sent[0]==0xb0); complete();
+    }
     id=0xc0; event=1; bytes=68; put16(packet+22,6); step();
     inject(beacon,beacon_len);
-    uint8_t mgmt[30]={0xb0};
+    uint8_t mgmt[128]={0xb0};
     memcpy(mgmt+4,mac,6); memcpy(mgmt+10,ap,6); memcpy(mgmt+16,ap,6);
-    mgmt[26]=2;
-    inject(mgmt,30);
+    if(secure==2) {
+        mgmt[24]=3; mgmt[26]=1; mgmt[28]=126; mgmt[30]=19;
+        mgmt[28]=76;
+        memcpy(mgmt+32,"\xff\x03\x5d\x01\x02",5);
+        inject(mgmt,37);
+        assert(sent_len==133 && equal(sent+128,mgmt+32,5));
+        complete();
+        mgmt[28]=126;
+        memcpy(mgmt+32,ap_commit,96);
+        inject(mgmt,128);
+        assert(sent_len==64 && le(sent+26)==2 && equal(sent+32,sta_confirm,32));
+        complete();
+        mgmt[26]=2; mgmt[28]=0; mgmt[30]=1;
+        memcpy(mgmt+32,ap_confirm,32);
+        inject(mgmt,64);
+        assert(sent_len>=sizeof sae_ie && equal(sent+sent_len-sizeof sae_ie,sae_ie,sizeof sae_ie));
+        mgmt[24]=0;
+    } else {
+        mgmt[26]=2;
+        inject(mgmt,30);
+    }
     assert(sent_len>30 && !sent[0]); complete();
     mgmt[0]=0x10; mgmt[26]=0; mgmt[28]=7;
     inject(mgmt,30);
@@ -156,6 +215,60 @@ static void eapol(const uint8_t *p,unsigned n) {
     memcpy(f+24,snap,6); putbe(f+30,0x888e); memcpy(f+32,p,n);
     inject(f,32+n);
 }
+#ifdef WIFI_DHCP
+/* Run the desktop's bare_net DHCP client against a synthetic AP. Exercise
+ * the actual station TX queue and RX decapsulation in both directions. */
+extern int run_dhcp(void);
+static Keys peer_keys;
+static unsigned requests;
+int tezz_nic_start(void) { return link!=NULL; }
+int tezz_nic_link_up(void) { return tezz_station_connected(); }
+void tezz_nic_mac(uint8_t *p) { memcpy(p,mac,6); }
+int tezz_nic_recv(uint8_t *p,unsigned n) { return link->recv(p,n); }
+void tezz_tls_end(void) {}
+int tezz_tls_feed(void *a,unsigned b,void *c,unsigned d) { return -1; }
+int tezz_tls_output(void *a,unsigned b) { return -1; }
+int tezz_tls_closed(void) { return 1; }
+int tezz_nic_send(uint8_t *p,unsigned n) {
+    assert(!link->send(p,n));
+    step();
+    assert(sent_len==n+34 && sent[1]==0x41 && ccmp(&peer_keys,sent,24,sent_len,0));
+    assert(equal(sent+38,p+12,n-12));
+    if(n!=342 || be(p+34)!=68) { complete(); return 0; }
+    uint8_t f[376];
+    memcpy(f,sent,sizeof f);
+    complete();
+    f[1]=0x42;
+    memcpy(f+4,mac,6); memcpy(f+10,ap,6); memcpy(f+16,ap,6);
+    uint8_t *ip=f+40,*udp=ip+20,*boot=udp+8;
+    assert(boot[242]==(requests?3:1));
+    ip[12]=10; ip[15]=1;
+    putbe(ip+10,0);
+    unsigned sum=0;
+    for(unsigned i=0;i<20;i+=2) sum+=be(ip+i);
+    while(sum>>16) sum=(sum&65535)+(sum>>16);
+    putbe(ip+10,~sum);
+    putbe(udp,67); putbe(udp+2,68); putbe(udp+6,0);
+    boot[0]=2; boot[16]=10; boot[19]=2;
+    uint8_t opts[]={53,1,2,54,4,10,0,0,1,1,4,255,255,255,0,
+                    3,4,10,0,0,1,6,4,10,0,0,1,255};
+    if(requests++) opts[2]=5;
+    memcpy(boot+240,opts,sizeof opts);
+    assert(ccmp(&peer_keys,f,24,sizeof f,1));
+    inject(f,sizeof f);
+    return 0;
+}
+static void lease(void) {
+    requests=0;
+    peer_keys=w.k;
+    memset(peer_keys.rx,0,sizeof peer_keys.rx);
+    peer_keys.tx=w.k.rx[0][16];
+    assert(!run_dhcp() && requests==2);
+    puts("Encrypted DHCP discovery, offer, request and lease passed");
+}
+#else
+static void lease(void) {}
+#endif
 int main(void) {
     associate(0);
     assert(link && tezz_station_connected());
@@ -184,9 +297,73 @@ int main(void) {
     assert(link->recv(eth,64)==64 && equal(eth,mac,6) && equal(eth+6,ap,6));
     inject(inbound,sizeof inbound);
     assert(!link->recv(eth,64));
+    lease();
     now+=16000;
     assert(tezz_station_step(now)<0);
     tezz_station_close();
     assert(!link && !w.k.installed && !w.k.tx);
-    puts("Intel station / open and WPA2 association, handshake, CCMP, replay, link loss passed");
+    associate(2);
+    eapol(sae_m1,sizeof sae_m1);
+    assert(sent_len==32+sizeof sae_m2 && equal(sent+32,sae_m2,sizeof sae_m2));
+    complete();
+    eapol(sae_m3,sizeof sae_m3);
+    assert(!link && sent_len==32+sizeof sae_m4 && equal(sent+32,sae_m4,sizeof sae_m4));
+    /* No DHCP before firmware reports delivery of the final key frame. */
+    sent_len=0; id=0x1c; event=1; bytes=40;
+    packet[0]=1; packet[36]=0x83; step();
+    assert(!link && !tezz_station_connected());
+    eapol(sae_m3,sizeof sae_m3);
+    assert(sent_len==32+sizeof sae_m4 && equal(sent+32,sae_m4,sizeof sae_m4));
+    complete();
+    assert(link && w.k.installed && w.k.igtk_id==4);
+    inject(sa_query,sizeof sa_query);
+    assert(sent_len==44 && sent[0]==0xd0 && sent[1]==64);
+    complete();
+    inject(sa_query,sizeof sa_query);
+    assert(!sent_len);
+    inject(sae_inbound,sizeof sae_inbound);
+    assert(link->recv(eth,64)==64);
+    lease();
+    inject(signed_disconnect,26);
+    assert(tezz_station_connected());
+    uint8_t bad[sizeof signed_disconnect];
+    memcpy(bad,signed_disconnect,sizeof bad); bad[30]^=1;
+    inject(bad,sizeof bad);
+    assert(tezz_station_connected() && !w.k.ipn);
+    memcpy(bad,signed_disconnect,sizeof bad);
+    receive(bad,sizeof bad);
+    assert(w.phase==FAILED && w.k.ipn==1);
+    tezz_station_close();
+    Sae s={0};
+    assert(sae_prepare(&s,mac,ap,(const uint8_t *)"IEEE",4,(const uint8_t *)"password",8,0));
+    assert(equal(s.pwe+1,legacy_pwe,64));
+    assert(!sae_peer(&s,s.local,w.k.pmk));
+    assert(!sae_peer(&s,(uint8_t[96]){[31]=5},w.k.pmk));
+    /* A valid peer commit alone cannot authenticate a different password. */
+    assert(sae_peer(&s,ap_commit,w.k.pmk));
+    w.phase=AUTH; w.sae=s; w.sae.confirm=1;
+    uint8_t wrong[64]={0};
+    wrong[26]=2; wrong[30]=1;
+    memcpy(wrong+32,ap_confirm,32);
+    sae_receive(wrong,sizeof wrong);
+    assert(w.phase==FAILED && !link && !sent_len);
+    tezz_station_close();
+    uint8_t mixed[26];
+    memcpy(mixed,rsn_ie,20); mixed[14]=2;
+    memcpy(mixed+20,sae_ie+16,6);
+    assert(security(mixed+2,24)==2);
+    mixed[24]=0;
+    assert(security(mixed+2,24)<0);
+    tezz_station_open(now);
+    assert(!protect());
+    for(int i=1;i<=3;i++) {
+        ack(0x29);
+        now+=751;
+        if(i==3) assert(tezz_station_step(now)<0);
+        else { step(); now+=101; step(); }
+        assert(!link && !sent_len);
+    }
+    assert(time_attempts==3 && w.phase==FAILED);
+    tezz_station_close();
+    puts("Intel station / channel grants, open, WPA2, WPA3 SAE, PMF, CCMP, replay and link loss passed");
 }

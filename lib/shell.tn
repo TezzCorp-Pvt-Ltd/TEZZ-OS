@@ -272,7 +272,7 @@ fn _redraw_input() -> int:
 
 fn _print_prompt() -> int:
   if wifi_selection > 0:
-    vga.print("WPA2 password (hidden, Ctrl+C cancels) > ")
+    vga.print("Wi-Fi password (hidden, Ctrl+C cancels) > ")
     ret 0
   vga.set_color(COLOR_LIGHT_CYAN, COLOR_BLACK)
   vga.print("tezz:")
@@ -641,12 +641,12 @@ fn _cmd_version() -> int:
   vga.set_color(COLOR_WHITE, COLOR_BLACK)
   vga.print(" version ")
   vga.set_color(COLOR_LIGHT_GREEN, COLOR_BLACK)
-  vga.print("0.1.21")
+  vga.print("0.1.22")
   vga.print("\n")
   vga.set_color(g_fg, g_bg)
   vga.print("  Architecture : x86_64\n")
   vga.print("  Built with   : TezzNative v1.0.0\n")
-  vga.print("  Kernel       : TEZZ KERNAL v0.1.21\n")
+  vga.print("  Kernel       : TEZZ KERNAL v0.1.22\n")
   vga.print("  Boot         : ")
   vga.print(boot_status.name())
   vga.print("\n")
@@ -800,14 +800,14 @@ fn _cmd_neofetch() -> int:
   vga.set_color(COLOR_WHITE, COLOR_BLACK)
   vga.print("   OS: ")
   vga.set_color(COLOR_LIGHT_GREEN, COLOR_BLACK)
-  vga.print("TEZZOS 0.1.21\n")
+  vga.print("TEZZOS 0.1.22\n")
 
   vga.set_color(COLOR_LIGHT_CYAN, COLOR_BLACK)
   vga.print("  ╚══██╔══╝██╔════╝╚══███╔╝╚══███╔╝")
   vga.set_color(COLOR_WHITE, COLOR_BLACK)
   vga.print("   Kernel: ")
   vga.set_color(COLOR_LIGHT_GREEN, COLOR_BLACK)
-  vga.print("TEZZ KERNAL v0.1.21\n")
+  vga.print("TEZZ KERNAL v0.1.22\n")
 
   vga.set_color(COLOR_LIGHT_CYAN, COLOR_BLACK)
   vga.print("     ██║   █████╗    ███╔╝   ███╔╝ ")
@@ -1912,9 +1912,9 @@ fn _password_key(kc:int,mods:int) -> int:
   else if kc == KEY_ENTER:
     vga.print("\n")
     unsafe:
-      if wifi_generation == tezz_station_generation() && wifi_len >= 8 && wifi_len <= 63 && tezz_station_join(wifi_selection-1,(&wifi_secret[0]) as int,wifi_len) == 0:
+      if wifi_generation == tezz_station_generation() && wifi_len > 0 && wifi_len <= 63 && tezz_station_join(wifi_selection-1,(&wifi_secret[0]) as int,wifi_len) == 0:
         vga.print("Join requested. Run wifi and net for status.\n")
-      else: vga.print("Join unavailable. Check scan and 8-63 character password.\n")
+      else: vga.print("Join unavailable. Check scan and password length.\n")
   else:
     unsafe:
       if kc == KEY_BACKSPACE && wifi_len > 0:
@@ -1948,7 +1948,7 @@ fn _cmd_wifi(command:str, argument:str) -> int:
       vga.print("Use wifi join N with a listed network number.\n")
       ret 1
     kind:int = tezz_station_kind(num-1)
-    if kind == 1:
+    if kind > 0:
       _clear_secret()
       wifi_generation = tezz_station_generation()
       wifi_selection = num
@@ -1956,7 +1956,7 @@ fn _cmd_wifi(command:str, argument:str) -> int:
     if kind == 0 && tezz_station_join(num-1,0,0) == 0:
       vga.print("Joining open Wi-Fi. Run wifi and net for status.\n")
       ret 0
-    vga.print("Unavailable. Select an allowed open or WPA2 Personal AES network.\n")
+    vga.print("Unavailable. Select an allowed open, WPA2 or WPA3 Personal AES network.\n")
     ret 1
   if _str_eq(command, "scan") != 0:
     if g_windowed == 0:

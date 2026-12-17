@@ -184,6 +184,9 @@ static let scan_stage:int
 static let scan_wait:int
 static let scan_done:bool
 
+fn station_detail(field:int) -> int:
+  if scan_done: ret tezz_station_info(field)
+  ret 0
 fn scan_command() -> int:
   if scan_done && tezz_station_info(0) > 0: ret tezz_station_info(0)
   ret iwl_service.sent()
