@@ -49,7 +49,7 @@ for source in "$out/desktop.c" desktop/platform.c desktop/typography.c drivers/x
     "$clang" "${common[@]}" "${flags[@]}" -c "$source" -o "$object"
     objects+=("$object")
 done
-for source in drivers/https.c vendor/bearssl/src/*/*.c; do
+for source in drivers/https.c drivers/wifi.c vendor/bearssl/src/*/*.c; do
     name=${source##*/}
     object=$out/tls-${name%.c}.o
     "$clang" "${common[@]}" -Os -fno-builtin -Idrivers/tls-include -Ivendor/bearssl/inc \

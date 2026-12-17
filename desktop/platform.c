@@ -407,6 +407,24 @@ const char *tezz_net_gw_str(void) { static char b[20]; fmt_ip((uint32_t)tezz_net
 const char *tezz_net_dns_str(void) { static char b[20]; fmt_ip((uint32_t)tezz_net_info(3), b); return b; }
 const char *tezz_net_adapter(void) { return tezz_net_adapter_name(); }
 const char *tezz_net_pci_str(void) { static char b[12]; fmt_pci((uint32_t)tezz_net_info(7), b); return b; }
+extern int64_t tezz_station_online(void);
+const char *TEZZ_ABI tezz_station_address(int64_t field, const uint8_t *mac) {
+    if (field == 0 && mac) {
+        static const char hex[] = "0123456789ABCDEF";
+        static char out[18];
+        for (int i = 0; i < 6; ++i) {
+            out[3*i] = hex[mac[i] >> 4];
+            out[3*i+1] = hex[mac[i] & 15];
+            out[3*i+2] = i == 5 ? 0 : ':';
+        }
+        return out;
+    }
+    if (!tezz_station_online() || tezz_link() != 3) return "";
+    if (field == 1) return tezz_net_ip_str();
+    if (field == 2) return tezz_net_gw_str();
+    if (field == 3) return tezz_net_dns_str();
+    return "";
+}
 int64_t tezz_wifi_present(void) { return tezz_wifi_info(0); }
 extern const char *TEZZ_ABI wireless__wifi_status(void);
 extern int64_t TEZZ_ABI wireless__radio_step(int64_t);

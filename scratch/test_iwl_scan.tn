@@ -17,7 +17,7 @@ fn command_test() -> int:
   // Only valid NVM slots within the supported channel ranges are used.
   iwl_scan.set16(p,1)
   iwl_scan.set16(p+26,1)
-  iwl_scan.set16(p+28,1)
+  iwl_scan.set16(p+28,0x109)
   iwl_scan.set16(p+44,1)
   iwl_scan.set16(p+60,1)
   iwl_scan.set16(p+92,1)
@@ -91,6 +91,8 @@ fn frame_test() -> int:
   if iwl_scan.mpdu(p,50) != 0: ret 22
   iwl_scan.set16(p+46,3)
   if iwl_scan.mpdu(p,49) != 0 || iwl_scan.mpdu(p,50) != 1: ret 23
+  if iwl_scan.join_channel(0) != 36 || iwl_scan.beacon_size(0) != 42: ret 41
+  if iwl_scan.word(iwl_scan.beacon(0)+40) != 0x741b: ret 42
   if iwl_scan.count() != 1 || iwl_scan.info(0,0) != 36 || iwl_scan.info(0,1) != -47 || iwl_scan.info(0,2) != 1: ret 24
   unsafe:
     text:*u8 = iwl_scan.name(0) as *u8

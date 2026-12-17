@@ -25,6 +25,7 @@ extern fn tezz_net_gw_str() -> str
 extern fn tezz_net_dns_str() -> str
 extern fn tezz_net_adapter() -> str
 extern fn tezz_net_pci_str() -> str
+extern fn tezz_station_online() -> int
 extern fn tezz_wifi_present() -> int
 extern fn tezz_wifi_phase() -> int
 extern fn tezz_wifi_request(stop:int) -> int
@@ -768,6 +769,7 @@ fn desktop_paint(desktop:*Desktop, clip:*TzRect) -> int:
                 if desktop[0].phone == 1:
                     if !bare_net.is_enabled(): link = "USB ready"
                     else if desktop[0].link == 3: link = "USB online"
+                if tezz_station_online() != 0 && desktop[0].link == 3: link = "Wi-Fi"
                 if _text_c(screen,clip,width-256,top+16,link,0xF4FAFF,12) < 0: ret -1
                 hb_color:int = 0x2D425E
                 if desktop[0].blink && !desktop[0].quiet: hb_color = 0x59D6FF
@@ -836,6 +838,7 @@ fn desktop_paint(desktop:*Desktop, clip:*TzRect) -> int:
             if _panel(screen,clip,TzRect{x:pop.x+12,y:pop.y+142,w:320,h:124},0x426689,0x1D3048) < 0: ret -1
             medium:str = "Ethernet"
             if desktop[0].phone == 1: medium = "USB tether"
+            if tezz_station_online() != 0: medium = "Wi-Fi"
             if _text_c(screen,clip,pop.x+22,pop.y+150,medium,0x8CE6CD,14) < 0: ret -1
             if desktop[0].phone != 1 && _text_c(screen,clip,pop.x+244,pop.y+151,tezz_net_pci_str(),0xBACBDC,12) < 0: ret -1
             if _text_c(screen,clip,pop.x+22,pop.y+174,tezz_net_adapter(),0xF4FAFF,13) < 0: ret -1
@@ -866,6 +869,11 @@ fn desktop_paint(desktop:*Desktop, clip:*TzRect) -> int:
                 action = "Cancel wait"
             else if netstate[8] < 0 && desktop[0].phone != 1 && desktop[0].link != 3:
                 eth_state = "USB wait expired. Check usb in Terminal."
+            if tezz_station_online() != 0:
+                action = "Disable Wi-Fi"
+                if !bare_net.is_enabled():
+                    action = "Enable Wi-Fi"
+                    eth_state = "Wi-Fi network is off"
             if tezz_recovery() != 0: action = "Safe mode"
             if desktop[0].link == 3 && bare_net.is_enabled():
                 if _text_c(screen,clip,pop.x+22,pop.y+196,"IP",0xBACBDC,12) < 0: ret -1

@@ -77,6 +77,7 @@ fn reply(id:int) -> int:
     if iwl_io.word(291,2) != 0: ret -1
     iwl_io.emit(rx,0,4,(idx<<16)|wire,0)
   else if id == 8:
+    if iwl_io.word(291,3) != 1: ret -1
     if iwl_io.word(291,6) != 0x101 || iwl_io.word(291,7) != 1 || iwl_io.word(291,8) != 0x1404: ret -1
     iwl_io.emit(rx,0,8,(idx<<16)|id,1)
   else if id == 0x98 || id == 0x6a:
@@ -97,8 +98,19 @@ fn run() -> int:
   if iwl_scan.frequency_count() != 2: ret 4
   iwl_io.emit(rx,0,12,0x8000006b,0x40001)
   iwl_io.emit(rx,64,12,0x8000006b,0x40002)
+  iwl_io.emit(rx,128,16,0x8000006b,0x80005)
+  p1:int = iwl_io.cpu_ptr(0x100000+(3+rx)*4096)
+  iwl_scan.set16(p1+140,24)
+  rx += 1
+  iwl_io.emit(rx,0,4092,0x8000006b,0xff40004)
+  iwl_scan.set16(p1+4096+12,9)
+  iwl_scan.set32(p1+8192-4,0x76543210)
+  rx += 1
+  iwl_io.emit(rx,0,12,0x8000006b,0x40004)
+  iwl_io.emit(rx,64,12,0x8000006b,0x40004)
+  iwl_scan.set32(p1+8192+76,0x12340000)
   iwl_io.emit(rx,128,4,0x80000004,0)
-  if iwl_service.poll(10) != 1 || iwl_service.groups() != 2: ret 5
+  if iwl_service.poll(10) != 1 || iwl_service.groups() != 5: ret 5
   iwl_service.stop()
   if no_override:
     if iwl_scan.has_address(): ret 43
@@ -109,6 +121,9 @@ fn run() -> int:
   if reply(0x14f) != 0 || reply(0x98) != 0: ret 8
   if iwl_io.word(291,2) != 0x40001 || reply(0x6c) != 0: ret 9
   if iwl_io.word(291,2) != 0x40002 || reply(0x6c) != 0: ret 10
+  if iwl_io.word(291,3) != 0x12340000 || reply(0x6c) != 0: ret 58
+  if iwl_io.word(291,1) != 4088 || iwl_io.word(291,1023) != 0x76543210 || reply(0x6c) != 0: ret 59
+  if iwl_io.word(291,2) != 0x80005 || iwl_io.word(291,3) != 24 || reply(0x6c) != 0: ret 60
   if reply(0x6a) != 0 || reply(0x9b) != 0 || reply(0x500) != 0: ret 11
   if reply(0x1d) != 0 || reply(0x18) != 0: ret 12
   if old_version:
@@ -131,6 +146,9 @@ fn run() -> int:
   iwl_io.emit(rx,192,20,0x8000010f,0)
   iwl_scan.set32(p+192+4,0x10000)
   if iwl_service.poll(500) != 2 || iwl_scan.count() != 1 || iwl_scan.info(0,1) != -45: ret 15
+  if iwl_transport.frame_queue() != 0 || iwl_transport.frame(0,p+132,42,0x420a) != 0: ret 64
+  if iwl_io.word(1,0) != 0x0500001c || iwl_io.word(75,4) != 0x101054 || iwl_io.word(75,5) != 288: ret 65
+  if iwl_io.word(284,256) != 13 || iwl_io.read_csr(0x1000,0x460) != 0x501: ret 66
   iwl_service.stop()
   if !iwl_io.idle(): ret 16
   ret 0
@@ -191,6 +209,11 @@ fn nvm_test() -> int:
   ret 0
 
 fn main() -> int:
+  if regulatory_start() != 0: ret 61
+  if reply(0x88) != 0 || reply(0x88) != 0 || reply(0x88) != 0 || reply(0x88) != 0 || reply(0x98) != 0: ret 62
+  iwl_io.emit(rx,0,10,0x8000006b,0x40005)
+  if iwl_service.poll(9) != -1 || iwl_service.calibration_info(2) != 4 || iwl_service.groups() != 0: ret 63
+  iwl_service.stop()
   result:int = run()
   if result == 0: result = nvm_test()
   no_override = true

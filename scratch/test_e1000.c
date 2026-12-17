@@ -97,6 +97,13 @@ int main(void) {
     buf[0] = 42;
     assert(!tezz_nic_send(buf,64) && tezz_nic_recv(buf,64) == 64 && buf[0] == 43);
     tezz_nic_tether(NULL);
+    TezzUsbEther wifi = {{2,1,2,3,4,5},0x8086,0x24fd,usb_send,usb_recv,0};
+    tezz_nic_tether(&usb);
+    tezz_nic_wifi(&wifi);
+    assert(tezz_nic_step(1)==4 && tezz_nic_step(1)==1 && tezz_nic_did()==0x24fd);
+    tezz_nic_wifi(NULL);
+    assert(tezz_nic_step(1)==4 && tezz_nic_step(1)==1 && tezz_nic_did()==usb.product);
+    tezz_nic_tether(NULL);
     /* Detaching from the phone must not implicitly probe the onboard PCH. */
     assert(tezz_nic_step(1) == 5 && !tezz_nic_present() && tezz_nic_manual());
     assert(!allocations && !ticks && !config[1] && !device[CTRL/4]);

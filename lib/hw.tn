@@ -355,6 +355,8 @@ fn print_gpuinfo() -> int:
   vga.print("Rendering: software\n")
   ret 0
 
+extern fn tezz_station_kind(index:int) -> int
+
 fn scan_wifi() -> int:
   if wireless.radio_scan() != 0:
     print_wifi()
@@ -495,6 +497,16 @@ fn print_wifi() -> int:
     vga.print("   Channels ")
     vga.print_int(wireless.scan_channels())
     vga.print("\n")
+    if wireless.scan_command() == 0x16a || wireless.scan_command() == 0x16c:
+      vga.print("PHY DB type ")
+      vga.print_int(wireless.scan_cal(0))
+      vga.print("   Group ")
+      vga.print_int(wireless.scan_cal(1))
+      vga.print("   Data bytes ")
+      vga.print_int(wireless.scan_cal(2))
+      vga.print("   Reply bytes ")
+      vga.print_int(wireless.scan_cal(3))
+      vga.print("\n")
     if wireless.scan_command() == 0x188:
       vga.print("NVM section ")
       vga.print_int(wireless.scan_nvm(0))
@@ -513,19 +525,30 @@ fn print_wifi() -> int:
         vga.print("   Length ")
         vga.print_int(wireless.scan_nvm(4))
         vga.print("\n")
+  if wireless.wifi_is_connected() != 0:
+    vga.print("SSID  ")
+    vga.print(wireless.wifi_get_current_ssid())
+    vga.print("   MAC  ")
+    vga.print(wireless.wifi_get_mac())
+    vga.print("\n")
+    ret 0
   if wireless.scan_complete() || wireless.scan_count() > 0:
     vga.print("Access points: ")
     vga.print_int(wireless.scan_count())
-    vga.print("   Discovery only. Joining is unavailable.\n")
+    if wireless.radio_phase() == 201: vga.print("   Use wifi join N or wifi off")
+    vga.print("\n")
     i:int = 0
     while i < wireless.scan_count():
+      vga.print_int(i+1)
       vga.print("  Ch ")
       vga.print_int(wireless.scan_info(i,0))
       if wireless.scan_info(i,1) < 0:
         vga.print("  ")
         vga.print_int(wireless.scan_info(i,1))
         vga.print(" dBm")
-      if wireless.scan_info(i,2) != 0: vga.print("  Protected  ")
+      if wireless.radio_phase() == 201 && tezz_station_kind(i) < 0: vga.print("  Scan only  ")
+      else if wireless.scan_info(i,2) != 0 && wireless.radio_phase() == 201: vga.print("  WPA2/PSK   ")
+      else if wireless.scan_info(i,2) != 0: vga.print("  Protected  ")
       else: vga.print("  Open       ")
       vga.print(wireless.scan_name(i))
       vga.print("\n")

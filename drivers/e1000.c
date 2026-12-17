@@ -39,13 +39,27 @@ static uint8_t *buffers, nic_mac[6];
 static unsigned rx_head, tx_tail;
 static uint16_t nic_vid, nic_did;
 static const char *nic_label = "None";
-static const TezzUsbEther *tether;
+/* Both external links provide Ethernet frames. Keep the USB pointer
+ * current while an explicitly joined Wi-Fi station owns the stack. */
+static const TezzUsbEther *tether, *usb_link, *wifi_link;
 static int tether_changed, tether_enabled;
 
-void tezz_nic_tether(const TezzUsbEther *adapter) {
-    tether = adapter;
+static void select_link(void) {
+    const TezzUsbEther *next = wifi_link ? wifi_link : usb_link;
+    if (next == tether) return;
+    tether = next;
     tether_enabled = 0;
     tether_changed = 1;
+}
+
+void tezz_nic_tether(const TezzUsbEther *adapter) {
+    usb_link = adapter;
+    select_link();
+}
+
+void tezz_nic_wifi(const TezzUsbEther *adapter) {
+    wifi_link = adapter;
+    select_link();
 }
 
 #define REG(offset) regs[(offset) / 4]
@@ -447,7 +461,7 @@ int tezz_nic_link_up(void) {
     uint32_t status = REG(STATUS);
     return status != UINT32_MAX && (status & 2u) != 0;
 }
-const char *tezz_nic_name(void) { return tether ? (tether->ncm ? "USB tether (NCM)" : "USB tether (RNDIS)") : nic_label; }
+const char *tezz_nic_name(void) { return wifi_link ? "Intel 8265 Wi-Fi" : tether ? (tether->ncm ? "USB tether (NCM)" : "USB tether (RNDIS)") : nic_label; }
 uint16_t tezz_nic_vid(void) { return tether ? tether->vendor : nic_vid; }
 uint16_t tezz_nic_did(void) { return tether ? tether->product : nic_did; }
 

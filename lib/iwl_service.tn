@@ -8,8 +8,16 @@ static let active:bool
 static let stage:int
 static let limit:int
 static let note:str = ""
-static let calibration:[u8;65536]
-static let lengths:[int;32]
+// 4 KiB RX page minus packet and PHY DB headers. Keep slots sparse by
+// firmware group ID. Arrival order is descending on some 8265 images.
+static let calibration:[u8;524288]
+static let lengths:[int;128]
+static let db_keys:[int;128]
+static let order:[int;128]
+static let db_kind:int
+static let db_group:int
+static let db_size:int
+static let db_bytes:int
 static let db_count:int
 static let replay:int
 static let calibrated:bool
@@ -64,11 +72,10 @@ fn reset() -> int:
   nvm_limit = 2048
   need_profile = true
   note = ""
-  unsafe:
-    i:int = 0
-    while i < 32:
-      lengths[i] = 0
-      i += 1
+  db_bytes = 0
+  db_kind = 0
+  db_group = -1
+  db_size = 0
   ret iwl_scan.clear()
 
 fn stop() -> int:
@@ -92,27 +99,50 @@ fn _copy(dst:int,src:int,n:int) -> int:
       i += 1
   ret 0
 
+fn calibration_info(field:int) -> int:
+  if field == 0: ret db_kind
+  if field == 1: ret db_group
+  if field == 2: ret db_size
+  ret db_bytes
+
 fn _db(index:int) -> int:
-  unsafe: ret (&calibration[index*2048]) as int
+  unsafe: ret (&calibration[index*4096]) as int
 
 fn _save(addr:int,len:int) -> int:
-  if len < 4: ret -1
-  kind:int = iwl_scan.word(addr)
-  size:int = iwl_scan.word(addr+2)
-  if size == 0: ret 0
-  if size > len-4 || size > 2044: ret -1
-  index:int = kind-1
-  if kind == 4 || kind == 5:
-    if size < 2: ret -1
-    group:int = iwl_scan.word(addr+4)
-    if kind == 4 && group < 8: index = group+2
-    else if kind == 5 && group < 22: index = group+10
-    else: ret -1
-  else if kind != 1 && kind != 2: ret 0
+  db_bytes = len
+  db_kind = 0
+  db_group = -1
+  db_size = 0
+  if len < 4: ret _error("Short Intel calibration header")
+  db_kind = iwl_scan.word(addr)
+  db_size = iwl_scan.word(addr+2)
+  if db_size > len-4 || db_size > 4084: ret _error("Truncated Intel calibration data")
+  if db_size == 0: ret 0
+  key:int = db_kind << 16
+  if db_kind == 4 || db_kind == 5:
+    if db_size < 2: ret _error("Short Intel calibration group")
+    db_group = iwl_scan.word(addr+4)
+    key += db_group
+  else if db_kind != 1 && db_kind != 2: ret 0
+  // Sort indices instead of moving opaque firmware records. Replace
+  // repeated notifications in place, replay CFG, NCH, PAPD then TXP.
   unsafe:
-    if lengths[index] == 0: db_count += 1
-    lengths[index] = size+4
-  ret _copy(_db(index),addr,size+4)
+    pos:int = 0
+    while pos < db_count && db_keys[order[pos]] < key: pos += 1
+    index:int = db_count
+    if pos < db_count && db_keys[order[pos]] == key:
+      index = order[pos]
+    else:
+      if db_count >= 128: ret _error("Intel calibration database full")
+      i:int = db_count
+      while i > pos:
+        order[i] = order[i-1]
+        i -= 1
+      db_keys[index] = key
+      order[pos] = index
+      db_count += 1
+    lengths[index] = db_size+4
+    ret _copy(_db(index),addr,db_size+4)
 
 fn _send(now:int,cmd:int,ptr:int,size:int) -> int:
   stage_code = stage
@@ -198,10 +228,10 @@ fn _issue(now:int) -> int:
   if stage == 12:
     note = "Restoring Intel calibration"
     unsafe:
-      while replay < 32:
-        idx:int = replay
+      if replay < db_count:
+        idx:int = order[replay]
         replay += 1
-        if lengths[idx] != 0: ret _send(now,0x6c,_db(idx),lengths[idx])
+        ret _send(now,0x6c,_db(idx),lengths[idx])
     stage = 13
   if stage == 4 || stage == 13:
     note = "Configuring Intel radio"
@@ -377,7 +407,7 @@ fn poll(now:int) -> int:
       if id == 0xc9 && need_profile && stage >= 18:
         ret _error("Intel region changed / retry scan")
       if stage == 4 || stage == 5:
-        if id == 0x6b && _save(ptr,bytes) < 0: ret _error("Invalid calibration record")
+        if id == 0x6b && _save(ptr,bytes) < 0: ret -1
         if id == 4: calibrated = true
       if stage == 20 || stage == 21:
         if id == 0xc0: iwl_scan.phy(ptr,bytes)
@@ -389,7 +419,7 @@ fn poll(now:int) -> int:
     i += 1
   if stage == 5 && calibrated:
     unsafe:
-      if lengths[0] == 0 || lengths[1] == 0: ret _error("Incomplete calibration records")
+      if db_count < 2 || db_keys[order[0]] != 65536 || db_keys[order[1]] != 131072: ret _error("Incomplete calibration records")
     note = "Calibration complete"
     ret 1
   if stage == 21 && finished:

@@ -1,6 +1,9 @@
 // Intel 8265 API 36. Build one passive UMAC request. Never send probes,
 // even on channels marked active by the card. No credentials are collected.
 static let channels:[int;52]
+static let usable:[bool;52]
+static let beacons:[u8;73728]
+static let sizes:[int;32]
 static let slots:[int;52]
 static let nchan:int
 static let tx_mask:int
@@ -84,6 +87,7 @@ fn regulatory(addr:int,len:int) -> int:
       unsafe:
         channels[nchan] = ch
         slots[nchan] = i
+        usable[nchan] = (flags & 0x118) == 0x108
       nchan += 1
     i += 1
   if nchan == 0: ret -1
@@ -114,6 +118,7 @@ fn radio_sku(addr:int,len:int) -> int:
       if (bands_enabled & band) != 0:
         channels[kept] = channels[i]
         slots[kept] = slots[i]
+        usable[kept] = usable[i]
         kept += 1
       i += 1
     nchan = kept
@@ -138,9 +143,31 @@ fn current_profile(addr:int,len:int) -> int:
         if flags != 65535 && (flags & 1) != 0:
           channels[nchan] = channels[i]
           slots[nchan] = slot
+          usable[nchan] = usable[i] && (flags & 0x118) == 0x108
           nchan += 1
       i += 1
   if nchan == 0: ret -1
+  ret 0
+
+fn local_mac() -> int:
+  if !have_station: ret 0
+  unsafe: ret (&station[0]) as int
+
+fn beacon(index:int) -> int:
+  if index < 0 || index >= found: ret 0
+  unsafe: ret (&beacons[index*2304]) as int
+
+fn beacon_size(index:int) -> int:
+  if index < 0 || index >= found: ret 0
+  unsafe: ret sizes[index]
+
+fn join_channel(index:int) -> int:
+  if index < 0 || index >= found: ret 0
+  unsafe:
+    i:int = 0
+    while i < nchan:
+      if channels[i] == bands[index] && usable[i]: ret channels[i]
+      i += 1
   ret 0
 
 fn has_address() -> bool: ret have_station
@@ -281,6 +308,13 @@ fn mpdu(addr:int,len:int) -> int:
     while idx < found && keys[idx] != key: idx += 1
     if idx >= 32: ret 0
     if idx == found: found += 1
+    sizes[idx] = 0
+    if n <= 2304:
+      k:int = 0
+      while k < n:
+        beacons[idx*2304+k] = b[4+k]
+        k += 1
+      sizes[idx] = n
     keys[idx] = key
     bands[idx] = channel
     levels[idx] = 0-signal

@@ -6,6 +6,16 @@ import "iwl_service"
 import "iwl_scan"
 import "serial"
 
+extern fn tezz_station_address(field:int,mac:int) -> str
+extern fn tezz_station_open(now:int) -> int
+extern fn tezz_station_close() -> int
+extern fn tezz_station_status() -> str
+extern fn tezz_station_step(now:int) -> int
+extern fn tezz_station_info(field:int) -> int
+extern fn tezz_station_state() -> int
+extern fn tezz_station_connected() -> int
+extern fn tezz_station_kind(index:int) -> int
+extern fn tezz_station_join(index:int,pass:int,len:int) -> int
 extern fn tezz_iwl8265_image() -> int
 extern fn tezz_iwl8265_size() -> int
 
@@ -174,12 +184,19 @@ static let scan_stage:int
 static let scan_wait:int
 static let scan_done:bool
 
-fn scan_command() -> int: ret iwl_service.sent()
-fn scan_reply() -> int: ret iwl_service.received()
+fn scan_command() -> int:
+  if scan_done && tezz_station_info(0) > 0: ret tezz_station_info(0)
+  ret iwl_service.sent()
+fn scan_reply() -> int:
+  if scan_done && tezz_station_info(0) > 0: ret tezz_station_info(1)
+  ret iwl_service.received()
+fn scan_cal(field:int) -> int: ret iwl_service.calibration_info(field)
 fn scan_groups() -> int: ret iwl_service.groups()
 fn scan_irq() -> int: ret iwl_service.command_irq()
 fn scan_fh() -> int: ret iwl_service.command_fh()
-fn scan_step() -> int: ret iwl_service.step_number()
+fn scan_step() -> int:
+  if tezz_station_state() > 0: ret 30+tezz_station_state()
+  ret iwl_service.step_number()
 fn scan_nvm(field:int) -> int: ret iwl_service.nvm_info(field)
 fn scan_channels() -> int: ret iwl_scan.frequency_count()
 fn scan_count() -> int: ret iwl_scan.count()
@@ -277,14 +294,25 @@ fn _start_commands(now:int) -> int:
 
 fn _commands(now:int) -> int:
   if scan_stage == 4:
+    tezz_station_close()
     iwl_service.stop()
-    ret iwl_boot.close_service(now,"Wi-Fi scan cancelled")
+    ret iwl_boot.close_service(now,"Wi-Fi stopped")
+  if scan_done:
+    if tezz_station_step(now) == 0: ret 7
+    tezz_station_close()
+    iwl_service.stop()
+    ret iwl_boot.close_service(now,tezz_station_status())
   result:int = 0
   if !iwl_service.running():
     result = _start_commands(now)
   else:
     result = iwl_service.poll(now)
   if result == 0: ret 7
+  if result == 2:
+    scan_done = true
+    tezz_station_open(now)
+    if iwl_scan.count() > 0: ret 7
+    tezz_station_close()
   iwl_service.stop()
   if result == 1:
     if !iwl_scan.has_address():
@@ -292,7 +320,6 @@ fn _commands(now:int) -> int:
       lo:int = iwl_boot.peripheral(0xa03084)
       if iwl_scan.mac(hi,lo) != 0: ret iwl_boot.close_service(now,"Intel MAC address unavailable")
     scan_stage = 2
-  if result == 2: scan_done = true
   ret iwl_boot.close_service(now,iwl_service.status())
 
 fn radio_step(now:int) -> int:
@@ -309,6 +336,7 @@ fn radio_step(now:int) -> int:
     ret 1
   if iwl_boot.state() < 0: ret -1
   phase:int = iwl_boot.step(now,iwl8265.transport_base())
+  if phase < 0 && scan_done: tezz_station_close()
   if phase == 0:
     ended:int = iwl8265.cancel()
     if scan_stage == 2 && ended == 0 && iwl8265.request(g_wifi_index) == 0:
@@ -334,6 +362,7 @@ fn radio_control() -> int: ret iwl8265.gp_control()
 fn radio_phase() -> int:
   if g_iwl8265 == 0 || g_image_ok == 0: ret -1
   if iwl_boot.state() < 0: ret -1
+  if iwl_boot.state() == 7 && scan_done: ret 200+tezz_station_state()
   if iwl_boot.state() == 7: ret 100+iwl_service.step_number()
   if iwl_boot.state() > 0: ret 10+iwl_boot.state()
   ret iwl8265.state()
@@ -352,6 +381,7 @@ fn wifi_status() -> str:
   if g_wifi_candidate == 0: ret "No PCI Wi-Fi adapter detected"
   if g_iwl8265 == 0: ret "No matching wireless driver"
   if g_image_ok == 0: ret "Invalid Intel 8265 firmware image"
+  if tezz_station_state() != 0: ret tezz_station_status()
   if iwl_boot.state() == 7 && iwl_service.running(): ret iwl_service.status()
   if iwl8265.state() >= 0 && iwl_boot.status() != "": ret iwl_boot.status()
   if iwl8265.status() != "": ret iwl8265.status()
@@ -408,17 +438,28 @@ fn wifi_pci_word(offset:int) -> int:
   if g_wifi_index < 0: ret -1
   ret pci.read_16(pci.get_bus(g_wifi_index),pci.get_dev(g_wifi_index),pci.get_func(g_wifi_index),offset)
 fn wifi_has_8265_image() -> int: ret g_image_ok
-fn wifi_is_enabled() -> int: ret 0
-fn wifi_is_connected() -> int: ret 0
+fn wifi_is_enabled() -> int:
+  if scan_stage != 0: ret 1
+  ret 0
+fn wifi_is_connected() -> int: ret tezz_station_connected()
 fn wifi_get_hardware() -> str: ret g_wifi_vendor
-fn wifi_get_mac() -> str: ret ""
-fn wifi_get_ip() -> str: ret ""
-fn wifi_get_gateway() -> str: ret ""
-fn wifi_get_dns() -> str: ret ""
-fn wifi_get_current_ssid() -> str: ret ""
-fn wifi_set_enabled(enable:int) -> int: ret -1
-fn wifi_connect(ssid:str) -> int: ret -1
-fn wifi_disconnect() -> int: ret -1
+fn wifi_get_mac() -> str: ret tezz_station_address(0,iwl_scan.local_mac())
+fn wifi_get_ip() -> str: ret tezz_station_address(1,0)
+fn wifi_get_gateway() -> str: ret tezz_station_address(2,0)
+fn wifi_get_dns() -> str: ret tezz_station_address(3,0)
+fn wifi_get_current_ssid() -> str:
+  if wifi_is_connected() != 0: ret scan_name(tezz_station_info(3))
+  ret ""
+fn wifi_set_enabled(enable:int) -> int:
+  if enable == 0: ret radio_stop()
+  ret radio_scan()
+fn wifi_connect(ssid:str) -> int:
+  i:int = 0
+  while i < scan_count():
+    if scan_name(i) == ssid && tezz_station_kind(i) == 0: ret tezz_station_join(i,0,0)
+    i += 1
+  ret -1
+fn wifi_disconnect() -> int: ret radio_stop()
 fn bt_is_present() -> int: ret 0
 fn bt_is_enabled() -> int: ret 0
 fn bt_get_hardware() -> str: ret ""

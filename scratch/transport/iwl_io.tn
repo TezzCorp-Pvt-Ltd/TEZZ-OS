@@ -32,7 +32,7 @@ fn cpu_ptr(phys:int) -> int:
     ret (&arena[0]) as int+(phys-0x100000)
 
 fn stage(phys:int,src:int,bytes:int) -> int:
-  if phys < 0x100000+291*4096 || phys+bytes > 0x100000+333*4096: ret -1
+  if phys != 0x10103c && (phys < 0x100000+291*4096 || phys+bytes > 0x100000+333*4096): ret -1
   unsafe:
     to:*u8 = cpu_ptr(phys) as *u8
     from:*u8 = src as *u8

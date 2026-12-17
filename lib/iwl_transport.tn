@@ -265,7 +265,7 @@ fn _dispatch(page:int,bytes:int) -> int:
   if ident == 0x4fe: ret _fail("Intel radio above thermal limit")
   if ident == 2: ret _fail("Intel firmware rejected a command")
   // TX frame status carries a TX sequence, not our command sequence.
-  if (sequence & 0x8000) != 0 || ident == 0x1c: ret 1
+  if (sequence & 0x8000) != 0 || ident == 0x1c || ident == 0x11c: ret 1
   if sequence != expected: ret _fail("Unexpected Intel command sequence")
   if (group_byte & 0x40) != 0: ret _fail("Intel command failure flag")
   if ident != pending_id:
@@ -305,4 +305,46 @@ fn poll(now:int) -> int:
     offset = 0
     _post()
     left -= 1
+  ret 0
+
+// Single non-aggregated DQA queue, STA 0, 24-byte 802.11 header.
+// The station waits for this exact TX sequence before reusing the firmware
+// staging page. Boot transfers have ended and paging lives at page 292.
+fn frame_queue() -> int:
+  if !running: ret -1
+  ret _write(HBUS_WRPTR,0x500)
+
+fn frame(index:int,src:int,n:int,rate:int) -> int:
+  if !running || index < 0 || index > 255 || src == 0 || n <= 24 || n > 1600: ret -1
+  if _check() < 0: ret -1
+  addr:int = arena+4096
+  if iwl_io.stage(addr+60,src,n) != 0: ret -1
+  unsafe:
+    h:*u32 = iwl_io.cpu_ptr(addr) as *u32
+    i:int = 0
+    while i < 15:
+      h[i] = 0 as u32
+      i += 1
+    h[0] = (0x0500001c | (index << 16)) as u32
+    h[1] = n as u32
+    h[2] = 0x3008 as u32
+    h[4] = rate as u32
+    h[11] = 0xffffffff as u32
+    h[12] = (addr+12) as u32
+    h[13] = 0x00070f00 as u32
+    if ((h[15] as int) & 12) == 0:
+      h[13] = 0x08070f00 as u32
+      h[14] = 2 as u32
+      if ((h[15] as int) & 255) == 0: h[14] = 3 as u32
+    t:*u32 = iwl_io.cpu_ptr(arena+(QUEUE_PAGE+40)*4096+index*128) as *u32
+    t[0] = 0x03000000 as u32
+    t[1] = addr as u32
+    t[2] = (320 | (((addr+20) & 65535) << 16)) as u32
+    t[3] = (((addr+20) >> 16) | (64 << 20)) as u32
+    t[4] = (addr+84) as u32
+    t[5] = ((n-24) << 4) as u32
+    bc:*u16 = iwl_io.cpu_ptr(arena+TABLE_PAGE*4096+5120) as *u16
+    bc[index] = ((n+11) >> 2) as u16
+    if index < 64: bc[256+index] = bc[index]
+  _write(HBUS_WRPTR,0x500 | ((index+1) & 255))
   ret 0
