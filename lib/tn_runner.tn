@@ -1,0 +1,199 @@
+// Local, bounded interpreter for console programs. Source has no syscall,
+// pointer, device, network, import or file primitives. Validate before print.
+static let source:[u8;4098]
+static let output:[u8;4097]
+static let keys:[int;32]
+static let lengths:[int;32]
+static let values:[int;32]
+static let pos:int
+static let used:int
+static let vars:int
+static let line_num:int
+static let good:bool
+
+fn result() -> str:
+  unsafe: ret (&output[0]) as str
+
+fn line() -> int: ret line_num
+
+fn _spaces() -> int:
+  while source[pos] == 32 || source[pos] == 9: pos += 1
+  ret 0
+
+fn _take(s:str) -> bool:
+  unsafe:
+    p:*u8 = s as *u8
+    i:int = 0
+    while p[i] != 0:
+      if source[pos+i] != p[i]: ret false
+      i += 1
+    pos += i
+    _spaces()
+    ret true
+
+fn _letter(c:int) -> bool:
+  ret c == 95 || (c >= 65 && c <= 90) || (c >= 97 && c <= 122)
+
+fn _name() -> int:
+  start:int = pos
+  if !_letter(source[pos] as int): ret 0
+  while _letter(source[pos] as int) || (source[pos] >= 48 && source[pos] <= 57): pos += 1
+  n:int = pos-start
+  _spaces()
+  ret n
+
+fn _find(first:int,n:int) -> int:
+  i:int = 0
+  while i < vars:
+    if lengths[i] == n:
+      j:int = 0
+      while j < n && source[first+j] == source[keys[i]+j]: j += 1
+      if j == n: ret i
+    i += 1
+  ret -1
+
+fn _checked(v:int) -> int:
+  if v < -2147483647 || v > 2147483647:
+    good = false
+    ret 0
+  ret v
+
+fn _atom() -> int:
+  neg:bool = _take("-")
+  v:int = 0
+  if source[pos] >= 48 && source[pos] <= 57:
+    while source[pos] >= 48 && source[pos] <= 57:
+      v = _checked(v*10+(source[pos] as int)-48)
+      pos += 1
+    _spaces()
+  else:
+    first:int = pos
+    n:int = _name()
+    idx:int = _find(first,n)
+    if idx < 0:
+      good = false
+      ret 0
+    v = values[idx]
+  if neg: ret 0-v
+  ret v
+
+fn _product() -> int:
+  v:int = _atom()
+  while good:
+    if _take("*"): v = _checked(v*_atom())
+    else if _take("/"):
+      by:int = _atom()
+      if by == 0:
+        good = false
+        ret 0
+      v = v/by
+    else: break
+  ret v
+
+fn _expr() -> int:
+  v:int = _product()
+  while good:
+    if _take("+"): v = _checked(v+_product())
+    else if _take("-"): v = _checked(v-_product())
+    else: break
+  ret v
+
+fn _put(c:int) -> int:
+  if used >= 4096:
+    good = false
+    ret -1
+  output[used] = c as u8
+  used += 1
+  ret 0
+
+fn _value() -> int:
+  if source[pos] == 34:
+    pos += 1
+    while source[pos] != 34:
+      c:int = source[pos] as int
+      if c < 32 || c > 126: ret -1
+      pos += 1
+      if c == 92:
+        c = source[pos] as int
+        if c == 110: c = 10
+        else if c != 34 && c != 92: ret -1
+        pos += 1
+      _put(c)
+    pos += 1
+    _spaces()
+    ret 0
+  v:int = _expr()
+  if v < 0:
+    _put(45)
+    v = 0-v
+  divisor:int = 1
+  while divisor <= v/10 && v != 0: divisor *= 10
+  while divisor > 0:
+    _put(48+(v/divisor)%10)
+    divisor = divisor/10
+  ret 0
+
+fn run(text:str,bytes:int) -> int:
+  line_num = 1
+  if text == 0 || bytes < 1 || bytes > 4096: ret -1
+  unsafe:
+    p:*u8 = text as *u8
+    i:int = 0
+    while i < bytes:
+      if p[i] == 0: ret -1
+      source[i] = p[i]
+      i += 1
+  source[bytes] = 0 as u8
+  source[bytes+1] = 0 as u8
+  pos = 0
+  used = 0
+  vars = 0
+  good = true
+  stage:int = 0
+  indent:int = 0
+  code:int = 0
+  while pos < bytes:
+    start:int = pos
+    _spaces()
+    if source[pos] > 32 && !(source[pos] == 47 && source[pos+1] == 47):
+      if stage == 0:
+        if start != pos || !_take("fn ") || !_take("main") || !_take("(") || !_take(")") || !_take("->") || !_take("int") || !_take(":"): ret -1
+        stage = 1
+      else:
+        if indent == 0: indent = pos-start
+        if stage != 1 || indent == 0 || pos-start != indent: ret -1
+        if _take("say "):
+          if _value() < 0: ret -1
+          _put(10)
+        else if _take("vga.print"):
+          if !_take("(") || _value() < 0 || !_take(")"): ret -1
+        else if _take("ret "):
+          code = _expr()
+          if code < 0 || code > 255: ret -1
+          stage = 2
+        else:
+          first:int = pos
+          n:int = _name()
+          if n == 0: ret -1
+          idx:int = _find(first,n)
+          if _take(":"):
+            if idx >= 0 || vars >= 32 || !_take("int"): ret -1
+            idx = vars
+          if idx < 0 || !_take("="): ret -1
+          value:int = _expr()
+          if idx == vars:
+            keys[idx] = first
+            lengths[idx] = n
+            vars += 1
+          values[idx] = value
+    if !good: ret -1
+    if _take("//"):
+      while pos < bytes && source[pos] != 10: pos += 1
+    if source[pos] == 13: pos += 1
+    if pos < bytes:
+      if source[pos] != 10: ret -1
+      line_num += 1
+      pos += 1
+  if stage != 2: ret -1
+  output[used] = 0 as u8
+  ret code

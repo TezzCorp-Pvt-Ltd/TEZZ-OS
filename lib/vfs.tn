@@ -139,8 +139,18 @@ fn _set_node_name(node_idx:int, name:str) -> int:
 
 // ─── Path Resolution ─────────────────────────────────────────────
 
+// The foreground user owns home. Group membership is not implemented.
+fn _access(idx:int, bits:int) -> bool:
+  if idx < 0 || idx >= MAX_NODES: ret false
+  unsafe:
+    if g_nodes[idx].in_use == 0: ret false
+    if (bits & 2) != 0 && g_nodes[idx].is_readonly != 0: ret false
+    if g_create_uid == 0: ret true
+    if g_nodes[idx].owner_uid == g_create_uid: bits = bits * 64
+    ret (g_nodes[idx].perm & bits) == bits
+
 fn vfs_find_child(parent_idx:int, name:str) -> int:
-  if parent_idx < 0 || parent_idx >= MAX_NODES: ret (0 - 1)
+  if !_access(parent_idx, 1): ret -1
   unsafe:
     cur:int = g_nodes[parent_idx].first_child
     while cur != (0 - 1):
@@ -172,6 +182,7 @@ fn vfs_resolve_path(path:str) -> int:
       if p[pos] == 0 as char:
         ret cur_node
 
+      if node_type(cur_node) != VFS_TYPE_DIR || !_access(cur_node, 1): ret -1
       // Extract next component
       part_len:int = 0
       while p[pos] != 0 as char && p[pos] != 47 as char && part_len < 63:
@@ -204,6 +215,7 @@ fn vfs_resolve_path(path:str) -> int:
       child:int = vfs_find_child(cur_node, part_str)
       if child == (0 - 1):
         ret (0 - 1)
+      if node_type(child) == VFS_TYPE_DIR && !_access(child, 1): ret -1
       cur_node = child
   ret cur_node
 
@@ -249,6 +261,7 @@ fn vfs_mkdir(path:str) -> int:
       if parent_node == (0 - 1): ret (0 - 1)
       name_start = last_slash + 1
 
+  if !_access(parent_node, 3): ret -3
   // Extract dir name
   if end_pos - name_start > 31 || node_type(parent_node) != VFS_TYPE_DIR: ret -1
   unsafe:
@@ -335,7 +348,10 @@ fn vfs_touch(path:str) -> int:
 
   // If already exists, return existing node
   exist:int = vfs_find_child(parent_node, file_name)
-  if exist != (0 - 1): ret exist
+  if exist != (0 - 1):
+    if !_access(exist, 2) || node_type(exist) != VFS_TYPE_FILE: ret -1
+    ret exist
+  if !_access(parent_node, 3): ret -1
 
   new_idx:int = _alloc_node()
   if new_idx == (0 - 1): ret (0 - 1)
@@ -368,10 +384,13 @@ fn vfs_touch(path:str) -> int:
 // ─── File Write & Read ───────────────────────────────────────────
 
 fn vfs_write_file(path:str, content:str) -> int:
-  node:int = vfs_touch(path)
-  if node == (0 - 1): ret (0 - 1)
+  ret write_bytes(path, content, _vfs_strlen(content))
 
-  c_len:int = _vfs_strlen(content)
+fn write_bytes(path:str, content:str, c_len:int) -> int:
+  if c_len < 0 || c_len > 1048576 || content == 0: ret -1
+  node:int = vfs_touch(path)
+  if node < 0: ret -1
+
   pc:*char = content as *char
 
   unsafe:
@@ -411,6 +430,7 @@ fn vfs_append_file(path:str, content:str) -> int:
 
     old_size:int = g_nodes[node].size
     total_len = old_size + c_len
+    if total_len > 1048576: ret -1
     if total_len + 1 > g_nodes[node].capacity:
       new_cap:int = ((total_len + 512) / 256) * 256
       new_buf:int = heap.alloc(new_cap)
@@ -431,11 +451,14 @@ fn vfs_append_file(path:str, content:str) -> int:
     g_nodes[node].size = total_len
   ret total_len
 
+fn readable_file(node:int) -> int:
+  if !_access(node, 4) || node_type(node) != VFS_TYPE_FILE: ret 0
+  ret 1
+
 fn vfs_read_file(path:str) -> str:
   node:int = vfs_resolve_path(path)
-  if node == (0 - 1): ret ""
+  if readable_file(node) == 0: ret ""
   unsafe:
-    if g_nodes[node].node_type != VFS_TYPE_FILE: ret ""
     if g_nodes[node].size == 0 || g_nodes[node].data_ptr == 0: ret ""
     ret (g_nodes[node].data_ptr as *char) as str
   ret ""
@@ -443,7 +466,7 @@ fn vfs_read_file(path:str) -> str:
 fn vfs_remove(path:str) -> int:
   node:int = vfs_resolve_path(path)
   if node <= 0 || node >= MAX_NODES: ret (0 - 1) // cannot remove root
-  if node == g_home && g_volume == 1: ret -3
+  if node == g_home || node == g_cwd_idx || !_access(node, 2) || !_access(node_parent(node), 3): ret -3
 
   unsafe:
     if g_nodes[node].is_readonly != 0: ret (0 - 3) // read-only kernel file protected!
@@ -480,7 +503,17 @@ fn vfs_remove(path:str) -> int:
     g_nodes[node].next_sibling = (0 - 1)
   ret 0
 
+fn chmod(path:str, mode:int) -> int:
+  node:int = vfs_resolve_path(path)
+  if node <= 0 || node == g_home || mode < 0 || mode > 511: ret -1
+  unsafe:
+    if g_nodes[node].owner_uid != g_create_uid || g_nodes[node].is_readonly != 0: ret -1
+    if g_nodes[node].node_type == VFS_TYPE_DIR && (mode & 64) == 0: ret -1
+    g_nodes[node].perm = mode
+  ret 0
+
 fn vfs_set_readonly(path:str, ro:int) -> int:
+  if g_create_uid != 0: ret -1
   node:int = vfs_resolve_path(path)
   if node < 0 || node >= MAX_NODES: ret (0 - 1)
   unsafe: g_nodes[node].is_readonly = ro
@@ -492,12 +525,14 @@ fn vfs_is_readonly(node_idx:int) -> int:
   ret 0
 
 fn vfs_set_owner(path:str, uid:int) -> int:
+  if g_create_uid != 0: ret -1
   node:int = vfs_resolve_path(path)
   if node < 0 || node >= MAX_NODES: ret (0 - 1)
   unsafe: g_nodes[node].owner_uid = uid
   ret 0
 
 fn set_create_uid(uid:int) -> int:
+  if g_create_uid != 0 && uid != g_create_uid: ret -1
   g_create_uid = uid
   ret 0
 
@@ -508,22 +543,28 @@ fn vfs_get_owner(node_idx:int) -> int:
 
 fn vfs_copy(src_path:str, dst_path:str) -> int:
   src_node:int = vfs_resolve_path(src_path)
-  if src_node < 0 || src_node >= MAX_NODES: ret (0 - 1)
+  if !_access(src_node, 4): ret -1
+  if src_node == vfs_resolve_path(dst_path): ret -1
   unsafe:
     if g_nodes[src_node].node_type != VFS_TYPE_FILE: ret (0 - 2)
     content:str = ""
     if g_nodes[src_node].size > 0 && g_nodes[src_node].data_ptr != 0:
       content = (g_nodes[src_node].data_ptr as *char) as str
-    ret vfs_write_file(dst_path, content)
+    ret write_bytes(dst_path, content, g_nodes[src_node].size)
   ret (0 - 1)
 
 fn vfs_move(src_path:str, dst_path:str) -> int:
   src:int = vfs_resolve_path(src_path)
   if src < 1: ret -1
-  if vfs_is_readonly(src) != 0: ret -3
-  if src == vfs_resolve_path(dst_path): ret 0
+  if !_access(src, 2) || !_access(node_parent(src), 3): ret -3
+  dst:int = vfs_resolve_path(dst_path)
+  if src == dst: ret 0
   cp_res:int = vfs_copy(src_path, dst_path)
   if cp_res < 0: ret cp_res
+  if dst < 0:
+    created:int = vfs_resolve_path(dst_path)
+    if created <= 0: ret -1
+    unsafe: g_nodes[created].perm = g_nodes[src].perm
   ret vfs_remove(src_path)
 
 // ─── Current Working Directory ───────────────────────────────────
@@ -597,8 +638,13 @@ fn node_parent(idx:int) -> int:
   if idx < 0 || idx >= MAX_NODES: ret (0 - 1)
   unsafe: ret g_nodes[idx].parent
 
+fn listable(idx:int) -> int:
+  if _access(idx, 5): ret 1
+  ret 0
+
 fn node_first_child(idx:int) -> int:
   if idx < 0 || idx >= MAX_NODES: ret (0 - 1)
+  if !_access(idx, 5): ret -1
   unsafe: ret g_nodes[idx].first_child
 
 fn node_next_sibling(idx:int) -> int:
@@ -706,6 +752,11 @@ fn mount_home() -> int:
       if _restore_snapshot() != 0:
         _discard_children(g_home)
         g_volume = -1
+  private_dir:int = vfs_find_child(g_home, "root")
+  if private_dir > 0:
+    unsafe:
+      g_nodes[private_dir].owner_uid = 0
+      g_nodes[private_dir].perm = 448
   if g_volume == 1:
     serial.log("TEZZFS", "Mounted persistent /home")
   if g_volume < 0:
@@ -794,21 +845,21 @@ fn init() -> int:
   vfs_mkdir("/doc")
 
   // 2. Populate /etc configuration files
-  vfs_write_file("/etc/os-release", "NAME=\"TEZZOS\"\nVERSION=\"0.1.24\"\nID=\"tezzos\"\nPRETTY_NAME=\"TEZZOS 0.1.24 (x86_64)\"\nBUILD_ENGINE=\"TezzNative v1.0.0\"\nARCH=\"x86_64\"\nBOOTLOADER=\"")
+  vfs_write_file("/etc/os-release", "NAME=\"TEZZOS\"\nVERSION=\"0.1.25\"\nID=\"tezzos\"\nPRETTY_NAME=\"TEZZOS 0.1.25 (x86_64)\"\nBUILD_ENGINE=\"TezzNative v1.0.0\"\nARCH=\"x86_64\"\nBOOTLOADER=\"")
   vfs_append_file("/etc/os-release", boot_status.name())
   vfs_append_file("/etc/os-release", "\"\n")
 
   vfs_write_file("/etc/motd", "=================================================================\n  TEZZOS (x86_64 Higher-Half Long Mode Kernel)\n=================================================================\nWelcome! Pure TezzNative operating system booted successfully.\nType 'help' for command manual, 'ls' to browse filesystem.\n")
 
   vfs_write_file("/etc/hostname", "tezzbox\n")
-  vfs_write_file("/etc/version", "0.1.24\n")
+  vfs_write_file("/etc/version", "0.1.25\n")
 
   vfs_write_file("/etc/fstab", "# <file system> <mount point>   <type>  <options>       <dump>  <pass>\nrootfs          /               vfs     rw,relatime     0       1\ndevfs           /dev            devfs   rw,nosuid       0       0\n")
 
   // 3. Mirror read-only boot metadata in the RAM filesystem.
   vfs_touch("/boot/tezz-kernal.elf")
   vfs_write_file("/boot/tezz-kernal.elf", "TEZZ KERNAL image on boot media\n")
-  vfs_write_file("/boot/kernel.info", "Kernel       : TEZZ KERNAL v0.1.24\nImage        : /boot/tezz-kernal.elf\nArchitecture : x86_64 Higher-Half Long Mode\nVirtual Base : 0xFFFFFFFF80000000\nCompiler     : TezzNative v1.0.0 (tezzc --freestanding)\nDisplay      : Run gpuinfo for the active framebuffer mode\nHeap Memory  : 4096 KB dynamic kernel heap\nCorporate    : TEZZCORP PRIVATE LIMITED (https://tezzcorp.com)\nBootloader   : ")
+  vfs_write_file("/boot/kernel.info", "Kernel       : TEZZ KERNAL v0.1.25\nImage        : /boot/tezz-kernal.elf\nArchitecture : x86_64 Higher-Half Long Mode\nVirtual Base : 0xFFFFFFFF80000000\nCompiler     : TezzNative v1.0.0 (tezzc --freestanding)\nDisplay      : Run gpuinfo for the active framebuffer mode\nHeap Memory  : 4096 KB dynamic kernel heap\nCorporate    : TEZZCORP PRIVATE LIMITED (https://tezzcorp.com)\nBootloader   : ")
   vfs_append_file("/boot/kernel.info", boot_status.name())
   vfs_append_file("/boot/kernel.info", "\n")
 
@@ -821,7 +872,7 @@ fn init() -> int:
   // 4. Populate /doc documentation files
   vfs_write_file("/doc/readme.txt", "TEZZOS OVERVIEW\n\nTEZZOS is an operating system written in TezzNative by\nTEZZCORP PRIVATE LIMITED (https://tezzcorp.com).\nTEZZ KERNAL runs in x86-64 long mode with higher-half virtual mapping.\n\nCorporate Contact: info@tezzcorp.com\n")
 
-  vfs_write_file("/doc/commands.txt", "TEZZOS COMMAND MANUAL\n\nUser Space & Filesystem:\n  ls [path]         List directory contents with permissions and sizes\n  cd <path>         Change current working directory\n  pwd               Print current working directory path\n  cat <file>        Display content of a text file\n  edit <file>       Create or view text files\n  cp <src> <dst>    Copy file to destination\n  mv <src> <dst>    Move or rename file\n  find <name>       Search for files in directory tree\n  touch <file>      Create an empty file\n  mkdir <dir>       Create a new directory\n  write <f> <t>     Write text into a file\n  append <f><t>     Append text into a file\n  rm <file>         Remove file or empty directory (kernel files protected)\n  stat <path>       Display inode metadata\n  df                Display storage usage\n\nDesktop & Utilities:\n  desktop           Open the session note editor\n  tezz list         List built-in tools\n\nPermissions & System:\n  super [pwd]       Activate superuser (root) privileges\n  whoami            Display active user identity\n  id                Display UID and GID\n  mouse [reset]     Display or re-probe PS/2 mouse hardware\n  calc <expr>       Evaluate math expression\n  help              Display help overview\n  neofetch          Display TEZZ banner and hardware specs\n  uptime            Display elapsed system uptime\n  date              Display hardware RTC clock\n  clear             Clear terminal screen\n  reboot            Reboot computer\n  shutdown          Power off computer\n")
+  vfs_write_file("/doc/commands.txt", "TEZZOS COMMAND MANUAL\n\nUser Space & Filesystem:\n  ls [path]         List directory contents with permissions and sizes\n  cd <path>         Change current working directory\n  pwd               Print current working directory path\n  cat <file>        Display content of a text file\n  edit <file>       Create or view text files\n  cp <src> <dst>    Copy file to destination\n  mv <src> <dst>    Move or rename file\n  find <name>       Search for files in directory tree\n  touch <file>      Create an empty file\n  mkdir <dir>       Create a new directory\n  write <f> <t>     Write text into a file\n  append <f><t>     Append text into a file\n  rm <file>         Remove file or empty directory (kernel files protected)\n  stat <path>       Display inode metadata\n  df                Display storage usage\n\nDesktop & Utilities:\n  desktop           Open the session note editor\n  tezz list         List built-in tools\n  tezz run <file>   Run a local console subset program\n  chmod 600 <file>  Set file permissions\n  usb import        Import files from an extra FAT drive\n\nPermissions & System:\n  ssh               Show LAN pairing and transfer status\n  whoami            Display active user identity\n  id                Display UID and GID\n  mouse [reset]     Display or re-probe PS/2 mouse hardware\n  calc <expr>       Evaluate math expression\n  help              Display help overview\n  neofetch          Display TEZZ banner and hardware specs\n  uptime            Display elapsed system uptime\n  date              Display hardware RTC clock\n  clear             Clear terminal screen\n  reboot            Reboot computer\n  shutdown          Power off computer\n")
 
   // 5. Build User Space (/home/user and /home/root)
   vfs_mkdir("/home/user")
@@ -829,7 +880,7 @@ fn init() -> int:
 
   vfs_mkdir("/home/user/documents")
   vfs_set_owner("/home/user/documents", 1000)
-  vfs_write_file("/home/user/documents/welcome.txt", "Welcome to TEZZOS User Space!\n\nThis is your private user storage directory. You can create,\nedit, and store personal files here safely.\n\nCommands you can use:\n  edit <file>       Create or edit text files\n  cat <file>        Display file contents\n  cp <src> <dst>    Copy file\n  mv <src> <dst>    Rename / move file\n  desktop           Open the session note editor\n  tezz list         List built-in tools\n  super             Activate superuser (root) privileges\n\nCorporate Information:\nTEZZCORP PRIVATE LIMITED (https://tezzcorp.com/) info@tezzcorp.com\n")
+  vfs_write_file("/home/user/documents/welcome.txt", "Welcome to TEZZOS User Space!\n\nThis is your private user storage directory. You can create,\nedit, and store personal files here safely.\n\nCommands you can use:\n  edit <file>       Create or edit text files\n  cat <file>        Display file contents\n  cp <src> <dst>    Copy file\n  mv <src> <dst>    Rename / move file\n  desktop           Open the session note editor\n  tezz list         List built-in tools\n  tezz run <file>   Run a local console subset program\n  chmod 600 <file>  Set file permissions\n  usb import        Import files from an extra FAT drive\n  ssh               Show LAN pairing and transfer status\n\nCorporate Information:\nTEZZCORP PRIVATE LIMITED (https://tezzcorp.com/) info@tezzcorp.com\n")
   vfs_set_owner("/home/user/documents/welcome.txt", 1000)
 
   vfs_mkdir("/home/user/downloads")
@@ -871,5 +922,10 @@ fn init() -> int:
   node_rtc:int = vfs_resolve_path("/dev/rtc")
   if node_rtc >= 0: g_nodes[node_rtc].node_type = VFS_TYPE_DEV
 
+  g_home = vfs_resolve_path("/home")
+  g_nodes[g_home].owner_uid = 1000
+  g_nodes[g_home].perm = 448
+  g_nodes[vfs_resolve_path("/home/root")].perm = 448
+  g_create_uid = 1000
   serial.log("VFS", "Virtual File System ready. Root hierarchy mounted.")
   ret 0

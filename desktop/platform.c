@@ -31,6 +31,7 @@ extern int64_t TEZZ_ABI vfs__node_first_child(int64_t);
 extern int64_t TEZZ_ABI vfs__node_next_sibling(int64_t);
 extern const char *TEZZ_ABI vfs__node_name(int64_t);
 extern int64_t TEZZ_ABI vfs__node_type(int64_t);
+extern int64_t TEZZ_ABI vfs__readable_file(int64_t);
 extern int64_t TEZZ_ABI vfs__node_size(int64_t);
 extern int64_t TEZZ_ABI vfs__node_parent(int64_t);
 extern int64_t TEZZ_ABI vfs__vfs_is_readonly(int64_t);
@@ -194,6 +195,7 @@ int64_t TEZZ_ABI tezz_paint_pixels(int64_t written){
 
 /* Compare in ordinary RAM. GOP memory is uncached on many laptops. Write
  * only changed 16-pixel spans, without ever reading from the display. */
+static unsigned luminance=100;
 static void present_xrgb(unsigned x, unsigned y, unsigned w, unsigned h){
     typedef uint32_t Pixels __attribute__((vector_size(16), aligned(1), may_alias));
     for(unsigned row = 0; row < h; ++row){
@@ -210,6 +212,14 @@ static void present_xrgb(unsigned x, unsigned y, unsigned w, unsigned h){
                 while(end > i && old[end-1] == src[end-1]) --end;
             }
             pixels_written += end - i;
+            if(luminance!=100){
+                for(;i<end;i++){
+                    uint32_t p=old[i]=src[i];
+                    dst[i]=((((p>>16)&255)*luminance/100)<<16) |
+                           ((((p>>8)&255)*luminance/100)<<8) | ((p&255)*luminance/100);
+                }
+                continue;
+            }
             for(; i + 4 <= end; i += 4){
                 Pixels p = *(const Pixels *)(src+i);
                 *(Pixels *)(old+i) = p;
@@ -221,8 +231,21 @@ static void present_xrgb(unsigned x, unsigned y, unsigned w, unsigned h){
     if(w == scanout.width && h == scanout.height) shadow_ready = 1;
 }
 
+// Scale output only. A dimmed copy must never become the next source frame.
 static int blit(unsigned x, unsigned y, unsigned width, unsigned height){
     size_t offset = (size_t)y * scanout.width + x;
+    if(luminance!=100){
+        for(unsigned row=0;row<height;row++){
+            volatile uint32_t *dst=(volatile uint32_t *)((char *)scanout.pixels+(y+row)*scanout.pitch)+x;
+            for(unsigned col=0;col<width;col++){
+                uint32_t p=backbuffer[offset+col];
+                dst[col]=pack(((p>>16)&255)*luminance/100,red) |
+                         pack(((p>>8)&255)*luminance/100,green) | pack((p&255)*luminance/100,blue);
+            }
+            offset+=scanout.width;
+        }
+        return 0;
+    }
     return tn_gui_scanout_blit(&scanout, backbuffer + offset,
         (scanout.width * scanout.height - offset) * 4, scanout.width * 4, x, y, width, height);
 }
@@ -268,20 +291,49 @@ int64_t tezz_desktop_pointer(void){
     return 0;
 }
 
-int64_t tezz_desktop_micros(void){ return pit__uptime_ms() * 1000; }
+int64_t tezz_dim(int64_t value){
+    if(!backbuffer || value<30 || value>100) return -1;
+    luminance=(unsigned)value;
+    shadow_ready=0;
+    return tezz_desktop_present(0,0,scanout.width,scanout.height);
+}
+
+extern int64_t TEZZ_ABI sys_inb(int64_t);
+extern int64_t TEZZ_ABI sys_outb(int64_t,int64_t);
+static int64_t tone_end;
+static void stop_tone(void){
+    if(tone_end) sys_outb(0x61,sys_inb(0x61)&~3);
+    tone_end=0;
+}
+int64_t tezz_tone(void){
+    int state=sys_inb(0x61);
+    if(tone_end || (state&3)) return -1;
+    // PIT channel 2, 880 Hz. Leave the system timer on channel 0 alone.
+    sys_outb(0x43,0xb6);
+    sys_outb(0x42,1356&255);
+    sys_outb(0x42,1356>>8);
+    sys_outb(0x61,state|3);
+    tone_end=pit__uptime_ms()+140;
+    return 0;
+}
+int64_t tezz_desktop_micros(void){
+    int64_t now=pit__uptime_ms();
+    if(tone_end && now>=tone_end) stop_tone();
+    return now*1000;
+}
 
 void tezz_desktop_wait(int64_t timeout){
     if(timeout != 0) pit__idle();
 }
 
-const char *tezz_desktop_read(void){ return vfs__vfs_read_file("/home/desktop-note.txt"); }
-
-int64_t tezz_desktop_save(const char *text){
-    int64_t bytes = vfs__vfs_write_file("/home/desktop-note.txt", text);
-    if(bytes < 0) return bytes;
-    int64_t storage = vfs__volume_status();
-    if(storage < 0 || (storage == 1 && vfs__sync() != 0)) return -1;
-    return bytes;
+extern int64_t TEZZ_ABI vfs__vfs_copy(const char *,const char *);
+extern int64_t TEZZ_ABI vfs__vfs_move(const char *,const char *);
+int64_t tezz_fs_transfer(const char *src,const char *dst,int64_t move){
+    if(vfs__vfs_resolve_path(dst)>=0) return -1;
+    return move ? vfs__vfs_move(src,dst) : vfs__vfs_copy(src,dst);
+}
+int64_t tezz_fs_write(const char *path,const char *text){
+    return vfs__vfs_write_file(path,text);
 }
 
 int64_t tezz_desktop_run(void){
@@ -314,7 +366,9 @@ int64_t tezz_desktop_run(void){
     int64_t timer_irqs = pit__irq_ticks();
     int64_t ps2_irqs = ps2__irq_count();
     serial__log("Desktop", "Session starting");
+    luminance=100;
     int status = tezz_desktop_main();
+    stop_tone();
     presented = 0;
     if(mirror >= 0) pmem__free_n(mirror,screen_pages);
     backbuffer = 0;
@@ -496,6 +550,7 @@ int64_t tezz_fs_first(int64_t n){ return vfs__node_first_child(n); }
 int64_t tezz_fs_next(int64_t n){ return vfs__node_next_sibling(n); }
 const char *tezz_fs_name(int64_t n){ return vfs__node_name(n); }
 int64_t tezz_fs_type(int64_t n){ return vfs__node_type(n); }
+int64_t tezz_fs_readable(int64_t n){ return vfs__readable_file(n); }
 int64_t tezz_fs_size(int64_t n){ return vfs__node_size(n); }
 const char *tezz_fs_read(const char *p){ return vfs__vfs_read_file(p); }
 int64_t tezz_fs_create(const char *p){ return vfs__vfs_write_file(p,""); }
@@ -504,6 +559,20 @@ int64_t tezz_fs_remove(const char *p){ return vfs__vfs_remove(p); }
 int64_t tezz_fs_sync(void){ return vfs__sync(); }
 
 extern int64_t TEZZ_ABI tezz_usb_info(int64_t field);
+extern int64_t TEZZ_ABI tezz_usb_import(void);
+extern int64_t TEZZ_ABI tezz_phone_import(void);
+int64_t tezz_import_phone(void){return tezz_phone_import();}
+int64_t tezz_import(void){return tezz_usb_import();}
+int64_t tezz_media(void){
+    int found=(tezz_usb_info(18)>0?2:0)|(tezz_usb_info(14)?4:0);
+    int ports=tezz_usb_info(0);
+    for(int i=1;i<=ports;i++){
+        int cls=tezz_usb_info(1280+i);
+        if(cls==0x080650) found|=1;
+        if(cls==0xe00101) found|=8;
+    }
+    return found;
+}
 int64_t tezz_phone(void){ return tezz_usb_info(14)==1 ? 1 : tezz_usb_info(18)>0 ? 2 : 0; }
 int64_t tezz_calendar(void){ return rtc__snapshot(); }
 int64_t tezz_battery(int64_t now){ return battery__poll(now); }

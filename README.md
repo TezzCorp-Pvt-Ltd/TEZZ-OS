@@ -1,10 +1,12 @@
-# TEZZOS 0.1.24 (hardware test build)
+# TEZZOS 0.1.25 (hardware test build)
 
 TEZZOS is a freestanding x86-64 operating system written in TezzNative. The TEZZOS UEFI loader prepares page tables and hands the memory map and framebuffer to TEZZ KERNAL. The hybrid ISO also boots through the [TEZZOS BIOS loader](boot/bios.s). Both paths use the same kernel entry and boot information structure.
 
 The [0.1.22 desktop](https://tezznative.org/download/tezzos/0.1.22/desktop.png) has framed windows, separate taskbar buttons, a larger pointer and padding around Terminal text. The input caret blinks every half second while Terminal has focus. The [network panel](https://tezznative.org/download/tezzos/0.1.22/network.png) separates Wi-Fi diagnostics from Ethernet. Both screenshots show QEMU.
 
-### Testing 0.1.24
+### Testing 0.1.25
+
+See the [workspace guide](docs/WORKSPACE_0.1.25.md) for Notes, Files, Settings, device import, locally approved SSH file exchange, the console interpreter and hardware checks. This is an experimental build. The desktop and network services still run in kernel space.
 
 Build the current source with `powershell -ExecutionPolicy Bypass -File build.ps1 -Iso -UsbImage`. The public 0.1.22 images below predate these changes.
 
@@ -37,7 +39,7 @@ Normal startup opens Notes on a supported framebuffer. Open the app menu at the 
 
 The desktop favors quick input on software-rendered displays. Moving a window draws an outline by default. Select live dragging in Settings to see window contents during the move. [Desktop controls and test results](docs/tezz_desktop.md#desktop-controls).
 
-Browser is a TezzNative text reader for small pages. Press **Ctrl+L**, enter an `https://` or `http://` URL and press Enter. [HTTPS](vendor/TLS.md) requires a DNS hostname, a UTC hardware clock and RDRAND. The client supports TLS 1.2. Use public test data only. JavaScript and an application sandbox are unavailable.
+Browser is a TezzNative text reader for small pages. Press **Ctrl+L**, enter an `https://` or `http://` URL and press Enter. [HTTPS](vendor/TLS.md) requires a DNS hostname, a UTC hardware clock and RDRAND. The client supports TLS 1.2. Use public test data only. The reader recognizes limited CSS and literal document.write calls. General JavaScript and an application sandbox are unavailable.
 
 Press **Ctrl+S** or select **Save note** to store a note at `/home/desktop-note.txt`. Choose normal boot and check for `TEZZFS USB` in `lsblk` before relying on the new stick. Settings also saves wallpaper, activity light and dragging preferences in `/home/.tezz-settings` on a mounted volume.
 
@@ -87,7 +89,7 @@ For a physical x64 boot, copy the ISO to a spare USB drive as a disk image, then
 
 ## Persistent home directory
 
-TEZZFS v1 mounts `/home` from a marked volume on a SATA/AHCI disk or supported xHCI USB storage with 512-byte logical sectors. The kernel looks on AHCI first. The 0.1.24 UEFI USB image includes a 4 MiB TEZZFS partition with a **1 MiB unencrypted snapshot limit**, including file metadata. Keep the drive connected through shutdown. Use a spare USB without sensitive data. Without a recognized volume, `/home` runs in RAM. A new TEZZFS volume starts empty. Ordinary disks without the format marker are left untouched.
+TEZZFS v1 mounts `/home` from a marked volume on a SATA/AHCI disk or supported xHCI USB storage with 512-byte logical sectors. The kernel looks on AHCI first. The 0.1.25 UEFI USB image includes a 4 MiB TEZZFS partition with a **1 MiB unencrypted snapshot limit**, including file metadata. Keep the drive connected through shutdown. Use a spare USB without sensitive data. Without a recognized volume, `/home` runs in RAM. A new TEZZFS volume starts empty. Ordinary disks without the format marker are left untouched.
 
 ```sh
 python tools/tezzfs_image.py build/home.img
@@ -143,7 +145,7 @@ standard release is unsigned. Leave firmware keys and internal disks alone.
 | Files | Save a test note, press F1 and run `cat /home/desktop-note.txt`. Report the text and any TEZZFS mount message |
 | Restart | Run `reboot`, select the USB again and report whether the desktop returns |
 
-On the 0.1.24 USB image, check `lsblk` before and after saving. Confirm the snapshot
+On the 0.1.25 USB image, check `lsblk` before and after saving. Confirm the snapshot
 generation advances and the note reappears after a cold boot. If you see
 `Session memory`, changes last until shutdown. Safe mode deliberately runs in RAM.
 

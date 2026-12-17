@@ -1,5 +1,5 @@
 /* Single-session, locally paired SSH-2 diagnostic service. RFC 4252-4254,
- * 5656 and OpenSSH AES-GCM. No password, forwarding, file or shell access.
+ * 5656 and OpenSSH AES-GCM. No password, forwarding or shell execution.
  * Called synchronously from the desktop network loop. */
 #include <stdint.h>
 #include <string.h>
@@ -15,7 +15,7 @@ extern void (*tezz_local_listener)(const uint8_t *,unsigned);
 #define ID "SSH-2.0-TEZZOS"
 #define KEX "ecdh-sha2-nistp256"
 #define AES "aes128-gcm@openssh.com"
-#define HELP "Read-only diagnostics\r\nreport version uptime net wifi battery mem gpuinfo lscpu lspci lsblk usb help exit\r\n"
+#define HELP "Read-only diagnostics\r\nreport version uptime net wifi battery mem gpuinfo lscpu lspci lsblk usb help exit\r\nLocal ssh share enables get NAME, put NAME TEXT, replace NAME TEXT under /home/share\r\n"
 
 typedef uint8_t Byte;
 typedef uint32_t U32;
@@ -78,10 +78,10 @@ static struct {
     Byte key[32],host[104],client[104],mac[6];
     uint64_t expires;
     U32 ip,mask;
-    int paired;
+    int paired,sharing;
 } server;
 static struct {
-    Byte mac[6],rx[16384],tx[32768],key[104],hash[32],line[64];
+    Byte mac[6],rx[16384],tx[32768],key[104],hash[32],line[512];
     U32 ip,port,send_seq,recv_seq,channel,window,packet;
     unsigned connected,flight,retries,mss,in,out,encrypted,attempts,reviewed,chars,overflow,cr;
     uint64_t deadline,timeout;
@@ -317,7 +317,76 @@ static int finish(unsigned status) {
     peer.stage=CLOSED;
     return packet(&w) && channel_status(96) && channel_status(97);
 }
+extern int64_t ABI vfs__vfs_resolve_path(const char *);
+extern int64_t ABI vfs__vfs_mkdir(const char *);
+extern int64_t ABI vfs__vfs_write_file(const char *,const char *);
+extern const char *ABI vfs__vfs_read_file(const char *);
+extern int64_t ABI vfs__listable(int64_t);
+extern int64_t ABI vfs__readable_file(int64_t);
+extern int64_t ABI vfs__node_size(int64_t);
+extern int64_t ABI vfs__node_type(int64_t);
+extern int64_t ABI vfs__node_first_child(int64_t);
+extern int64_t ABI vfs__node_next_sibling(int64_t);
+#define SHARE "/home/share"
+static int transfer(Slice args,int mode,int interactive) {
+    char path[sizeof(SHARE "/")+31]=SHARE "/";
+    static char data[4097];
+    unsigned n=0;
+    const char *error="Invalid name or text. Limit 4096 ASCII bytes.\r\n";
+    if(!server.sharing || !server.paired) {
+        error="File sharing disabled.\r\n"; goto fail;
+    }
+    while(n<args.n && args.p[n]!=' ') {
+        Byte c=args.p[n];
+        if(n>=31 || !(('a'<=c && c<='z') || ('A'<=c && c<='Z') ||
+            ('0'<=c && c<='9') || c=='-' || c=='_' || (n && c=='.'))) goto fail;
+        path[sizeof(SHARE)+n++]=c;
+    }
+    if(!n || (mode ? n==args.n : n!=args.n)) goto fail;
+    int64_t dir=vfs__vfs_resolve_path(SHARE);
+    int64_t node=vfs__vfs_resolve_path(path);
+    if(dir<=0 || vfs__node_type(dir)!=2 || !vfs__listable(dir) || (mode==1 ? node>=0 : node<0 || vfs__node_type(node)!=1)) {
+        error="Check file name and operation.\r\n"; goto fail;
+    }
+    if(mode==1) {
+        unsigned count=0;
+        for(int64_t i=vfs__node_first_child(dir);i>=0;i=vfs__node_next_sibling(i))
+            if(++count>=16) { error="Share full.\r\n"; goto fail; }
+    }
+    Slice body;
+    if(mode) body=(Slice){args.p+n+1,args.n-n-1};
+    else {
+        if(!vfs__readable_file(node)) { error="Read denied.\r\n"; goto fail; }
+        body.p=(const Byte *)vfs__vfs_read_file(path);
+        body.n=(unsigned)vfs__node_size(node);
+        if(body.n!=strlen((const char *)body.p)) goto fail;
+    }
+    if(body.n>sizeof data-1) goto fail;
+    for(unsigned i=0;i<body.n;i++) {
+        Byte c=body.p[i];
+        if((c<32 && c!=10 && c!=9 && c!=13) || c>126) goto fail;
+    }
+    if(mode) {
+        memcpy(data,body.p,body.n);
+        data[body.n]=0;
+        int64_t written=vfs__vfs_write_file(path,data);
+        clear(data,body.n+1);
+        if(written!=body.n) { error="Write failed.\r\n"; goto fail; }
+        const char *ok="Written. Use local sync for persistent home.\r\n";
+        if(!output(ok,strlen(ok))) return 0;
+    } else if(!output(body.p,body.n)) return 0;
+    return interactive?output("\r\ntezz> ",8):finish(0);
+fail:
+    if(!output(error,strlen(error))) return 0;
+    return interactive?output("tezz> ",6):finish(1);
+}
 static int report(Slice line,int interactive) {
+    if(line.n>=4 && !memcmp(line.p,"get ",4))
+        return transfer((Slice){line.p+4,line.n-4},0,interactive);
+    if(line.n>=4 && !memcmp(line.p,"put ",4))
+        return transfer((Slice){line.p+4,line.n-4},1,interactive);
+    if(line.n>=8 && !memcmp(line.p,"replace ",8))
+        return transfer((Slice){line.p+8,line.n-8},2,interactive);
     static const char *const names[]={
         "help","report","version","uptime","net","wifi","battery","mem",
         "gpuinfo","lscpu","lspci","lsblk","usb"
@@ -560,7 +629,7 @@ int64_t tezz_ssh_step(int64_t now,int64_t addr,int64_t mask) {
     return 0;
 }
 const char *ABI tezz_ssh_control(int64_t action) {
-    static char status[256];
+    static char status[384];
     if(action==3) {
         if(peer.connected) send_segment(20,0);
         stop();
@@ -582,6 +651,15 @@ const char *ABI tezz_ssh_control(int64_t action) {
         tezz_local_listener=receive;
     }
     if(!server.expires) return "SSH off. Use ssh on after connecting to a trusted LAN.";
+    if(action==5) { server.sharing=0; return "SSH file sharing disabled."; }
+    if(action==4) {
+        if(!server.paired) return "Approve a client key first.";
+        int64_t dir=vfs__vfs_resolve_path(SHARE);
+        if(dir<0) dir=vfs__vfs_mkdir(SHARE);
+        if(dir<=0 || vfs__node_type(dir)!=2 || !vfs__listable(dir)) return "Cannot open /home/share.";
+        server.sharing=1;
+        return "SSH read/write enabled in /home/share. Revoke with ssh unshare.";
+    }
     if(action==2) {
         if(peer.stage!=APPROVAL || !peer.reviewed)
             return "Run ssh and verify the pending client fingerprint first.";
@@ -593,7 +671,8 @@ const char *ABI tezz_ssh_control(int64_t action) {
     fingerprint(server.host,fp);
     Writer w={(Byte *)status,0,sizeof status,0};
     #define SHOW(s) add(&w,s,strlen(s))
-    SHOW("SSH read-only LAN port 2222, user tezz, 15 min max\nHost SHA256:");
+    SHOW(server.sharing?"SSH read/write in /home/share. Use ssh unshare.":"SSH read-only");
+    SHOW(" LAN port 2222, user tezz, 15 min max\nHost SHA256:");
     SHOW(fp);
     if(peer.stage==APPROVAL) {
         fingerprint(peer.key,fp); peer.reviewed=1;

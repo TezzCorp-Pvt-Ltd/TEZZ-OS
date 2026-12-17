@@ -1,0 +1,16 @@
+import "../lib/tn_runner.tn"
+
+fn run(s:str) -> int: ret tn_runner.run(s,len(s))
+
+fn main() -> int:
+  if run("fn main() -> int:\n  a:int = 3+4*2\n  a = a-2\n  say a\n  ret a") != 9: ret 1
+  if len(tn_runner.result()) != 2: ret 2
+  if run("// test\nfn main() -> int:\n  vga.print(\"hello\\n\")\n  ret 0\n") != 0: ret 3
+  if len(tn_runner.result()) != 6: ret 4
+  if run("fn main() -> int:\n  say 1/0\n  ret 0") >= 0: ret 5
+  if run("fn main() -> int:\n  ret 0\n  say 3") >= 0: ret 6
+  if run("fn main() -> int:\n  say 2147483647+1\n  ret 0") >= 0: ret 7
+  if run("fn main() -> int:\n  say \"unfinished") >= 0: ret 8
+  if run("fn main() -> int:\n  unsafe: sys_outb(1,1)\n  ret 0") >= 0: ret 9
+  say "Console subset tests passed"
+  ret 0

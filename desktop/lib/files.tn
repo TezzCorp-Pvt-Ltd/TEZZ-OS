@@ -4,11 +4,14 @@ extern fn tezz_fs_first(node:int) -> int
 extern fn tezz_fs_next(node:int) -> int
 extern fn tezz_fs_name(node:int) -> str
 extern fn tezz_fs_type(node:int) -> int
+extern fn tezz_fs_readable(node:int) -> int
 extern fn tezz_fs_size(node:int) -> int
 extern fn tezz_fs_read(path:str) -> str
 extern fn tezz_fs_create(path:str) -> int
 extern fn tezz_fs_mkdir(path:str) -> int
 extern fn tezz_fs_remove(path:str) -> int
+extern fn tezz_fs_write(path:str,text:str) -> int
+extern fn tezz_fs_transfer(src:str,dst:str,move:int) -> int
 extern fn tezz_fs_sync() -> int
 extern fn tezz_storage() -> int
 
@@ -185,7 +188,10 @@ fn activate(i:int) -> int:
             ret 1
         chosen = i
         message = (&names[i*32]) as str
-        if tezz_fs_type(node) == 1: _preview(tezz_fs_read(s))
+        if tezz_fs_type(node) == 1:
+            if tezz_fs_readable(node) == 0: _preview("Read denied")
+            else if len(tezz_fs_read(s)) != tezz_fs_size(node): _preview("Binary file")
+            else: _preview(tezz_fs_read(s))
         else: _preview("(device node)")
         ret 2
 
@@ -214,4 +220,90 @@ fn sync() -> int:
     if tezz_storage() != 1: ret _error("No persistent home volume")
     if tezz_fs_sync() != 0: ret _error("Could not sync home")
     message = "Home synced"
+    ret 0
+
+static let clipboard_path:[u8;256]
+static let clipboard_leaf:[u8;32]
+static let clipboard_node:int = -1
+
+fn selected_path() -> str:
+    node:int = _select(chosen)
+    if node < 0 || tezz_fs_type(node) != 1: ret ""
+    unsafe: ret (&full[0]) as str
+
+fn destination(name:str) -> str:
+    if !_join(name):
+        _error("Enter a file name")
+        ret ""
+    unsafe:
+        target:str = (&full[0]) as str
+        if tezz_fs_resolve(target) >= 0:
+            _error("Name already exists")
+            ret ""
+        ret target
+
+fn transfer(name:str,mode:int) -> int:
+    unsafe:
+        src:[u8;256]
+        if mode == 2:
+            if clipboard_node < 0 || tezz_fs_resolve((&clipboard_path[0]) as str) != clipboard_node:
+                ret _error("Copy a file first")
+            _text(&src[0],(&clipboard_path[0]) as str,256)
+            if len(name) == 0: name = (&clipboard_leaf[0]) as str
+        else:
+            s:str = selected_path()
+            if len(s) == 0: ret _error("Select a file first")
+            if mode == 1:
+                clipboard_node = nodes[chosen]
+                _text(&clipboard_path[0],s,256)
+                _text(&clipboard_leaf[0],(&names[chosen*32]) as str,32)
+                message = "Copied path"
+                ret 0
+            _text(&src[0],s,256)
+        dst:str = destination(name)
+        if len(dst) == 0: ret -1
+        if tezz_fs_transfer((&src[0]) as str,dst,(mode == 3) as int) < 0:
+            ret _error("Cannot transfer file")
+        open(path())
+        message = "Done. Sync to persist."
+        ret 0
+
+extern fn tezz_media() -> int
+fn devices() -> int:
+    chosen = -1
+    message = "USB devices"
+    media:int = tezz_media()
+    if (media & 1) != 0: _preview("USB and wireless\nUSB storage detected")
+    else: _preview("USB and wireless\nNo USB storage")
+    unsafe:
+        pos:int = len((&source[0]) as str)
+        if tezz_storage() == 1: pos += _text(&source[pos],"\nTEZZFS mounted at /home",4096-pos)
+        else: pos += _text(&source[pos],"\n/home in memory",4096-pos)
+        if (media & 2) != 0: pos += _text(&source[pos],"\nPhone media detected\nPhone imports from TEZZOS folder",4096-pos)
+        if (media & 4) != 0: pos += _text(&source[pos],"\nUSB tether connected",4096-pos)
+        if (media & 8) != 0: pos += _text(&source[pos],"\nBluetooth detected\nPairing unavailable",4096-pos)
+        ret _wrap_preview()
+
+extern fn tezz_import_phone() -> int
+fn import_phone() -> int:
+    result:int = tezz_import_phone()
+    if result == -1: ret _error("Select USB File Transfer")
+    if result == -2: ret _error("Unlock phone and retry")
+    if result == -3: ret _error("Create TEZZOS on phone")
+    if result == -5: ret _error("Reconnect phone and retry")
+    if result < 0: ret _error("Check /home/Phone")
+    open("/home/Phone")
+    message = "Imported. Sync to persist."
+    if result == 0: message = "No new files"
+    ret 0
+
+extern fn tezz_import() -> int
+fn import_drive() -> int:
+    result:int = tezz_import()
+    if result == -1: ret _error("Plug in one extra drive")
+    if result == -2: ret _error("Need FAT16 or FAT32")
+    if result < 0: ret _error("Check /home/USB")
+    open("/home/USB")
+    message = "Imported. Sync to persist."
+    if result == 0: message = "No new files"
     ret 0

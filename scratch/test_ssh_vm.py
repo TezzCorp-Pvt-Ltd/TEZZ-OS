@@ -32,7 +32,7 @@ def check(args, work):
 
     def connect(key, command, initial=False):
         return sp.Popen([
-            "ssh", "-v", "-F", "none", "-T" if command else "-tt",
+            "ssh", "-F", "none", "-T" if command else "-tt",
             "-o", "BatchMode=yes", "-o", "IdentitiesOnly=yes", "-o", "IdentityAgent=none",
             "-o", "StrictHostKeyChecking="+("accept-new" if initial else "yes"),
             "-o", "UserKnownHostsFile="+known.as_posix(), "-o", "ConnectTimeout=5",
@@ -84,6 +84,36 @@ def check(args, work):
         after_tx = int(re.search(r"TX frames (\d+)", out)[1])
         print(f"TX frames during SSH {before_tx} -> {after_tx}")
         assert after_tx > before_tx, out
+        def check_file(command, code, expected):
+            sleep(0.4)
+            proc = connect(client, [command])
+            output, err = proc.communicate(timeout=12)
+            assert proc.returncode == code and expected in output, (command, output, err)
+        check_file("put demo.txt data", 1, "disabled")
+        guest.type("ssh share\n")
+        guest.until(lambda: "SSH read/write enabled" in guest.log(), "file sharing")
+        check_file("put ../escape data", 1, "Invalid")
+        check_file("get /etc/version", 1, "Invalid")
+        check_file("put demo.txt sample text", 0, "Written")
+        check_file("put demo.txt overwrite", 1, "Check file")
+        check_file("get demo.txt", 0, "sample text")
+        check_file("put demo.tn fn main() -> int:\n  a:int = 2+3*4\n  say a\n  ret 0", 0, "Written")
+        guest.type("tezz run /home/share/demo.tn\n")
+        guest.until(lambda: "\n14\n" in guest.log() and "Program exit 0" in guest.log(), "local console program")
+        guest.type("chmod 400 /home/share/demo.txt\n")
+        guest.until(lambda: "Permissions updated" in guest.log(), "read only")
+        check_file("replace demo.txt denied", 1, "Write failed")
+        check_file("get demo.txt", 0, "sample text")
+        guest.type("chmod 000 /home/share/demo.txt\n")
+        guest.until(lambda: guest.log().count("Permissions updated") >= 2, "no access")
+        check_file("get demo.txt", 1, "Read denied")
+        guest.type("chmod 600 /home/share/demo.txt\n")
+        guest.until(lambda: guest.log().count("Permissions updated") >= 3, "restore access")
+        check_file("replace demo.txt new content", 0, "Written")
+        check_file("get demo.txt", 0, "new content")
+        guest.type("ssh unshare\n")
+        guest.until(lambda: "SSH file sharing disabled" in guest.log(), "revoke")
+        check_file("get demo.txt", 1, "disabled")
         guest.type("ssh off\n")
         guest.until(lambda: guest.log().count("SSH off.") >= 2, "shutdown")
         ssh = connect(client, ["report"])
@@ -96,7 +126,7 @@ def check(args, work):
         guest.type("ssh\n")
         sleep(0.3)
         assert guest.log().count("SSH off.") >= 3, guest.log()[-800:]
-        print("OpenSSH pairing, authenticated reports, rejected key, command restrictions, interactive console, shutdown and link revocation passed")
+        print("OpenSSH pairing, authenticated reports, rejected key, command restrictions, interactive commands, scoped transfers, permissions, local execution, shutdown and link revocation passed")
     finally:
         for p in (ssh, vm):
             if p and p.poll() is None:

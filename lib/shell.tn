@@ -26,6 +26,7 @@
 // ═══════════════════════════════════════════════════════════════
 
 import "wireless"
+import "tn_runner"
 import "vga"
 import "fb"
 import "keyboard"
@@ -63,6 +64,8 @@ static let wifi_secret:[u8;64]
 static let wifi_len:int
 extern fn tezz_wifi_info(field:int) -> int
 extern fn tezz_usb_info(field:int) -> int
+extern fn tezz_phone_import() -> int
+extern fn tezz_usb_import() -> int
 extern fn tezz_usb_rescan() -> int
 extern fn tezz_paint_pixels(written:int) -> int
 extern fn tezz_usb_make_persist() -> int
@@ -319,7 +322,7 @@ fn _get_command_name(idx:int) -> str:
   if idx == 24: ret "stat"
   if idx == 25: ret "df"
   if idx == 26: ret "exit"
-  if idx == 27: ret "super"
+  if idx == 27: ret "chmod"
   if idx == 28: ret "whoami"
   if idx == 29: ret "id"
   if idx == 30: ret "tezz"
@@ -536,9 +539,10 @@ fn _cmd_help() -> int:
   vga.set_color(g_fg, g_bg)
   vga.print("              List built-in utilities\n")
   vga.set_color(COLOR_WHITE, COLOR_BLACK)
-  vga.print("  super [pwd] ")
+  vga.print("  chmod MODE FILE    Change owner-managed permissions (octal)\n")
+  vga.print("  /home       ")
   vga.set_color(g_fg, g_bg)
-  vga.print("Activate superuser (root) privilege (pwd: tezz)\n")
+  vga.print("Writable user workspace\n")
   vga.set_color(COLOR_WHITE, COLOR_BLACK)
   vga.print("  whoami      ")
   vga.set_color(g_fg, g_bg)
@@ -601,9 +605,11 @@ fn _cmd_help() -> int:
   vga.print("  wifi [cmd]  ")
   vga.set_color(g_fg, g_bg)
   vga.print("Status, scan, join N, check, prepare, init or off (Intel 8265)\n")
-  vga.print("  ssh         LAN diagnostics (status, on, allow, off)\n")
+  vga.print("  ssh         LAN diagnostics (on, allow, share, unshare, off)\n")
   vga.print("  battery     Show battery detection and charge sources\n")
   vga.print("  usb         Show xHCI devices, phone mode and input counters\n")
+  vga.print("  usb phone   Import the TEZZOS folder via USB File Transfer\n")
+  vga.print("  usb import  Copy FAT root files to /home/USB from one extra drive\n")
   vga.print("  usb rescan  Retry mice, media phones and failed devices\n")
   vga.set_color(COLOR_WHITE, COLOR_BLACK)
   vga.print("  bt [cmd]    ")
@@ -644,12 +650,12 @@ fn _cmd_version() -> int:
   vga.set_color(COLOR_WHITE, COLOR_BLACK)
   vga.print(" version ")
   vga.set_color(COLOR_LIGHT_GREEN, COLOR_BLACK)
-  vga.print("0.1.24")
+  vga.print("0.1.25")
   vga.print("\n")
   vga.set_color(g_fg, g_bg)
   vga.print("  Architecture : x86_64\n")
   vga.print("  Built with   : TezzNative v1.0.0\n")
-  vga.print("  Kernel       : TEZZ KERNAL v0.1.24\n")
+  vga.print("  Kernel       : TEZZ KERNAL v0.1.25\n")
   vga.print("  Boot         : ")
   vga.print(boot_status.name())
   vga.print("\n")
@@ -803,14 +809,14 @@ fn _cmd_neofetch() -> int:
   vga.set_color(COLOR_WHITE, COLOR_BLACK)
   vga.print("   OS: ")
   vga.set_color(COLOR_LIGHT_GREEN, COLOR_BLACK)
-  vga.print("TEZZOS 0.1.24\n")
+  vga.print("TEZZOS 0.1.25\n")
 
   vga.set_color(COLOR_LIGHT_CYAN, COLOR_BLACK)
   vga.print("  ╚══██╔══╝██╔════╝╚══███╔╝╚══███╔╝")
   vga.set_color(COLOR_WHITE, COLOR_BLACK)
   vga.print("   Kernel: ")
   vga.set_color(COLOR_LIGHT_GREEN, COLOR_BLACK)
-  vga.print("TEZZ KERNAL v0.1.24\n")
+  vga.print("TEZZ KERNAL v0.1.25\n")
 
   vga.set_color(COLOR_LIGHT_CYAN, COLOR_BLACK)
   vga.print("     ██║   █████╗    ███╔╝   ███╔╝ ")
@@ -1094,6 +1100,42 @@ fn _cmd_cd(path:str) -> int:
     ret 1
   ret 0
 
+fn _show_mode(node:int) -> int:
+  kind:int = vfs.node_type(node)
+  if kind == 2: vga.print("d")
+  else if kind == 3: vga.print("c")
+  else: vga.print("-")
+  bits:int = vfs.node_perm(node)
+  i:int = 0
+  while i < 9:
+    if (bits & (256 >> i)) == 0: vga.print("-")
+    else if i % 3 == 0: vga.print("r")
+    else if i % 3 == 1: vga.print("w")
+    else: vga.print("x")
+    i += 1
+  ret 0
+
+fn _cmd_chmod(code:str,path:str) -> int:
+  if _str_len(code) != 3 || _str_len(path) == 0:
+    vga.print("Usage: chmod 600 /home/file\n")
+    ret 1
+  mode:int = 0
+  unsafe:
+    p:*char = code as *char
+    i:int = 0
+    while i < 3:
+      digit:int = (p[i] as int)-48
+      if digit < 0 || digit > 7:
+        vga.print("Expected three octal digits.\n")
+        ret 1
+      mode = mode*8+digit
+      i += 1
+  if vfs.chmod(path,mode) < 0:
+    vga.print("Permission denied. Keep directory owner search enabled.\n")
+    ret 1
+  vga.print("Permissions updated.\n")
+  ret 0
+
 fn _cmd_ls(path:str) -> int:
   target_node:int = vfs.vfs_get_cwd_idx()
   if _str_len(path) > 0:
@@ -1109,7 +1151,8 @@ fn _cmd_ls(path:str) -> int:
 
   // If target is a file, display that single node
   if vfs.node_type(target_node) == 1:
-    vga.print("-rw-r--r--  ")
+    _show_mode(target_node)
+    vga.print("  ")
     vga.print_int(vfs.node_size(target_node))
     vga.print(" B  ")
     vga.print(vfs.node_name(target_node))
@@ -1124,8 +1167,13 @@ fn _cmd_ls(path:str) -> int:
 
   // Always show . and ..
   vga.set_color(COLOR_CYAN, COLOR_BLACK)
-  vga.print("  DIR   drwxr-xr-x     -  .\n")
-  vga.print("  DIR   drwxr-xr-x     -  ..\n")
+  vga.print("  DIR   ")
+  _show_mode(target_node)
+  vga.print("     -  .\n")
+  vga.print("  DIR   ")
+  if target_node == 0: _show_mode(0)
+  else: _show_mode(vfs.node_parent(target_node))
+  vga.print("     -  ..\n")
 
   child:int = vfs.node_first_child(target_node)
   count:int = 0
@@ -1140,20 +1188,25 @@ fn _cmd_ls(path:str) -> int:
 
     if ntype == 2:
       vga.set_color(COLOR_LIGHT_BLUE, COLOR_BLACK)
-      vga.print("  DIR   drwxr-xr-x     -  ")
+      vga.print("  DIR   ")
+      _show_mode(child)
+      vga.print("     -  ")
       vga.set_color(COLOR_LIGHT_CYAN, COLOR_BLACK)
       vga.print(nname)
       vga.print("/\n")
     else:
       if ntype == 3:
         vga.set_color(COLOR_YELLOW, COLOR_BLACK)
-        vga.print("  DEV   crw-rw----     0  ")
+        vga.print("  DEV   ")
+        _show_mode(child)
+        vga.print("     0  ")
         vga.set_color(COLOR_LIGHT_RED, COLOR_BLACK)
         vga.print(nname)
         vga.print("\n")
       else:
         vga.set_color(COLOR_LIGHT_GREY, COLOR_BLACK)
-        vga.print("  FILE  -rw-r--r--")
+        vga.print("  FILE  ")
+        _show_mode(child)
         if nsize < 10: vga.print("      ")
         else:
           if nsize < 100: vga.print("     ")
@@ -1208,6 +1261,9 @@ fn _cmd_cat_as(path:str, prog:str) -> int:
     vga.set_color(g_fg, g_bg)
     ret 1
   content:str = vfs.vfs_read_file(path)
+  if _str_len(content) != vfs.node_size(node):
+    vga.print("Cannot display binary or unreadable file.\n")
+    ret 1
   if _str_len(content) == 0:
     ret 0
   vga.set_color(COLOR_WHITE, COLOR_BLACK)
@@ -1541,34 +1597,9 @@ fn _cmd_df() -> int:
 // ─── Super User & Permission Manager ─────────────────────────────
 
 fn _cmd_super(arg:str) -> int:
-  if g_current_uid == 0:
-    if _str_eq(arg, "exit") != 0 || _str_eq(arg, "-u user") != 0:
-      g_current_uid = 1000
-      vfs.set_create_uid(g_current_uid)
-      g_current_user = "user"
-      vga.set_color(COLOR_YELLOW, COLOR_BLACK)
-      vga.print("[AUTH] Superuser privileges dropped. Active user: user (UID 1000).\n")
-      vga.set_color(g_fg, g_bg)
-      ret 0
-    vga.print("Already running with superuser (root) privileges.\nType 'super exit' to return to normal user.\n")
-    ret 0
-
-  // Elevate from normal user to root (password: tezz)
-  if _str_len(arg) == 0 || _str_eq(arg, "tezz") != 0:
-    g_current_uid = 0
-    vfs.set_create_uid(g_current_uid)
-    g_current_user = "root"
-    vga.set_color(COLOR_LIGHT_GREEN, COLOR_BLACK)
-    vga.print("[AUTH] Superuser privileges activated. Active user: root (UID 0).\n")
-    vga.set_color(COLOR_LIGHT_RED, COLOR_BLACK)
-    vga.print("Notice: System and kernel files are now accessible with root authority.\n")
-    vga.set_color(g_fg, g_bg)
-    ret 0
-
-  vga.set_color(COLOR_LIGHT_RED, COLOR_BLACK)
-  vga.print("[AUTH] Permission denied: invalid superuser credentials.\n")
-  vga.set_color(g_fg, g_bg)
+  vga.print("Elevation disabled. User files belong under /home.\n")
   ret 1
+
 
 fn _cmd_whoami() -> int:
   vga.print(g_current_user)
@@ -1779,9 +1810,30 @@ fn _cmd_matrix() -> int:
 // ─── TEZZOS Package Manager (tezz) ──────────────────────────────
 
 fn _cmd_tezz(subcmd:str, pkg:str) -> int:
+  if _str_eq(subcmd, "run") != 0:
+    node:int = vfs.vfs_resolve_path(pkg)
+    if node < 1 || vfs.node_type(node) != 1 || _str_ends_ci(pkg, ".tn") == 0:
+      vga.print("Usage: tezz run <file.tn>\n")
+      ret 1
+    text:str = vfs.vfs_read_file(pkg)
+    size:int = vfs.node_size(node)
+    if _str_len(text) != size || size > 4096:
+      vga.print("Need a readable text file up to 4096 bytes.\n")
+      ret 1
+    code:int = tn_runner.run(text,size)
+    if code < 0:
+      vga.print("Unsupported statement, limit or error on line ")
+      vga.print_int(tn_runner.line())
+      vga.print("\n")
+      ret 1
+    vga.print(tn_runner.result())
+    vga.print("\nProgram exit ")
+    vga.print_int(code)
+    vga.print("\n")
+    ret code
   if _str_len(subcmd) == 0 || _str_eq(subcmd, "help") != 0 || _str_eq(subcmd, "list") != 0:
     vga.print("Built-in tools: calc, cowsay, edit, matrix, desktop\n")
-    vga.print("External packages require networking, persistent storage, and a userspace loader.\n")
+    vga.print("tezz run <file.tn>   Console subset with main, int, say, vga.print and ret.\n")
     ret 0
   vga.print("Package operation unavailable on this kernel.\n")
   ret 1
@@ -1792,6 +1844,30 @@ static let g_word2:[char;64]
 
 
 fn _cmd_usb(arg:str) -> int:
+  if _str_eq(arg, "phone") != 0:
+    received:int = tezz_phone_import()
+    if received == -1: vga.print("Connect one unlocked phone in USB File Transfer mode.\n")
+    else if received == -2: vga.print("MTP refused or incomplete. Unlock your phone and retry.\n")
+    else if received == -3: vga.print("Create a TEZZOS folder at the top of phone storage.\n")
+    else if received == -5: vga.print("MTP interrupted. Reconnect phone and retry.\n")
+    else if received < 0: vga.print("Check /home/Phone.\n")
+    else:
+      vga.print("Files imported to /home/Phone: ")
+      vga.print_int(received)
+      vga.print("\nUse sync to persist.\n")
+      ret 0
+    ret 1
+  if _str_eq(arg, "import") != 0:
+    result:int = tezz_usb_import()
+    if result == -1: vga.print("Connect one extra USB drive after boot and retry.\n")
+    else if result == -2: vga.print("No supported FAT16 or FAT32 volume.\n")
+    else if result < 0: vga.print("Import interrupted. Check /home/USB.\n")
+    else:
+      vga.print("Files imported to /home/USB: ")
+      vga.print_int(result)
+      vga.print("\nUse sync to persist.\n")
+      ret 0
+    ret 1
   if tezz_usb_info(0) == 0:
     vga.print("No active xHCI controller. Setup stage: ")
     vga.print_int(tezz_usb_info(6))
@@ -1976,7 +2052,16 @@ fn _cmd_wifi(command:str, argument:str) -> int:
   ret 1
 
 fn _cmd_bt(command:str, argument:str) -> int:
-  if _str_len(command) == 0 || _str_eq(command, "status") != 0: ret hw.print_bt()
+  if _str_len(command) == 0 || _str_eq(command, "status") != 0:
+    port:int = 1
+    while port <= tezz_usb_info(0):
+      if tezz_usb_info(1280+port) == 0xe00101:
+        vga.print("USB Bluetooth controller ")
+        vga.print_hex(tezz_usb_info(512+port),8)
+        vga.print(" detected. Pairing and audio unavailable.\n")
+        ret 0
+      port += 1
+    ret hw.print_bt()
   vga.print("Bluetooth operation unavailable.\n")
   ret 1
 
@@ -2326,6 +2411,7 @@ fn _dispatch(line:str) -> int:
   if has_arg2 != 0:
     unsafe: arg_str2 = (&g_word2[0]) as str
 
+  if _str_eq(cmd, "chmod") != 0: ret _cmd_chmod(arg_str,arg_str2)
   if _str_eq(cmd, "super") != 0 || _str_eq(cmd, "su") != 0:
     ret _cmd_super(arg_str)
 
@@ -2364,6 +2450,8 @@ fn _dispatch(line:str) -> int:
     if _str_eq(arg_str,"on") != 0: action = 1
     else if _str_eq(arg_str,"allow") != 0: action = 2
     else if _str_eq(arg_str,"off") != 0: action = 3
+    else if _str_eq(arg_str,"share") != 0: action = 4
+    else if _str_eq(arg_str,"unshare") != 0: action = 5
     vga.print(tezz_ssh_control(action))
     vga.print("\n")
     ret 0

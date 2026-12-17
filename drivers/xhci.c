@@ -60,7 +60,7 @@ typedef struct {
     uint64_t msc_sectors;
     uint8_t keyboard[8];
     int buttons;
-    int active, quarantined, stopping, parked;
+    int active, quarantined, stopping, parked, mtp;
     UsbNcm ncm;
     uint64_t net_phys;
     uint8_t *net_dma;
@@ -380,10 +380,44 @@ static int media_configuration(const uint8_t *bytes, unsigned length, unsigned v
     return media && interfaces == bytes[4];
 }
 
+/* Select only an explicit still-image interface. Vendor charging and
+   debugging functions stay parked even on a recognized phone. */
+static int media_pipes(Device *dev, const uint8_t *bytes, unsigned length){
+    unsigned in=0,out=0,ip=0,op=0,selected=0;
+    for(unsigned i=9;i<length;){
+        const uint8_t *p=bytes+i;
+        if(length-i<2 || p[0]<2 || p[0]>length-i) return 0;
+        if(p[1]==4){
+            if(p[0]<9) return 0;
+            if(selected) break;
+            selected=!p[3] && p[5]==6 && p[6]==1 && p[7]==1;
+        } else if(selected && p[1]==5){
+            if(p[0]<7) return 0;
+            if((p[3]&3)==2){
+                unsigned packet=word(p+4),ep=p[2]&15;
+                if(!ep || (p[2]&0x70) || !packet || packet>1024 || (packet&(packet-1))) return 0;
+                if(p[2]&128){
+                    if(in) return 0;
+                    in=ep*2+1; ip=packet;
+                } else {
+                    if(out) return 0;
+                    out=ep*2; op=packet;
+                }
+            }
+        }
+        i+=p[0];
+    }
+    if(!in || !out) return 0;
+    dev->endpoint=in; dev->packet=ip;
+    dev->bulk_out_ep=out; dev->bulk_out_packet=op;
+    return 1;
+}
+
 static int configure_media(Device *dev, unsigned length){
     const uint8_t *bytes = dev->memory->descriptor;
     if(hid_only || !media_configuration(bytes,length,device_ids[dev->port] >> 16)) return 0;
     dev->protocol = MEDIA_DEVICE;
+    dev->mtp = media_pipes(dev,bytes,length);
     probe_stage[dev->port] = 13;
     if(!control(dev,0,9,bytes[5],0,0)) return 0;
     /* Keep the USB address across polls. Android changes its USB identity
@@ -1618,11 +1652,11 @@ void TEZZ_ABI tezz_usb_msc_reset(void){
     msc_active_dev = -1;
 }
 
-static int usb_msc_transfer(int64_t lba, int64_t count, void *buffer, int write){
-    if(msc_active_dev < 0 || !devices[msc_active_dev].active || !msc_dma || !buffer ||
-       lba < 0 || count < 1 || (uint64_t)lba >= devices[msc_active_dev].msc_sectors ||
-       (uint64_t)count > devices[msc_active_dev].msc_sectors - (uint64_t)lba || (uint64_t)lba > 0xffffffffu) return -1;
-    Device *dev = &devices[msc_active_dev];
+static int msc_transfer_on(int index, int64_t lba, int64_t count, void *buffer, int write){
+    if(index < 0 || !devices[index].active || !msc_dma || !buffer ||
+       lba < 0 || count < 1 || (uint64_t)lba >= devices[index].msc_sectors ||
+       (uint64_t)count > devices[index].msc_sectors - (uint64_t)lba || (uint64_t)lba > 0xffffffffu) return -1;
+    Device *dev = &devices[index];
     uint8_t *ptr = (uint8_t *)buffer;
     // One normal TRB per data stage. Stop at the next 64 KiB boundary.
     unsigned limit = (65536u - ((msc_dma_phys + 4096) & 65535u)) / 512u;
@@ -1646,6 +1680,82 @@ static int usb_msc_transfer(int64_t lba, int64_t count, void *buffer, int write)
         ptr += bytes;
     }
     return 0;
+}
+
+static int usb_msc_transfer(int64_t lba, int64_t count, void *buffer, int write){
+    return msc_transfer_on(msc_active_dev,lba,count,buffer,write);
+}
+
+// Never switch the block device used by the persistent /home mount.
+// The importer runs synchronously in the foreground, outside hub polling.
+int64_t tezz_extra_drive(int *index){
+    if(hub_pending || hid_only) return -1;
+    *index=-1;
+    for(unsigned i=0;i<DEVICES;i++){
+        Device *d=&devices[i];
+        if((int)i==msc_active_dev || !d->active || d->protocol!=0x50 ||
+           !d->msc_sectors || d->quarantined) continue;
+        if(*index>=0) return -2;
+        *index=(int)i;
+    }
+    return *index<0?0:(int64_t)devices[*index].msc_sectors;
+}
+
+int tezz_extra_read(int index,uint32_t lba,void *dst){
+    if(index<0 || index>=DEVICES || index==msc_active_dev || hub_pending) return -1;
+    Device *d=&devices[index];
+    if(!d->active || d->protocol!=0x50 || d->quarantined) return -1;
+    unsigned flags=PORT_CONNECTED|PORT_ENABLED|PORT_CONNECT_CHANGE;
+    if((read32(operational,root_port(d->port))&flags)!=(PORT_CONNECTED|PORT_ENABLED)) return -1;
+    return msc_transfer_on(index,lba,1,dst,0);
+}
+
+/* Configure bulk endpoints only for an explicit Phone import. No repeating
+   transfers are armed. A failed pipe cannot be reused until re-enumeration. */
+int tezz_mtp_open(void){
+    if(hub_pending || hid_only) return -1;
+    int found=-1;
+    for(int i=0;i<DEVICES;i++){
+        Device *d=&devices[i];
+        if(!d->parked || d->protocol!=MEDIA_DEVICE || d->quarantined || d->mtp<=0) continue;
+        if(found>=0) return -1;
+        found=i;
+    }
+    if(found<0) return -1;
+    Device *d=&devices[found];
+    if(d->mtp==2) return found;
+    uint32_t *input=d->memory->input;
+    memset(input,0,sizeof(d->memory->input));
+    input[1]=1u|(1u<<d->endpoint)|(1u<<d->bulk_out_ep);
+    unsigned high=d->endpoint>d->bulk_out_ep?d->endpoint:d->bulk_out_ep;
+    uint32_t *slot=context(input,1);
+    slot[0]=(d->speed<<20)|(high<<27);
+    slot[1]=d->port<<16;
+    endpoint_context(context(input,d->endpoint+1),&d->interrupt,6,d->packet,0);
+    endpoint_context(context(input,d->bulk_out_ep+1),&d->bulk_out,2,d->bulk_out_packet,0);
+    d->mtp=-1;
+    if(!command(CONFIGURE_EP,d->slot,physical(input),0)) return -1;
+    d->mtp=2;
+    return found;
+}
+
+void tezz_mtp_abort(int index){
+    if(index>=0 && index<DEVICES) devices[index].mtp=-1;
+}
+
+int tezz_mtp_bulk(int index, int input, uint8_t *bytes, unsigned length){
+    if(index<0 || index>=DEVICES || hub_pending || !bytes || !length) return -1;
+    Device *d=&devices[index];
+    if(d->mtp!=2 || !d->parked || d->quarantined || length>sizeof d->memory->descriptor) return -1;
+    unsigned flags=PORT_CONNECTED|PORT_ENABLED|PORT_CONNECT_CHANGE;
+    if((read32(operational,root_port(d->port))&flags)!=(PORT_CONNECTED|PORT_ENABLED)) return -1;
+    uint8_t *buf=d->memory->descriptor;
+    if(!input) memcpy(buf,bytes,length);
+    unsigned actual=0;
+    if(!bulk_transfer_ms(d,input?d->endpoint:d->bulk_out_ep,input?&d->interrupt:&d->bulk_out,
+                        physical(buf),length,&actual,750)) return -1;
+    if(input) memcpy(bytes,buf,actual);
+    return (int)actual;
 }
 
 int64_t TEZZ_ABI tezz_usb_msc_read(int64_t lba, int64_t count, void *buffer){

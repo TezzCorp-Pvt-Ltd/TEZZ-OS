@@ -69,6 +69,13 @@ static void test_media(void){
     *media = (Device){.port=2,.slot=2,.memory=&mock.device[1]};
     uint8_t *config = media->memory->descriptor;
     const uint8_t mtp[] = {9,2,18,0,1,3,0,0x80,50,9,4,0,0,0,6,1,1,0};
+    const uint8_t pipes[] = {9,2,32,0,1,3,0,0x80,50,9,4,0,0,2,6,1,1,0,
+                              7,5,0x81,2,0,2,0,7,5,2,2,0,2,0};
+    Device probe = {0};
+    assert(media_pipes(&probe,pipes,sizeof pipes));
+    assert(probe.endpoint==3 && probe.bulk_out_ep==4 && probe.packet==512);
+    assert(!media_pipes(&probe,pipes,sizeof pipes-1));
+    assert(!media_pipes(&probe,mtp,sizeof mtp));
     assert(media_configuration(mtp,sizeof(mtp),0));
     assert(!media_configuration(mtp,sizeof(mtp)-1,0));
     memcpy(config,mtp,sizeof(mtp));

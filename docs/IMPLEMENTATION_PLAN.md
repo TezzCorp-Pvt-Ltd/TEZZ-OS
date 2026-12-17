@@ -1,5 +1,7 @@
 # TEZZOS daily-use implementation plan
 
+The [0.1.25 workspace guide](WORKSPACE_0.1.25.md) covers the next USB test build, verification steps and outstanding implementation work.
+
 ## 0.1.24 • One combined hardware test build
 
 The 0.1.23 Latitude test reached the desktop, associated with Airtel and served a live SSH report. The report showed a RAM-backed home directory, 987 MiB free, 1,949 MiB labelled used and four TX frames even during SSH. The allocator tracked only the first GiB. This release addresses those three findings.

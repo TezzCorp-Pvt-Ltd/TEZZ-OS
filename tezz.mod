@@ -1,5 +1,5 @@
 name = tezzos
-version = 0.1.24
+version = 0.1.25
 module_root = lib
 dep.sys = 0.1.0
 dep.serial = 0.1.0
@@ -27,6 +27,7 @@ dep.cpu = 0.1.0
 dep.pci = 0.1.0
 dep.ata = 0.1.0
 dep.display = 0.1.0
+dep.tn_runner = 0.1.0
 dep.wireless = 0.1.0
 dep.iwl8265 = 0.1.0
 dep.iwl_boot = 0.1.0

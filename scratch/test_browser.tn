@@ -51,5 +51,11 @@ fn main() -> int:
     if !same(browser.target(0),"http://localhost:8080/docs?a=1&b=2"): ret 17
     page("<p>One<p>Two<p>Three")
     if browser.total() != 3 || !same(browser.line(2),"Three"): ret 18
+    page("<style>.box {background-color:white;color:black}</style><div class='box'><script>document.write('Hi ' + \"there\"); document.write('!')</script></div>")
+    if !same(browser.line(0),"Hi there!") || browser.background(0) != 0xffffff || browser.color(0) != 0: ret 19
+    page("<script>document.write('partial'); bad()</script><script src='url'>document.write('external')</script>Safe")
+    if !same(browser.line(0),"Safe"): ret 20
+    page("<pre><script>document.writeln('one'); document.write('two')</script></pre>")
+    if !same(browser.line(0),"one") || !same(browser.line(1),"two"): ret 21
     say "Browser reader tests passed"
     ret 0

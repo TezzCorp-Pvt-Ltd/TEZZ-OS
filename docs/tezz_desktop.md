@@ -4,7 +4,7 @@
 
 ### Latitude 5480 input and desktop
 
-For 0.1.24 use the freshly built 52 MiB `tezzos-usb.img`. Its dedicated TEZZFS partition can persist Notes and Settings. Check `lsblk` after normal boot for the active volume and generation. The published [single-partition USB image](https://tezznative.org/download/tezzos/0.1.22/tezzos-usb.img) is the earlier 0.1.22 build. The UEFI loader contains the same TEZZ KERNAL as the ISO. It does not need to open a separate kernel file on the USB. It prefers the console display, preserves compatible panel modes and tries lower resolutions in recovery. The 0.1.22 images are unsigned.
+For 0.1.25 use the freshly built 52 MiB `tezzos-usb.img`. Its dedicated TEZZFS partition can persist Notes and Settings. Check `lsblk` after normal boot for the active volume and generation. The published [single-partition USB image](https://tezznative.org/download/tezzos/0.1.22/tezzos-usb.img) is the earlier 0.1.22 build. The UEFI loader contains the same TEZZ KERNAL as the ISO. It does not need to open a separate kernel file on the USB. It prefers the console display, preserves compatible panel modes and tries lower resolutions in recovery. The 0.1.22 images are unsigned.
 
 ### Android USB tethering
 
@@ -210,7 +210,7 @@ Use a trusted local network with both computers on the same IPv4 subnet. Keep TC
 
 One client key can use the `tezz` account for up to 15 minutes. An idle connection times out after three minutes. Losing the lease or changing the interface address shuts the service down. A fresh window generates a new host key. If the client cannot reach TEZZOS, check the current address and whether the hotspot isolates clients.
 
-The [server](../drivers/ssh.c) handles `help`, `report`, `version`, `uptime`, `net`, `wifi`, `battery`, `mem`, `gpuinfo`, `lscpu`, `lspci`, `lsblk`, `usb` and `exit`. It supports [public-key authentication](https://www.rfc-editor.org/rfc/rfc4252.html) with [ECDSA P-256 and ECDH P-256](https://www.rfc-editor.org/rfc/rfc5656.html) and OpenSSH AES-128-GCM. It requires hardware randomness. Passwords, arbitrary shell commands, files, forwarding and SSH rekeying are unsupported.
+The [server](../drivers/ssh.c) handles `help`, `report`, `version`, `uptime`, `net`, `wifi`, `battery`, `mem`, `gpuinfo`, `lscpu`, `lspci`, `lsblk`, `usb` and `exit`. It supports [public-key authentication](https://www.rfc-editor.org/rfc/rfc4252.html) with [ECDSA P-256 and ECDH P-256](https://www.rfc-editor.org/rfc/rfc5656.html) and OpenSSH AES-128-GCM. It requires hardware randomness. The local user can also enable [limited text file exchange](WORKSPACE_0.1.25.md#ssh-file-exchange). Passwords, arbitrary shell commands, forwarding, SFTP and SSH rekeying are unsupported.
 
 Run `python scratch/test_ssh_vm.py build/input123/final/tezzos.iso --out build/input123/ssh` with the path to your ISO to repeat the QEMU loopback test.
 
@@ -245,8 +245,8 @@ The image contains the unmodified [Intel API 36 firmware](https://gitlab.com/ker
 | --- | --- | --- |
 | F1 | Terminal | Type `version`, `clear` twice and `net`. Scroll with the wheel or Page Up and Page Down. |
 | F2 | Settings | Change the clock and date format, inspect power status, choose a solid or wave wallpaper, toggle the activity light and switch between outline and live dragging. Settings persist on a mounted TEZZFS home volume. RAM-only sessions reset on reboot. |
-| F3 | Notes | Edit a single line of up to 511 bytes. Use Ctrl+S and check `cat /home/desktop-note.txt` in Terminal. The note survives reboot only with a mounted TEZZFS home volume. |
-| F4 | Files | Navigate folders, preview a text file or create a file or folder. Enter in the name field creates a file. Names take 1–31 bytes. Confirm a deletion before it takes effect. |
+| F3 | Notes | Edit text up to 4096 bytes with at most 511 bytes per line. Press Enter to split and Up or Down to move. Use Ctrl+S and check `cat /home/desktop-note.txt` in Terminal. The note survives reboot only with a mounted TEZZFS home volume. |
+| F4 | Files | Navigate folders, preview, copy, rename, open files in Notes or import from USB or phone storage. Enter in the name field creates a file. Names take 1–31 bytes. Confirm a deletion before it takes effect. |
 | F5 | Browser | Ctrl+L selects the address. Enter opens it, Esc stops a request and Alt+Left or Alt+Right navigates history. Click a link row to follow it. |
 | F6 | Network | Click the taskbar network indicator or press F6. Use Tab or arrow keys to select a control and Enter to activate it. Wi-Fi details are selected first. |
 
@@ -263,7 +263,7 @@ In one QEMU q35 software-display comparison, the host injected 24 keys per app t
 | Terminal | 28.80 / 31.24 ms | 15.74 / 29.27 ms |
 | Notes | 16.04 / 29.45 ms | 15.56 / 17.35 ms |
 
-The [freestanding network modules](https://github.com/TezzCorp-Pvt-Ltd/TezzNative/blob/06bf8aef39c4ba7c31ba97332a2fac3f44e760c9/docs/FREESTANDING_NETWORK.md) use kernel Ethernet frames and monotonic milliseconds. Only one HTTP exchange runs at a time. The 1 MiB browser limit includes headers and framing. The other three channels retain their 64 KiB limits. The browser lays out basic HTML as text with printable ASCII glyphs. It supports a limited set of type, class, ID and inline CSS rules for text, whitespace, visibility and alignment. Scripts stay inert. General CSS layout and process isolation are unavailable. The transport has four TCP channels and link-local IPv6. Browser uses channel zero. Use test pages without private data.
+The [freestanding network modules](https://github.com/TezzCorp-Pvt-Ltd/TezzNative/blob/06bf8aef39c4ba7c31ba97332a2fac3f44e760c9/docs/FREESTANDING_NETWORK.md) use kernel Ethernet frames and monotonic milliseconds. Only one HTTP exchange runs at a time. The 1 MiB browser limit includes headers and framing. The other three channels retain their 64 KiB limits. The browser lays out basic HTML as text with printable ASCII glyphs. It supports a limited set of type, class, ID and inline CSS rules for text, whitespace, visibility and alignment. Attribute-free inline scripts can print string literals with document.write and document.writeln. Other scripts are ignored. General CSS layout and process isolation are unavailable. The transport has four TCP channels and link-local IPv6. Browser uses channel zero. Use test pages without private data.
 
 HTTPS uses [BearSSL and embedded Mozilla trust roots](../vendor/TLS.md). Set the RTC to UTC and expose RDRAND in the guest with `-cpu max`. The browser verifies the DNS hostname, certificate chain and validity dates before sending a request. It refuses automatic redirects to plaintext HTTP. TLS 1.3, numeric HTTPS hosts and revocation checks are unavailable. With public Internet access, run `python scratch/test_https_vm.py build/tezzos.iso --out build/tls-live` to load example.com and check rejection of mismatched, expired and untrusted certificates.
 

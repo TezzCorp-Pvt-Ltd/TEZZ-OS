@@ -1,9 +1,10 @@
 import "bare_http"
 
-// Bounded, non-executing reader. A parsed rule stores only offsets into
+// Bounded reader with a text-only script interpreter. A parsed rule stores only offsets into
 // this response. Nothing in the layout stack survives a page reflow.
 struct WebStyle:
     ink:int
+    background:int
     display:int
     align:int
     transform:int
@@ -26,6 +27,7 @@ static let rules:int
 static let stack:[WebBox;33]
 static let depth:int
 static let inks:[int;512]
+static let backgrounds:[int;512]
 static let lines:[u8;65536]
 static let row:int
 static let col:int
@@ -45,9 +47,19 @@ fn target(index:int) -> str:
     if index < 0 || index >= row || targets[index] < 1: ret ""
     unsafe: ret (&links[(targets[index]-1)*256]) as str
 
+fn background(index:int) -> int:
+    if index < 0 || index >= row || backgrounds[index] == 0: ret 0x0F1A26
+    ret backgrounds[index]-1
+
 fn color(index:int) -> int:
-    if index < 0 || index >= row || inks[index] == 0: ret 0xEAF3FC
-    ret inks[index]
+    if index < 0 || index >= row: ret 0xEAF3FC
+    dark:bool = _light(background(index)) < 1280
+    if inks[index] > 0:
+        rgb:int = inks[index]-1
+        diff:int = _light(rgb)-_light(background(index))
+        if diff > 720 || diff < -720: ret rgb
+    if dark: ret 0xEAF3FC
+    ret 0x102030
 
 fn _lower(c:int) -> int:
     if c >= 65 && c <= 90: ret c+32
@@ -77,8 +89,19 @@ fn _digit(c:int) -> int:
     if c >= 97 && c <= 102: ret c-87
     ret -1
 
+fn _light(rgb:int) -> int:
+    ret (rgb>>16)*3+((rgb>>8)&255)*6+(rgb&255)
+
 fn _ink(p:*u8,n:int) -> int:
     unsafe:
+        if _eq(p,n,"white"): ret 0x1000000
+        if _eq(p,n,"black"): ret 1
+        if _eq(p,n,"red"): ret 0xff0001
+        if _eq(p,n,"blue"): ret 0x000100
+        if _eq(p,n,"green"): ret 0x008001
+        if _eq(p,n,"yellow"): ret 0xffff01
+        if _eq(p,n,"silver"): ret 0xc0c0c1
+        if _eq(p,n,"navy"): ret 0x000081
         if (n != 4 && n != 7) || p[0] != 35: ret 0
         rgb:int = 0
         i:int = 1
@@ -88,9 +111,8 @@ fn _ink(p:*u8,n:int) -> int:
             if n == 4: rgb = rgb*256+17*v
             else: rgb = rgb*16+v
             i += 1
-        // Keep text visible on the dark reader surface.
-        if (rgb>>16)*3+((rgb>>8)&255)*6+(rgb&255) < 1000: ret 0xEAF3FC
-        ret rgb
+        // Zero denotes unspecified. Preserve black as a real color.
+        ret rgb+1
 
 fn _css(s:*WebStyle,p:*u8,n:int) -> int:
     unsafe:
@@ -113,6 +135,9 @@ fn _css(s:*WebStyle,p:*u8,n:int) -> int:
             if _eq(p+k,end-k,"color"):
                 ink:int = _ink(v,m)
                 if ink != 0: s[0].ink = ink
+            else if _eq(p+k,end-k,"background-color") || _eq(p+k,end-k,"background"):
+                bg:int = _ink(v,m)
+                if bg != 0: s[0].background = bg
             else if _eq(p+k,end-k,"display"):
                 if _eq(v,m,"none"): s[0].display = 3
                 if _eq(v,m,"block"): s[0].display = 2
@@ -177,6 +202,7 @@ fn _apply(s:*WebStyle,p:*u8,first:int,n:int,rank:int) -> int:
                 a:WebStyle = sheet[i].style
                 if a.display > 0: s[0].display = a.display
                 if a.align > 0: s[0].align = a.align
+                if a.background > 0: s[0].background = a.background
                 if a.ink > 0: s[0].ink = a.ink
                 if a.transform > 0: s[0].transform = a.transform
                 if a.white > 0: s[0].white = a.white
@@ -216,6 +242,7 @@ fn _char(c:int) -> int:
         col += 1
     space = false
     if col == 0:
+        backgrounds[row] = stack[depth].style.background
         inks[row] = stack[depth].style.ink
         targets[row] = anchor
     if stack[depth].style.transform == 2 && c >= 97 && c <= 122: c -= 32
@@ -333,7 +360,7 @@ fn _open_box(p:*u8,first:int,n:int,end:int) -> int:
         img:bool = _eq(t,n,"img")
         if n == 2 && _lower(t[0] as int) == 104 && t[1] >= 49 && t[1] <= 54:
             s.display = 2
-            s.ink = 0x8CE6CD
+            s.ink = 0x8CE6CE
         else if list_item || _eq(t,n,"p") || _eq(t,n,"div") || _eq(t,n,"article") || _eq(t,n,"header") || _eq(t,n,"footer") || _eq(t,n,"section") || _eq(t,n,"tr") || _eq(t,n,"blockquote") || _eq(t,n,"main") || _eq(t,n,"nav") || _eq(t,n,"ol") || _eq(t,n,"ul"): s.display = 2
         else if _eq(t,n,"pre"):
             s.display = 2
@@ -350,6 +377,63 @@ fn _open_box(p:*u8,first:int,n:int,end:int) -> int:
             _char(45)
             _char(32)
     ret 0
+
+// Strict subset. Parse the entire script before emitting text. No DOM handles,
+// callbacks, network, local files, eval, recursion or unbounded expansion.
+static let script_text:[u8;4096]
+fn _ws(p:*u8,i:int,n:int) -> int:
+    unsafe:
+        while i < n && (p[i] == 32 || p[i] == 9 || p[i] == 10 || p[i] == 13): i += 1
+    ret i
+
+fn _script(p:*u8,n:int) -> int:
+    if n < 1 || n > 8192 || stack[depth].style.display == 3: ret 0
+    unsafe:
+        used:int = 0
+        i:int = _ws(p,0,n)
+        while i < n:
+            if n-i < 14 || !_same(p+i,"document.write" as *u8,14,false): ret 0
+            i += 14
+            newline:bool = i+2 <= n && p[i] == 108 && p[i+1] == 110
+            if newline: i += 2
+            i = _ws(p,i,n)
+            if i >= n || p[i] != 40: ret 0
+            while i < n:
+                i = _ws(p,i+1,n)
+                if i >= n || (p[i] != 39 && p[i] != 34): ret 0
+                quote:int = p[i] as int
+                i += 1
+                while i < n && (p[i] as int) != quote:
+                    c:int = p[i] as int
+                    if c < 32 || c > 126 || c == 60 || used >= 4095: ret 0
+                    if c == 92:
+                        i += 1
+                        if i >= n: ret 0
+                        c = p[i] as int
+                        if c == 110: c = 10
+                        else if c != 92 && c != 34 && c != 39: ret 0
+                    script_text[used] = c as u8
+                    used += 1
+                    i += 1
+                if i >= n: ret 0
+                i = _ws(p,i+1,n)
+                if i >= n: ret 0
+                if p[i] == 41: break
+                if p[i] != 43: ret 0
+            if newline:
+                if used >= 4095: ret 0
+                script_text[used] = 10 as u8
+                used += 1
+            i = _ws(p,i+1,n)
+            if i < n:
+                if p[i] != 59: ret 0
+                i = _ws(p,i+1,n)
+        i = 0
+        while i < used:
+            if script_text[i] == 10 && stack[depth].style.white == 2: _break()
+            else: _char(script_text[i] as int)
+            i += 1
+        ret used
 
 // Comments and raw script/style content are never reinterpreted as markup.
 fn _markup(p:*u8,i:int,n:int) -> int:
@@ -378,9 +462,11 @@ fn _markup(p:*u8,i:int,n:int) -> int:
         if style || _eq(p+first,size,"script"):
             i += 1
             begin:int = i
+            inline_script:bool = _ws(p,first+size,i-1) == i-1
             while i+2+size < n:
                 if p[i] == 60 && p[i+1] == 47 && _same(p+first,p+i+2,size,true) && (p[i+2+size] == 62 || p[i+2+size] <= 32):
                     if style: _stylesheet(p,begin,i)
+                    else if inline_script: _script(p+begin,i-begin)
                     while i < n && p[i] != 62: i += 1
                     ret i+1
                 i += 1

@@ -51,8 +51,15 @@ def boot(args, folder, disk, generation, text, update):
             if args.memory == "5G":
                 assert managed > 1048576, managed
             guest_command(guest, "cat /home/desktop-note.txt", "\n"+(text or update)+"\n")
+            if generation == 3:
+                guest_command(guest, "write /home/desktop-note.txt bad", "failed to write")
+                guest_command(guest, "cat /home/desktop-note.txt", "\nbravo\n")
             if text and update:
+                guest_command(guest, "chmod 400 /home/desktop-note.txt", "Permissions updated")
+                guest_command(guest, "write /home/desktop-note.txt bad", "failed to write")
+                guest_command(guest, "chmod 600 /home/desktop-note.txt", "Permissions updated")
                 guest_command(guest, "write /home/desktop-note.txt "+update, f"Wrote {len(update)} bytes")
+                guest_command(guest, "chmod 400 /home/desktop-note.txt", "Permissions updated")
                 guest_command(guest, "sync", "TEZZFS /home committed.")
             print(f"Generation {generation} read {text!r} wrote {update!r}", flush=True)
             print(guest.log().split("TEZZFS USB")[-1][-900:], flush=True)
