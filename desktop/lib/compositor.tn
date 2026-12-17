@@ -38,6 +38,7 @@ extern fn tezz_wifi_submit(i:int,generation:int,kind:int) -> int
 extern fn tezz_wifi_present() -> int
 extern fn tezz_wifi_phase() -> int
 extern fn tezz_wifi_request(stop:int) -> int
+extern fn tezz_ssh_step(now:int,addr:int,mask:int) -> int
 extern fn tezz_wifi_step(now:int) -> int
 extern fn tezz_wifi_status() -> str
 extern fn tezz_wifi_adapter() -> str
@@ -319,6 +320,8 @@ fn service_network(now:int) -> int:
             bare_net.reset_adapter()
             stage = tezz_nic_step(want as int)
         acquired:int = 0
+        // Expire SSH authorization before handling another incoming packet.
+        if want && stage == 1 && snapshot[0] == 3: tezz_ssh_step(now,snapshot[1],snapshot[4])
         if want && stage == 1: acquired = bare_net.poll(now)
         i:int = 0
         while i < 7:
@@ -327,6 +330,8 @@ fn service_network(now:int) -> int:
         if want && stage == 2: snapshot[0] = 1
         if want && stage == 3: snapshot[0] = 5
         if want && stage < 0: snapshot[0] = 6
+        if snapshot[0] == 3: tezz_ssh_step(now,snapshot[1],snapshot[4])
+        else: tezz_ssh_step(now,0,0)
         if acquired > 0: tezz_network_log("DHCP lease acquired")
         ret 0
 
@@ -580,7 +585,7 @@ fn _wifi_input(d:*Desktop,e:GuiEvent) -> int:
             if !form:
                 _wifi_clear(d)
                 d[0].wifi_kind = tezz_wifi_kind(d[0].wifi_row)
-                if d[0].wifi_kind == -2: d[0].wifi_hint = "This channel is restricted to scanning."
+                if d[0].wifi_kind == -2: d[0].wifi_hint = "Channel restricted. Try hotspot channel 1, 6 or 11."
                 else if d[0].wifi_kind < 0: d[0].wifi_hint = "Use open, WPA2 or WPA3 Personal with AES."
                 else:
                     d[0].wifi_generation = tezz_wifi_generation()
@@ -908,7 +913,8 @@ fn _wifi_paint(d:*Desktop,screen:*GuiSurface,clip:*TzRect) -> int:
                 if _fill(screen,clip,TzRect{x:x+12,y:top,w:w-24,h:36},fill) < 0: ret -1
                 if idx == d[0].wifi_row && _fill(screen,clip,TzRect{x:x+12,y:top,w:3,h:36},0x59D6FF) < 0: ret -1
                 kind:int = tezz_wifi_kind(idx)
-                security:str = "Scan only"
+                security:str = "Other"
+                if kind == -2: security = "Limited"
                 tone:int = 0xBACBDC
                 if kind == 0: security = "Open"
                 if kind > 0:

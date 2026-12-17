@@ -1,0 +1,108 @@
+"""Loopback-only OpenSSH interoperability test with disposable keys."""
+import argparse
+import re
+import socket
+import subprocess as sp
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from time import sleep
+from test_uefi_vm import Guest
+
+
+def check(args, work):
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        port = s.getsockname()[1]
+    client, other = work / "client", work / "other"
+    for key in (client, other):
+        sp.run(["ssh-keygen", "-q", "-t", "ecdsa", "-b", "256", "-N", "", "-f", key], check=True)
+    fp = sp.check_output(["ssh-keygen", "-lf", str(client)+".pub"], text=True).split()[1]
+    dest = args.out.resolve()
+    dest.mkdir(parents=True, exist_ok=True)
+    serial = dest / "serial.log"
+    serial.write_bytes(b"")
+    vm = sp.Popen([
+        args.qemu, "-machine", "q35", "-cpu", "max", "-m", "512M",
+        "-qmp", "stdio", "-monitor", "none", "-display", "none", "-no-reboot",
+        "-serial", "file:"+serial.as_posix(), "-vga", "std", "-cdrom", args.image,
+        "-netdev", f"user,id=net,hostfwd=tcp:127.0.0.1:{port}-:2222", "-device", "e1000,netdev=net",
+    ], stdin=sp.PIPE, stdout=sp.PIPE)
+    known = work / "known"
+    ssh = None
+
+    def connect(key, command, initial=False):
+        return sp.Popen([
+            "ssh", "-v", "-F", "none", "-T" if command else "-tt",
+            "-o", "BatchMode=yes", "-o", "IdentitiesOnly=yes", "-o", "IdentityAgent=none",
+            "-o", "StrictHostKeyChecking="+("accept-new" if initial else "yes"),
+            "-o", "UserKnownHostsFile="+known.as_posix(), "-o", "ConnectTimeout=5",
+            "-p", str(port), "-i", key, "tezz@127.0.0.1", *command
+        ], stdin=sp.PIPE, stdout=sp.PIPE, stderr=sp.PIPE, text=True)
+
+    try:
+        guest = Guest(vm, dest, 90)
+        guest.until(lambda: "DHCP lease acquired" in guest.log(), "initial DHCP")
+        guest.key("f1")
+        sleep(0.6)
+        guest.type("ssh\n")
+        guest.until(lambda: "SSH off." in guest.log(), "default off")
+        guest.type("ssh on\n")
+        guest.until(lambda: "Host SHA256:" in guest.log(), "listener")
+        host = re.search(r"Host (SHA256:\S+)", guest.log())[1]
+        ssh = connect(client, ["report"], True)
+        sleep(0.5)
+        guest.type("ssh allow\n")
+        guest.until(lambda: "verify the pending client fingerprint first" in guest.log(), "unreviewed key rejection")
+        for _ in range(6):
+            sleep(0.5)
+            if ssh.poll() is not None:
+                raise RuntimeError(ssh.communicate()[1])
+            guest.type("ssh\n")
+            if "Pending "+fp in guest.log():
+                break
+        assert "Pending "+fp in guest.log(), guest.log()[-1200:]
+        assert host in sp.check_output(["ssh-keygen", "-lf", known], text=True)
+        assert ssh.poll() is None
+        guest.type("ssh allow\n")
+        out, err = ssh.communicate(timeout=12)
+        assert ssh.returncode == 0 and all(s in out for s in ("TEZZOS", "IPv4", "Display controller", "CPU family")), (out, err)
+        print(out)
+        sleep(0.4)
+        ssh = connect(other, ["net"])
+        out, err = ssh.communicate(timeout=12)
+        assert ssh.returncode and "Permission denied" in err and not out, (out,err)
+        sleep(0.4)
+        ssh = connect(client, ["reboot"])
+        out, err = ssh.communicate(timeout=12)
+        assert ssh.returncode == 127 and "Read-only" in out, (out,err)
+        sleep(0.4)
+        ssh = connect(client, [])
+        out, err = ssh.communicate("version\nnet\nlspci\nlsblk\nusb\nexit\n", timeout=12)
+        assert ssh.returncode == 0 and all(s in out for s in ("TEZZOS", "IPv4", "Slot", "MOUNTPOINT", "xHCI")), (out,err)
+        guest.type("ssh off\n")
+        guest.until(lambda: guest.log().count("SSH off.") >= 2, "shutdown")
+        ssh = connect(client, ["report"])
+        out, err = ssh.communicate(timeout=10)
+        assert ssh.returncode and not out, (out,err)
+        guest.type("ssh on\n")
+        guest.until(lambda: guest.log().count("Waiting for ECDSA") >= 2, "restart")
+        guest.type("net off\n")
+        sleep(0.5)
+        guest.type("ssh\n")
+        sleep(0.3)
+        assert guest.log().count("SSH off.") >= 3, guest.log()[-800:]
+        print("OpenSSH pairing, authenticated reports, rejected key, command restrictions, interactive console, shutdown and link revocation passed")
+    finally:
+        for p in (ssh, vm):
+            if p and p.poll() is None:
+                p.kill()
+                p.wait()
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("image", type=Path)
+    parser.add_argument("--out", type=Path, required=True)
+    parser.add_argument("--qemu", default="qemu-system-x86_64")
+    with TemporaryDirectory() as tmp:
+        check(parser.parse_args(), Path(tmp))

@@ -17,6 +17,7 @@ static let rx_mask:int
 static let station:[u8;6]
 static let have_station:bool
 static let names:[u8;1056]
+static let on_primary:[bool;32]
 static let bands:[int;32]
 static let levels:[int;32]
 static let protected_net:[bool;32]
@@ -291,7 +292,7 @@ fn phy(addr:int,len:int) -> int:
 fn mpdu(addr:int,len:int) -> int:
   if addr == 0 || len < 46 || channel == 0: ret 0
   n:int = word(addr)
-  if n < 38 || n > len-8: ret 0
+  if n < 38 || n > 2304 || n > len-8: ret 0
   if (word(addr+4+n) & 3) != 3: ret 0
   // Reject fragmented, protected and four-address management frames.
   kind:int = word(addr+4) & 0x47ff
@@ -301,6 +302,8 @@ fn mpdu(addr:int,len:int) -> int:
   if key == 0 || (key & 1) != 0: ret 0
   unsafe:
     b:*u8 = addr as *u8
+    if word(addr+14) != word(addr+20) || word(addr+16) != word(addr+22) || word(addr+18) != word(addr+24): ret 0
+    primary:int = 0
     pos:int = 40
     ssid:int = 0
     width:int = 0
@@ -313,21 +316,34 @@ fn mpdu(addr:int,len:int) -> int:
         if ssid != 0 || size == 0 || size > 32 || (b[pos] as int) == 0: ret 0
         ssid = pos
         width = size
+      if id == 3 || id == 61:
+        if (id == 3 && size != 1) || (id == 61 && size != 22): ret 0
+        advertised:int = b[pos] as int
+        if advertised == 0 || (primary != 0 && primary != advertised): ret 0
+        primary = advertised
       pos += size
     if pos != n+4 || ssid == 0: ret 0
     idx:int = 0
     while idx < found && keys[idx] != key: idx += 1
     if idx >= 32: ret 0
+    // Overlapping 2.4 GHz channels can deliver the same beacon on
+    // several scan dwells. Keep its primary and prefer a direct sample.
+    if primary == 0: primary = channel
+    if primary != channel:
+      if primary > 14 || channel > 14 || primary > channel+4 || channel > primary+4: ret 0
+      slot:int = 0
+      while slot < nchan && channels[slot] != primary: slot += 1
+      if slot == nchan: ret 0
+      if idx < found && on_primary[idx]: ret 0
     if idx == found: found += 1
-    sizes[idx] = 0
-    if n <= 2304:
-      k:int = 0
-      while k < n:
-        beacons[idx*2304+k] = b[4+k]
-        k += 1
-      sizes[idx] = n
+    on_primary[idx] = primary == channel
+    k:int = 0
+    while k < n:
+      beacons[idx*2304+k] = b[4+k]
+      k += 1
+    sizes[idx] = n
     keys[idx] = key
-    bands[idx] = channel
+    bands[idx] = primary
     levels[idx] = 0-signal
     protected_net[idx] = (word(addr+38) & 16) != 0
     j:int = 0

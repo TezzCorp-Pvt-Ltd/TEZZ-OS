@@ -509,6 +509,13 @@ fn print_wifi() -> int:
       vga.print_hex(wireless.station_detail(6),2)
       vga.print("  TX result ")
       vga.print_hex(wireless.station_detail(2),2)
+      vga.print("\nIdle probes ")
+      vga.print_int(wireless.station_detail(10))
+      vga.print("   Group key renewals ")
+      vga.print_int(wireless.station_detail(11))
+      if wireless.station_detail(9) != 0:
+        vga.print("   AP disconnect reason ")
+        vga.print_int(wireless.station_detail(9))
     vga.print("\n")
     if wireless.scan_command() == 0x16a || wireless.scan_command() == 0x16c:
       vga.print("PHY DB type ")

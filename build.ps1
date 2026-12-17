@@ -71,7 +71,7 @@ try {
     }
     $tlsFlags = @("-Os", "-fno-builtin", "-Idrivers/tls-include", "-Ivendor/bearssl/inc",
         "-Ivendor/bearssl/src", "-DBR_RDRAND=0", "-DBR_AES_X86NI=0", "-DBR_SSE2=0")
-    $tlsSources = @("drivers/https.c", "drivers/wifi.c") + @(Get-ChildItem vendor/bearssl/src -Recurse -Filter *.c |
+    $tlsSources = @("drivers/https.c", "drivers/wifi.c", "drivers/ssh.c") + @(Get-ChildItem vendor/bearssl/src -Recurse -Filter *.c |
         Sort-Object FullName | ForEach-Object { $_.FullName })
     foreach ($source in $tlsSources) {
         $object = Join-Path $out ("tls-{0}.o" -f [IO.Path]::GetFileNameWithoutExtension($source))

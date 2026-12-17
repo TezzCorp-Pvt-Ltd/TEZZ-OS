@@ -4,7 +4,7 @@
 
 ### Latitude 5480 input and desktop
 
-Use the [single-partition USB image](https://tezznative.org/download/tezzos/0.1.22/tezzos-usb.img) for this test. The UEFI loader contains the same TEZZ KERNAL as the ISO. It does not need to open a separate kernel file on the USB. It prefers the console display, preserves compatible panel modes and tries lower resolutions in recovery. The 0.1.22 images are unsigned.
+For 0.1.23 use the freshly built `tezzos-usb.img`. The published [single-partition USB image](https://tezznative.org/download/tezzos/0.1.22/tezzos-usb.img) is the earlier 0.1.22 build. The UEFI loader contains the same TEZZ KERNAL as the ISO. It does not need to open a separate kernel file on the USB. It prefers the console display, preserves compatible panel modes and tries lower resolutions in recovery. The 0.1.22 images are unsigned.
 
 ### Android USB tethering
 
@@ -182,7 +182,7 @@ The [NVM read](https://github.com/torvalds/linux/blob/v6.6/drivers/net/wireless/
 
 Test in normal mode with a nearby open, WPA2 Personal or WPA3 Personal (AES-CCMP) test network. Use a temporary test password. The station implementation is experimental.
 
-1. Select the network within three minutes of scan completion. Use **Next** or **Prev** for additional results. The wheel, arrow keys, Page Up, Page Down and Enter also work. Select a **Scan only** entry to see whether its channel or security prevents a join.
+1. Select the network within three minutes of scan completion. Use **Next** or **Prev** for additional results. The wheel, arrow keys, Page Up, Page Down and Enter also work. **Limited** means the Intel profile disallows transmitting on this channel. **Other** means the advertisement cannot be used for a supported association. Select the row for guidance.
 2. Enter 8 to 63 printable ASCII characters for WPA2 Personal or 1 to 63 for WPA3 Personal in the masked field. Click **Connect** or press **Enter**. **Back** or **Esc** clears the entry. An open network requires confirmation without a password.
 3. Wait for **Connected** and an IPv4 address. Select **Disconnect** to release the radio. If the connection fails, record the message and the outputs of `wifi` and `net` without including any password.
 
@@ -190,9 +190,29 @@ For a Terminal test, use `wifi scan`, wait for `wifi` to show selectable results
 
 When the Intel adapter replies to a reservation request, the [station](../drivers/wifi.c) waits for a [start notification](https://codebrowser.dev/linux/linux/drivers/net/wireless/intel/iwlwifi/fw/api/time-event.h.html#238) for the same event and MAC context. A missing or refused start triggers a bounded retry. Include the `Channel attempt` line from `wifi` when reporting a failure.
 
-The driver uses a single 20 MHz channel. WPA3 Personal uses [SAE](../drivers/wifi_sae.h) group 19 with hunting and pecking or hash-to-element, CCMP-128 and protected management frames with BIP-CMAC-128. When a network offers both PSK and SAE, TEZZOS chooses SAE and does not fall back after a failed handshake. The implementation is experimental and has not had an independent security review. Hidden networks, enterprise authentication, WPA2 with mandatory management protection, other SAE groups, password identifiers, roaming, key rotation and saved profiles are unsupported. A key change or link loss may require another scan and join.
+The driver uses a single 20 MHz channel. WPA3 Personal uses [SAE](../drivers/wifi_sae.h) group 19 with hunting and pecking or hash-to-element, CCMP-128 and protected management frames with BIP-CMAC-128. When a network offers both PSK and SAE, TEZZOS chooses SAE and does not fall back after a failed handshake. The implementation is experimental and has not had an independent security review. Hidden networks, enterprise authentication, WPA2 with mandatory management protection, other SAE groups, password identifiers, roaming, pairwise key rotation and saved profiles are unsupported. A channel change or link loss may require another scan and join.
 
-`scratch/test_iwl_transport.ps1` and `scratch/test_iwl_scan.tn` cover simulated calibration, region changes, scan and beacon handling. `python scratch/test_wifi_station.py --dhcp` uses a simulated access point for channel reservations, open association, WPA2 and WPA3 handshakes, protected management frames, encrypted DHCP, replay rejection and link loss. Association and DHCP need a Latitude retest. QEMU has no 8265 radio in this suite.
+In 0.1.23, a beacon picked up on an overlapping channel is assigned to the advertised primary channel if the current scan profile allows it. A direct observation takes priority. If the POCO F7 still shows **Limited** on channel 12, try a permitted channel such as 1, 6 or 11 if the phone exposes that setting. The driver continues to enforce the board and firmware channel restrictions.
+
+After joining, leave the link idle for at least a minute. Check `wifi` and `net` again and load a page. The driver probes after eight seconds without an acknowledged transmission. It requires both reception and acknowledgements to be absent for over 30 seconds before declaring an idle link lost. The `wifi` report counts probes and authenticated group-key renewals. A zero renewal count is normal until the AP rotates its keys. If the AP explicitly disconnects the station, record the reason code before scanning again.
+
+`scratch/test_iwl_transport.ps1` and `scratch/test_iwl_scan.tn` cover simulated calibration, region changes, scan and beacon handling. `python scratch/test_wifi_station.py --dhcp` uses a simulated access point for channel reservations, open association, WPA2 and WPA3 handshakes, protected management frames, encrypted DHCP, replay rejection and link loss. The new idle and key-renewal behavior needs a Latitude retest. QEMU has no 8265 radio in this suite.
+
+### SSH diagnostics
+
+Use a trusted local network with both computers on the same IPv4 subnet. Keep TCP port 2222 off the public internet. This experimental service runs in the kernel and has not been independently reviewed. It is disabled at boot.
+
+1. On TEZZOS, connect in **F6 > Wi-Fi** and run `net` in Terminal. Check that you have an IPv4 address. Run `ssh on` and leave the **Host SHA256** fingerprint visible.
+2. On a second computer with Python 3, OpenSSH and `ssh-keygen`, open the TEZZ-OS source directory. Run `python tools/tezz_ssh.py 192.168.1.18 report` using the current address from `net`. Omit `report` for an interactive diagnostic prompt. The [helper](../tools/tezz_ssh.py) prints its temporary client fingerprint.
+3. Compare the host fingerprint in the OpenSSH prompt with **Host SHA256** on TEZZOS. Accept only an exact match. While the client waits, run `ssh` locally on TEZZOS. Compare **Pending SHA256** with the client fingerprint printed in step 2. If the full values match, type `ssh allow` on TEZZOS within 90 seconds. On any mismatch run `ssh off`.
+4. Review the report before sharing it. It can include IP addresses, SSIDs, MAC addresses and device identifiers. Keep private keys and passwords on their original device.
+5. Use `exit` to end an interactive session and `ssh off` locally to revoke access. The helper removes its temporary key and host file on normal exit. Start a new window with `ssh off` then `ssh on` before running the helper again.
+
+One client key can use the `tezz` account for up to 15 minutes. An idle connection times out after three minutes. Losing the lease or changing the interface address shuts the service down. A fresh window generates a new host key. If the client cannot reach TEZZOS, check the current address and whether the hotspot isolates clients.
+
+The [server](../drivers/ssh.c) handles `help`, `report`, `version`, `uptime`, `net`, `wifi`, `battery`, `mem`, `gpuinfo`, `lscpu`, `lspci`, `lsblk`, `usb` and `exit`. It supports [public-key authentication](https://www.rfc-editor.org/rfc/rfc4252.html) with [ECDSA P-256 and ECDH P-256](https://www.rfc-editor.org/rfc/rfc5656.html) and OpenSSH AES-128-GCM. It requires hardware randomness. Passwords, arbitrary shell commands, files, forwarding and SSH rekeying are unsupported.
+
+Run `python scratch/test_ssh_vm.py build/input123/final/tezzos.iso --out build/input123/ssh` with the path to your ISO to repeat the QEMU loopback test.
 
 ### Reading the input counters
 

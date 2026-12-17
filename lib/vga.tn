@@ -220,6 +220,7 @@ fn make_attr(fg:int, bg:int) -> int:
   ret ((bg & 0x07) << 4) | (fg & 0x0F)
 
 fn set_color(fg:int, bg:int) -> int:
+  if capture != 0: ret 0
   g_attr = make_attr(fg, bg)
   if g_use_fb != 0: fb.set_color(fg, bg)
   ret 0
@@ -254,7 +255,31 @@ fn clear_row(row:int) -> int:
     col = col + 1
   ret 0
 
+// Synchronous diagnostic report on the desktop service thread.
+static let capture:int
+static let capacity:int
+static let used:int
+fn begin_report(addr:int,limit:int) -> int:
+  capture = addr
+  capacity = limit
+  used = 0
+  ret 0
+
+fn end_report() -> int:
+  capture = 0
+  ret used
+
 fn putc(ch:int) -> int:
+  if capture != 0:
+    unsafe:
+      dst:*u8 = capture as *u8
+      if ch == 10 && used+2 <= capacity:
+        dst[used] = 13 as u8
+        used += 1
+      if used < capacity && (ch == 10 || (ch >= 32 && ch < 127)):
+        dst[used] = ch as u8
+        used += 1
+    ret 0
   serial.putc(ch)
   if g_use_fb != 0: ret fb.putc(ch)
 
@@ -295,8 +320,9 @@ fn putc_at(row:int, col:int, ch:int, attr:int) -> int:
 
 fn print(s:str) -> int:
   if s == 0: ret 0
-  serial.print(s)
-  if g_use_fb != 0: ret fb.print(s)
+  if capture == 0:
+    serial.print(s)
+    if g_use_fb != 0: ret fb.print(s)
   unsafe:
     p:*char = s as *char
     i:int = 0

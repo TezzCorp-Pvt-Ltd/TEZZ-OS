@@ -488,7 +488,7 @@ int tezz_nic_send(const uint8_t *frame, unsigned len) {
     return 0;
 }
 
-int tezz_nic_recv(uint8_t *out, unsigned max_len) {
+static int nic_receive(uint8_t *out, unsigned max_len) {
     if (!tezz_nic_start() || !out) return 0;
     if (tether) return tether->recv(out, max_len);
     for (unsigned tries = 0; tries < COUNT; ++tries) {
@@ -505,4 +505,13 @@ int tezz_nic_recv(uint8_t *out, unsigned max_len) {
         if (ok) return (int)len;
     }
     return 0;
+}
+
+/* Optional local diagnostics listener. The regular stack still accounts
+ * for the frame and ignores TCP ports outside its own client streams. */
+void (*tezz_local_listener)(const uint8_t *, unsigned);
+int tezz_nic_recv(uint8_t *out, unsigned max_len) {
+    int n = nic_receive(out, max_len);
+    if (n > 0 && tezz_local_listener) tezz_local_listener(out, (unsigned)n);
+    return n;
 }

@@ -142,6 +142,7 @@ fn run() -> int:
   iwl_scan.set16(p+28,45)
   iwl_io.emit(rx,128,54,0x800000c1,42)
   iwl_scan.set16(p+128+4,0x80)
+  iwl_scan.set16(p+128+14,2)
   iwl_scan.set16(p+128+20,2)
   iwl_scan.set16(p+128+40,0x400)
   iwl_scan.set32(p+128+42,0x74736554)
@@ -160,7 +161,11 @@ fn run() -> int:
   if result != 2 || iwl_scan.count() != 1 || iwl_scan.info(0,1) != -45: ret 15
   if iwl_transport.frame_queue() != 0 || iwl_transport.frame(0,p+132,42,0x420a) != 0: ret 64
   if iwl_io.word(1,0) != 0x0500001c || iwl_io.word(75,4) != 0x101054 || iwl_io.word(75,5) != 288: ret 65
-  if iwl_io.word(284,256) != 13 || iwl_io.read_csr(0x1000,0x460) != 0x501: ret 66
+  if (iwl_io.word(284,256) & 65535) != 13 || iwl_io.read_csr(0x1000,0x460) != 0x501: ret 66
+  iwl_scan.set16(p+132,0x148)
+  if iwl_transport.frame(1,p+132,24,0x420a) != 0: ret 71
+  if iwl_io.word(75,32) != 0x02000000 || iwl_io.word(1,1) != 24: ret 72
+  if (iwl_io.word(284,256) >> 16) != 8 || iwl_io.read_csr(0x1000,0x460) != 0x502: ret 73
   iwl_service.stop()
   if !iwl_io.idle(): ret 16
   ret 0

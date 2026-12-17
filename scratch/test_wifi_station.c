@@ -269,6 +269,53 @@ static void lease(void) {
 #else
 static void lease(void) {}
 #endif
+/* Synthetic WPA2 GTK exchange for the same IEEE association. */
+static const uint8_t psk_group1[]={
+    2,3,0,127,2,19,130,0,16,0,0,0,0,0,0,0,
+    3,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,
+    0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,
+    0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,
+    0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,
+    0,7,238,42,223,182,170,208,204,192,251,68,241,66,22,240,
+    191,0,32,104,28,105,172,1,29,244,79,119,212,244,145,169,
+    117,72,29,115,162,181,118,213,106,205,73,44,245,0,80,55,
+    80,42,230,
+};
+static const uint8_t psk_group2[]={
+    2,3,0,95,2,3,2,0,0,0,0,0,0,0,0,0,
+    3,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,
+    0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,
+    0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,
+    0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,
+    0,231,5,183,40,175,225,155,145,255,76,243,22,101,123,128,
+    156,0,0,
+};
+static void group_test(const uint8_t *group_m1,const uint8_t *group_m2) {
+    // A group exchange must be protected. Retransmission must not
+    // reinstall an unchanged key or rewind either replay window.
+    eapol(group_m1,131);
+    assert(!sent_len && !renewals);
+    Keys sender=w.k;
+    memset(sender.rx,0,sizeof sender.rx);
+    sender.tx=w.k.rx[0][16];
+    for(int i=0;i<3;i++) {
+        uint8_t g[48+131]={8,0x42};
+        memcpy(g+4,mac,6); memcpy(g+10,ap,6); memcpy(g+16,ap,6);
+        memcpy(g+32,snap,6); putbe(g+38,0x888e);
+        memcpy(g+40,group_m1,131);
+        if(!i) g[121]^=1;
+        assert(ccmp(&sender,g,24,sizeof g,1));
+        inject(g,sizeof g);
+        if(!i) { assert(!sent_len && !renewals); continue; }
+        assert(renewals==1 && w.k.key_index==2 && w.k.gtk[0]=='K');
+        assert(sent_len==48+99 && ccmp(&sender,sent,24,sent_len,0));
+        assert(equal(sent+40,group_m2,99));
+        if(i==2) assert(w.k.rx[1][0]==45);
+        w.k.rx[1][0]=45;
+        complete();
+    }
+    puts("Encrypted group-key renewal, MIC and replay checks passed");
+}
 int main(void) {
     associate(0);
     assert(link && tezz_station_connected());
@@ -298,7 +345,14 @@ int main(void) {
     inject(inbound,sizeof inbound);
     assert(!link->recv(eth,64));
     lease();
-    now+=16000;
+    group_test(psk_group1,psk_group2);
+    for(int idle=0;idle<6;idle++) {
+        now+=8100; step();
+        assert(sent_len==24 && le(sent)==0x148 && equal(sent+4,ap,6));
+        complete();
+    }
+    assert(tezz_station_connected() && probes==6);
+    now+=31000;
     assert(tezz_station_step(now)<0);
     tezz_station_close();
     assert(!link && !w.k.installed && !w.k.tx);
@@ -324,6 +378,7 @@ int main(void) {
     inject(sae_inbound,sizeof sae_inbound);
     assert(link->recv(eth,64)==64);
     lease();
+    group_test(group_m1,group_m2);
     inject(signed_disconnect,26);
     assert(tezz_station_connected());
     uint8_t bad[sizeof signed_disconnect];

@@ -39,7 +39,7 @@ static struct {
     Keys k;
     Sae sae;
     enum Phase resume;
-    uint64_t now, deadline, tx_timeout, last_rx, retry, tsf;
+    uint64_t now, deadline, tx_timeout, last_rx, last_ack, probe_at, retry, tsf;
     unsigned time_uid, time_tries, time_wait;
     uint64_t time_limit;
     unsigned gp, beacon_gp, dtim, count, aid, channel, rate, index, tries;
@@ -48,6 +48,7 @@ static struct {
 } w;
 static const char *message;
 static uint32_t generation;
+static unsigned disconnect_reason, probes, renewals;
 static unsigned last_cmd, last_rx, tx_status, time_reply, time_action, time_status, time_attempts, time_size;
 int64_t ABI tezz_station_generation(void) { return generation; }
 int64_t ABI tezz_station_info(int64_t field) {
@@ -59,6 +60,9 @@ int64_t ABI tezz_station_info(int64_t field) {
     if(field==6) return time_status;
     if(field==7) return time_attempts;
     if(field==8) return time_size;
+    if(field==9) return disconnect_reason;
+    if(field==10) return probes;
+    if(field==11) return renewals;
     return w.index;
 }
 static const uint8_t snap[]={170,170,3,0,0,0};
@@ -80,6 +84,7 @@ int64_t ABI tezz_station_open(int64_t now) {
     tezz_station_close();
     w.now=now;
     generation++;
+    disconnect_reason=probes=renewals=0;
     last_cmd=last_rx=tx_status=time_reply=time_action=time_status=time_attempts=time_size=0;
     w.deadline=now+180000;
     w.phase=SELECT;
@@ -91,6 +96,11 @@ int64_t ABI tezz_station_state(void) { return w.phase; }
 int64_t tezz_station_online(void) { return w.phase==ONLINE; }
 int64_t ABI tezz_station_connected(void) { return tezz_station_online(); }
 
+static int switching(const uint8_t *ie,unsigned channel) {
+    // CSA and extended CSA carry the new channel just before the count.
+    if(!((ie[0]==37 && ie[1]==3) || (ie[0]==60 && ie[1]==4))) return 0;
+    return ie[ie[1]] && ie[ie[1]]!=channel;
+}
 /* Select by BSSID and original SSID bytes, never the display string. */
 static int target(int64_t index,Target *b) {
     const uint8_t *f=iwl_scan__beacon(index);
@@ -121,7 +131,7 @@ static int target(int64_t index,Target *b) {
             b->h2e=!!(f[i+2]&32);
             memcpy(b->rsnxe,f+i,b->xe_len);
         } else if(f[i]==3 && len==1 && f[i+2]!=b->channel) return -1;
-        else if(f[i]==37 || f[i]==60) return -1; /* channel switch */
+        else if(switching(f+i,b->channel)) return -1;
         i+=len+2;
     }
     if(!b->ssid_len || !!(b->caps&16)!=!!b->rsn_len) return -1;
@@ -202,6 +212,8 @@ static int station(int update) {
 static void authorize(void) {
     if(!w.configured || (w.b.rsn_len && !w.sent4) || w.phase==ONLINE) return;
     w.phase=ONLINE;
+    w.last_ack=w.last_rx=w.now;
+    w.probe_at=w.now+8000;
     message="Wi-Fi associated";
     tezz_nic_wifi(&nic);
     if(tezz_net_request(1)<0) fail("Could not start DHCP");
@@ -451,7 +463,11 @@ static void protected_management(uint8_t *f,unsigned n) {
     if(f[4]&1) {
         if(f[0]==0xd0 || !bip(f,n)) return;
     } else if(!(f[1]&64) || n<42 || !ccmp(&w.k,f,24,n,0)) return;
-    if(f[0]!=0xd0) { fail("Disconnected by access point"); return; }
+    if(f[0]!=0xd0) {
+        disconnect_reason=le(f+((f[4]&1)?24:32));
+        fail("Disconnected by access point");
+        return;
+    }
     if(n!=44 || f[32]!=8 || f[33]) return;
     Frame *q=reserve();
     if(!q) return;
@@ -475,7 +491,7 @@ static void receive(uint8_t *f,unsigned n) {
             for(unsigned i=36;i+2<=n;) {
                 unsigned len=f[i+1];
                 if(i+2+len>n) return;
-                if(f[i]==37 || f[i]==60) { fail("AP changing channel / rescan"); return; }
+                if(switching(f+i,w.b.channel)) { fail("AP changing channel / rescan"); return; }
                 if(f[i]==5 && len>=4 && f[i+3] && f[i+2]<f[i+3]) {
                     int first=!w.dtim;
                     w.count=f[i+2]; w.dtim=f[i+3]; w.tsf=number(f+24,8); w.beacon_gp=w.gp;
@@ -501,7 +517,10 @@ static void receive(uint8_t *f,unsigned n) {
             w.deadline=w.now+10000;
             message="Waiting for beacon timing";
             station(1);
-        } else if(f[0]==0xa0 || f[0]==0xc0) fail("Disconnected by access point");
+        } else if((f[0]==0xa0 || f[0]==0xc0) && n>=26) {
+            disconnect_reason=le(f+24);
+            fail("Disconnected by access point");
+        }
         return;
     }
     if(w.phase<UPDATE || (f[0]!=8 && f[0]!=0x88) || (f[1]&0x83)!=2) return;
@@ -514,8 +533,14 @@ static void receive(uint8_t *f,unsigned n) {
     if(be(s+6)==0x888e) {
         if(!w.b.rsn_len || !equal(f+4,nic.mac,6) || !equal(f+16,w.b.ap,6)) return;
         uint8_t response[132]={0x88,0x8e};
+        if(bytes<99) return;
+        int group=!(be(s+13)&8);
+        if(group && (w.phase!=ONLINE || !secure || w.tail-w.head>=16)) return;
+        uint64_t previous=w.k.replay;
         int type=handshake(&w.k,nic.mac,w.b.ap,w.b.rsn,w.b.rsn_len,s+8,bytes,response+2);
-        if(type && data(w.b.ap,response,101+be(response+99),0,type)) fail("Wi-Fi key queue full");
+        if(type==6 && previous!=w.k.replay) renewals++;
+        if(type && data(w.b.ap,response,101+be(response+99),type==6,type))
+            fail("Wi-Fi key queue full");
         return;
     }
     if(w.phase!=ONLINE || secure!=!!w.b.rsn_len || bytes>1500 || w.rx_tail-w.rx_head>=16) return;
@@ -560,6 +585,10 @@ static int events(void) {
                 if(!w.busy || iwl_transport__last_sequence()!=(0x500|w.seq) || n<40 || p[0]!=1)
                     return fail("Unexpected Wi-Fi TX completion");
                 tx_status=p[36];
+                if(w.phase==ONLINE && tx_status==1) {
+                    w.last_ack=w.now;
+                    w.probe_at=w.now+8000;
+                }
                 w.busy=0;
                 w.seq=(w.seq+1)&255;
                 w.head++;
@@ -592,7 +621,21 @@ int64_t ABI tezz_station_step(int64_t now) {
         message="Setting Wi-Fi channel and queues";
         return command(PHY,8,p,36);
     }
-    if(w.phase==ONLINE && w.now-w.last_rx>15000) return fail("Wi-Fi link lost / rescan");
+    if(w.phase==ONLINE) {
+        // Beacons may be filtered by firmware. Probe an idle AP with a
+        // ToDS null frame and use successful delivery as evidence of life.
+        if(w.now-w.last_rx>30000 && w.now-w.last_ack>30000)
+            return fail("No Wi-Fi traffic or ACK / rescan");
+        if(w.now>=w.probe_at && w.tail==w.head) {
+            Frame *q=reserve();
+            put16(q->data,0x0148);
+            memcpy(q->data+16,w.b.ap,6);
+            q->n=24;
+            w.tail++;
+            probes++;
+            w.probe_at=w.now+4000;
+        }
+    }
     if((w.phase==AUTH || w.phase==ASSOC) && w.now>=w.retry && !w.busy) {
         if(w.now>=w.time_limit) {
             w.resume=w.phase;

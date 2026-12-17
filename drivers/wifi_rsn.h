@@ -62,7 +62,7 @@ typedef struct {
     uint8_t igtk[16], rsnxe[18];
     uint64_t ipn;
     unsigned igtk_id, sae, h2e, xe_len;
-    unsigned key_index, started, installed;
+    unsigned key_index, started, installed, group_reply;
 } Keys;
 
 static void hmac(const br_hmac_key_context *key,const void *data,unsigned n,uint8_t *out,unsigned size) {
@@ -188,7 +188,8 @@ static int unwrap(const uint8_t *key,uint8_t *buf,unsigned n) {
     return number(buf,8)==UINT64_C(0xa6a6a6a6a6a6a6a6);
 }
 static int install(Keys *k,uint8_t *p,unsigned n,const uint8_t *rsn,unsigned rlen,uint64_t rsc) {
-    if(k->installed || !unwrap(k->ptk+16,p,n)) return 0;
+    int renewal=k->installed;
+    if(!unwrap(k->ptk+16,p,n)) return 0;
     int seen=0;
     const uint8_t *gtk=NULL,*igtk=NULL;
     int xe=0;
@@ -213,13 +214,20 @@ static int install(Keys *k,uint8_t *p,unsigned n,const uint8_t *rsn,unsigned rle
         }
         i+=len;
     }
-    if(!seen || !gtk || !(gtk[0]&3)) return 0;
+    if((!renewal && !seen) || !gtk || !(gtk[0]&3)) return 0;
     if(k->sae) {
-        if(!igtk || (le(igtk)!=4 && le(igtk)!=5) || (!!k->xe_len!=xe)) return 0;
-        k->igtk_id=le(igtk); k->ipn=number(igtk+2,6);
-        memcpy(k->igtk,igtk+8,16);
+        if(!renewal && (!igtk || (!!k->xe_len!=xe))) return 0;
+        if(igtk) {
+            if(le(igtk)!=4 && le(igtk)!=5) return 0;
+            k->igtk_id=le(igtk);
+            if(!renewal || !equal(k->igtk,igtk+8,16)) {
+                k->ipn=number(igtk+2,6);
+                memcpy(k->igtk,igtk+8,16);
+            }
+        }
     }
     k->key_index=gtk[0]&3;
+    if(renewal && equal(k->gtk,gtk+2,16)) return 1;
     memcpy(k->gtk,gtk+2,16);
     for(unsigned i=0;i<17;i++) k->rx[1][i]=rsc;
     k->installed=1;
@@ -238,6 +246,7 @@ static int handshake(Keys *k,const uint8_t *mac,const uint8_t *ap,const uint8_t 
     if(k->started && rc<k->replay) return 0;
     unsigned ver=k->sae?0:2;
     int first=flags==(0x88|ver);
+    int group=flags==(0x1380|ver);
     if(first) {
         if(k->installed || (k->started && !equal(k->anonce,m+17,32))) return 0;
         if(!k->started) {
@@ -246,24 +255,27 @@ static int handshake(Keys *k,const uint8_t *mac,const uint8_t *ap,const uint8_t 
             k->started=1;
         }
     } else {
-        if(flags!=(0x13c8|ver) || !k->started || (!k->installed && rc<=k->replay) ||
+        if(group) {
+            if(!k->installed || (rc==k->replay && !k->group_reply)) return 0;
+        } else if(flags!=(0x13c8|ver) || !k->started || k->group_reply || (!k->installed && rc<=k->replay) ||
            !equal(m+17,k->anonce,32)) return 0;
         uint8_t received[16], tag[16];
         memcpy(received,m+81,16);
         memset(m+81,0,16);
         mic(k,m,n,tag);
         if(!equal(received,tag,16)) return 0;
-        if(!k->installed) {
+        if(!k->installed || (group && rc>k->replay)) {
             int ok=install(k,m+99,n-99,rsn,rlen,number(m+65,6));
             erase(m+99,n-99);
             if(!ok) return 0;
         }
     }
+    k->group_reply=group;
     k->replay=rc;
     unsigned len=first?(k->sae?28+3*k->h2e:sizeof rsn_ie):0;
     memset(out,0,99+len);
     out[0]=m[0]; out[1]=3; putbe(out+2,95+len); out[4]=2;
-    putbe(out+5,(first?0x108:0x308)|ver);
+    putbe(out+5,(first?0x108:group?0x300:0x308)|ver);
     memcpy(out+9,m+9,8);
     if(first) {
         memcpy(out+17,k->snonce,32);
@@ -271,7 +283,7 @@ static int handshake(Keys *k,const uint8_t *mac,const uint8_t *ap,const uint8_t 
         memcpy(out+99,k->sae?sae_ie:rsn_ie,len);
     }
     mic(k,out,99+len,out+81);
-    return first?2:4;
+    return first?2:group?6:4;
 }
 /* Input contains a reserved eight-byte CCMP header and eight-byte tag.
  * Only unfragmented three-address frames reach this routine. */

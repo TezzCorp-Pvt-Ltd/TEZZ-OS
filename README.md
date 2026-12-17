@@ -1,13 +1,20 @@
-# TEZZOS 0.1.22
+# TEZZOS 0.1.23 (hardware test build)
 
 TEZZOS is a freestanding x86-64 operating system written in TezzNative. The TEZZOS UEFI loader prepares page tables and hands the memory map and framebuffer to TEZZ KERNAL. The hybrid ISO also boots through the [TEZZOS BIOS loader](boot/bios.s). Both paths use the same kernel entry and boot information structure.
 
 The [0.1.22 desktop](https://tezznative.org/download/tezzos/0.1.22/desktop.png) has framed windows, separate taskbar buttons, a larger pointer and padding around Terminal text. The input caret blinks every half second while Terminal has focus. The [network panel](https://tezznative.org/download/tezzos/0.1.22/network.png) separates Wi-Fi diagnostics from Ethernet. Both screenshots show QEMU.
 
+### Testing 0.1.23
+
+Build the current source with `powershell -ExecutionPolicy Bypass -File build.ps1 -Iso -UsbImage`. The public 0.1.22 images below predate these changes.
+
+- Intel 8265 discovery now reconciles the primary channel advertised by the access point with the scan channel. Idle links send keepalives. WPA2 and WPA3 Personal can renew group keys. Check `wifi` for idle probes, group renewals and any disconnect reason reported by the access point.
+- [Read-only SSH diagnostics](docs/tezz_desktop.md#ssh-diagnostics) are off by default. Run `ssh on` locally and use [the client helper](tools/tezz_ssh.py) from a second computer on the same trusted LAN. This is experimental kernel code.
+
 ### What's new in 0.1.22
 
 - **Join Wi-Fi from the desktop.** Press **F6**, open **Wi-Fi** and select a network. Enter the password if prompted and click **Connect**. The popup shows signal strength, security, connection progress and the assigned IPv4 address. Open, WPA2 Personal and WPA3 Personal networks are supported experimentally. Protected networks require AES-CCMP.
-- **Intel 8265 channel timing.** The driver waits for the matching firmware start notification before sending authentication frames. It retries a missed or denied reservation up to twice. [Physical association and DHCP testing](docs/tezz_desktop.md#intel-8265-discovery) is pending.
+- **Intel 8265 channel timing.** The driver waits for the matching firmware start notification before sending authentication frames. It retries a missed or denied reservation up to twice. The Latitude 5480 reached [association and DHCP](docs/tezz_desktop.md#intel-8265-discovery) on Airtel. The POCO F7 hotspot and longer idle periods need a retest.
 
 ## Run TEZZOS
 
