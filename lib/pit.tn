@@ -109,6 +109,7 @@ fn enable_wakeup() -> int:
   if !g_irq_ready: pic.disable_irq(0)
   ret g_irq_ready as int
 
+fn cycles_per_ms() -> int: ret g_tsc_per_ms
 fn irq_ticks() -> int: ret g_ticks
 
 fn idle() -> int:

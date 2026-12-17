@@ -9,6 +9,7 @@ static let pages:[u32;39936]
 static let rx:int
 static let idx:int
 static let old_version:bool
+static let no_override:bool
 
 fn begin(runtime:bool) -> int:
   iwl_io.setup()
@@ -44,6 +45,8 @@ fn reply(id:int) -> int:
     if step == 6: section = 11
     if step == 7: section = 12
     if iwl_io.word(291,1) != 8 || iwl_io.word(291,2) != (section << 16) || iwl_io.word(291,3) != ((2048 << 16)|offset): ret -1
+    // Exact Latitude 5480 header. Length echoes the request, no payload.
+    if step == 6 && no_override: ret nvm_response(8,0,2048,0x5a0b,0x0100)
     iwl_io.emit(rx,0,size+12,(idx<<16)|id,(size<<16)|offset)
     // The first regulatory chunk omits the echo. The next one includes it.
     if step != 2: iwl_scan.set32(p+4,section)
@@ -97,6 +100,10 @@ fn run() -> int:
   iwl_io.emit(rx,128,4,0x80000004,0)
   if iwl_service.poll(10) != 1 || iwl_service.groups() != 2: ret 5
   iwl_service.stop()
+  if no_override:
+    if iwl_scan.has_address(): ret 43
+    // Model the validated WFMP register fallback in wireless._commands.
+    if iwl_scan.mac(0x02112233,0x4455) != 0: ret 44
   if !iwl_io.idle() || !iwl_scan.has_address(): ret 6
   if begin(true) != 0: ret 7
   if reply(0x14f) != 0 || reply(0x98) != 0: ret 8
@@ -167,12 +174,27 @@ fn nvm_test() -> int:
   if iwl_service.step_number() != 7 || nvm_response(8,0,0,12,1) != -1: ret 36
   if regulatory_start() != 0 || reply(0x88) != 0 || iwl_service.step_number() != 9: ret 38
   if nvm_response(8,2048,0,3,1) != 0 || iwl_service.step_number() != 6: ret 39
+  if nvm_response(8,0,2048,0x5a0b,0x0100) != 0 || iwl_service.step_number() != 7: ret 45
+  if nvm_response(8,0,2048,0x5a0c,0x0100) != -1: ret 46
+  if regulatory_start() != 0 || nvm_response(8,0,2048,0x5a03,0x0100) != -1: ret 47
+  if regulatory_start() != 0 || nvm_response(110,0,102,3,0) != 0: ret 48
+  if nvm_response(8,0,2048,0x5a0c,0x0100) != -1: ret 49
+  if regulatory_start() != 0 || nvm_response(110,0,102,3,0) != 0: ret 50
+  if nvm_response(8,2,2048,0x5a0b,0x0100) != -1: ret 51
+  if regulatory_start() != 0 || nvm_response(110,0,102,3,0) != 0: ret 52
+  if nvm_response(8,0,2048,0x5a0b,0) != -1: ret 53
+  if regulatory_start() != 0 || nvm_response(110,0,102,3,0) != 0: ret 54
+  if nvm_response(10,0,2048,0x5a0b,0x0100) != -1: ret 55
+  if regulatory_start() != 0 || nvm_response(110,0,102,3,0) != 0: ret 56
+  if nvm_response(8,0,2048,0x5a0b,2) != -1: ret 57
   iwl_service.stop()
   ret 0
 
 fn main() -> int:
   result:int = run()
   if result == 0: result = nvm_test()
+  no_override = true
+  if result == 0: result = run()
   old_version = true
   if result == 0: result = run()
   if result != 0:

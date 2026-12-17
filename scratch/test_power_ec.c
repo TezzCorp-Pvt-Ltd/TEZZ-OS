@@ -7,6 +7,7 @@
 static int state, command_count, requested, signal_count, stall, clock_ticks;
 static int simulate_pack, presence, bank, writes, write_command, pause_write, event_bits;
 static uint32_t lock;
+static int busy_polls, delay_polls;
 
 int64_t ABI sys_rdtsc(void) { return clock_ticks += 10000; }
 int64_t ABI sys_inb(int64_t port) {
@@ -27,6 +28,11 @@ int64_t ABI sys_inb(int64_t port) {
     assert(port == COMMAND);
     if (stall && state != 0) return 2;
     if (pause_write && state == pause_write) return 2;
+    if (busy_polls > 0) {
+        --busy_polls;
+        return 2; /* Dell EC input buffer full */
+    }
+    if (state == 5) state = 0;
     return (state == 2) | event_bits;
 }
 int64_t ABI sys_outb(int64_t port, int64_t value) {
@@ -46,13 +52,14 @@ int64_t ABI sys_outb(int64_t port, int64_t value) {
         assert(port == DATA && value == 1);
         bank = 1;
         ++writes;
-        state = 0;
+        state = 5;
     } else {
         assert(port == DATA && state == 1);
         state = 2;
         requested = (int)value;
         if (!simulate_pack) lock |= 1;
     }
+    if (state >= 3) busy_polls = delay_polls;
     return 0;
 }
 int64_t ABI sys_inw(int64_t port) { assert(port == PM1_CNT); return 1; }
@@ -64,7 +71,7 @@ int64_t ABI sys_outw(int64_t port, int64_t value) {
 
 int main(int argc, char **argv) {
     static unsigned char table[524288];
-    assert(power_ec_start(table, sizeof(table), &lock) == 0);
+    assert(power_ec_start(table, sizeof(table), &lock,2000000) == 0);
     assert(power_ec_read(0) == -1 && command_count == 0);
     assert(power_ec_read(1) == -1 && command_count == 0);
     if (argc == 2) {
@@ -72,18 +79,18 @@ int main(int argc, char **argv) {
         assert(f);
         size_t size = fread(table,1,sizeof(table),f);
         fclose(f);
-        int match = (int)power_ec_start(table,size,&lock);
+        int match = (int)power_ec_start(table,size,&lock,2000000);
         printf("Latitude DSDT layout mask %02x\n",match);
         assert(match == 127);
         size_t i = 0;
         while (i+12 < size && !same(table+i,"\xa0\x0b\x93\x68\x0a\x03\x70\x69" "EC03",12)) ++i;
         assert(i+12 < size);
         table[i+11] = '4';
-        assert(power_ec_start(table,size,&lock) != 127);
+        assert(power_ec_start(table,size,&lock,2000000) != 127);
         assert(power_ec_read(1) == -1 && !command_count);
         table[i+11] = '3';
         table[16] = 0;
-        assert(!power_ec_start(table,size,&lock));
+        assert(!power_ec_start(table,size,&lock,2000000));
         assert(power_ec_read(0) == -1);
     }
     global_lock = &lock;
@@ -101,7 +108,7 @@ int main(int argc, char **argv) {
     clock_ticks = 0;
     stall = 1;
     assert(power_ec_read(0) == -4 && !lock && command_count == 3);
-    assert(clock_ticks < 2200000);
+    assert(clock_ticks >= 8000000 && clock_ticks < 8200000);
     assert(power_ec_status() == 2);
     clock_ticks = 0;
     assert(power_ec_read(0) == -3 && command_count == 3 && !lock);
@@ -125,10 +132,29 @@ int main(int argc, char **argv) {
     assert(bank == 1);
     assert(power_ec_read(1) == 2 && !lock && writes == 2);
     bank = 0;
-    for (pause_write = 3; pause_write <= 4; ++pause_write) {
+    // A 2 GHz TSC advances by 10,000 clocks per simulated poll. Each
+    // handoff takes 1.5 ms, longer than the entire old selector budget.
+    delay_polls = 300;
+    clock_ticks = 0;
+    assert(power_ec_read(1) == 2 && !lock && writes == 3 && bank == 1);
+    assert(clock_ticks >= 9000000 && !busy_polls);
+    assert(power_ec_read(12) == 11400 && !lock);
+    // Calibration changes the budget. At 3 GHz a 24M-cycle wait
+    // should still complete within the 10 ms write handshake.
+    ticks_per_ms = 3000000;
+    delay_polls = 2400;
+    clock_ticks = 0;
+    assert(power_ec_read(1) == 2 && !lock && writes == 4);
+    ticks_per_ms = 2000000;
+    delay_polls = 0;
+    for (pause_write = 3; pause_write <= 5; ++pause_write) {
         state = clock_ticks = 0;
-        assert(power_ec_read(1) == -6 && !lock && writes == 2);
-        assert(clock_ticks < 2200000);
+        int count = writes;
+        assert(power_ec_read(1) == -4-pause_write && !lock);
+        assert(writes == count + (pause_write == 5));
+        assert(power_ec_status() == 2);
+        int bound = pause_write == 5 ? 40000000 : 20000000;
+        assert(clock_ticks >= bound && clock_ticks < bound+200000);
     }
     puts("Dell EC transaction tests passed");
     return 0;

@@ -272,24 +272,30 @@ fn _nvm_reply(now:int,ptr:int,bytes:int) -> int:
   nvm_size = iwl_scan.word(ptr+2)
   nvm_echo = iwl_scan.word(ptr+4)
   nvm_status = iwl_scan.word(ptr+6)
+  // The 8265 API 36 returned 0x5a01 for section 1. Keep the raw word
+  // for diagnostics. All supported section IDs fit in the low byte.
+  // The transport has already matched the command and sequence.
+  if nvm_echo != 0 && (nvm_echo & 255) != nvm_section: ret _error("Intel NVM section mismatch")
+  if nvm_pos != nvm_offset: ret _error("Intel NVM offset mismatch")
   if nvm_status != 0:
-    // Section 11 is optional. A missing override selects the WFMP MAC.
+    // The Latitude 5480 returns status 0x0100 and echoes the requested
+    // length in an 8-byte error header for the optional MAC override.
+    // Never treat this as payload or relax errors on mandatory sections.
+    missing_override:bool = nvm_status == 0x0100 && bytes == 8 && nvm_size == nvm_limit
+    if stage == 6 && (nvm_status == 1 || missing_override):
+      // wireless._commands reads the WFMP registers after calibration.
+      stage = 7
+      ret _issue(now)
     // Invalid address at the second chunk is EOF for an exact 2 KiB
     // section. Require the runtime profile because the LAR flag is absent.
-    if (stage == 6 || stage == 9) && nvm_status == 1:
-      if stage == 6: stage = 7
-      else: stage = 6
+    if stage == 9 && nvm_status == 1:
+      stage = 6
       ret _issue(now)
     // Retry an invalid-address reply once with the 51-word table rounded
     // to a dword. The same section, offset and permission checks still apply.
     if stage == 2 && nvm_status == 1 && nvm_limit == 2048:
       ret _read_nvm(now,3,0,104)
     ret _error("Intel rejected NVM read")
-  // The 8265 API 36 returned 0x5a01 for section 1. Keep the raw word
-  // for diagnostics. All supported section IDs fit in the low byte.
-  // The transport has already matched the command and sequence.
-  if nvm_echo != 0 && (nvm_echo & 255) != nvm_section: ret _error("Intel NVM section mismatch")
-  if nvm_pos != nvm_offset: ret _error("Intel NVM offset mismatch")
   if nvm_size > nvm_limit: ret _error("Intel NVM length exceeds request")
   if nvm_size > bytes-8: ret _error("Intel NVM payload truncated")
   data:int = ptr+8

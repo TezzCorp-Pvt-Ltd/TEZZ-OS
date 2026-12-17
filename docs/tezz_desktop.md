@@ -4,7 +4,7 @@
 
 ### Latitude 5480 input and desktop
 
-Use the [single-partition USB image](https://tezznative.org/download/tezzos/0.1.18/tezzos-usb.img) for this test. The UEFI loader contains the same TEZZ KERNAL as the ISO. It does not need to open a separate kernel file on the USB. It prefers the console display, preserves compatible panel modes and tries lower resolutions in recovery. The 0.1.18 images are unsigned.
+Use the [single-partition USB image](https://tezznative.org/download/tezzos/0.1.19/tezzos-usb.img) for this test. The UEFI loader contains the same TEZZ KERNAL as the ISO. It does not need to open a separate kernel file on the USB. It prefers the console display, preserves compatible panel modes and tries lower resolutions in recovery. The 0.1.19 images are unsigned.
 
 ### Android USB tethering
 
@@ -29,13 +29,15 @@ Power information uses optional [EFI battery status](https://learn.microsoft.com
 
 Run `battery` in Terminal for ACPI table and battery counts, SMBIOS design capacity when available, and charge source. UEFI startup checks [ACPI battery objects](https://uefi.org/specs/ACPI/6.6/10_Power_Source_and_Power_Meter_Devices.html) in the DSDT and SSDTs. Only constant status and information packages can supply an ACPI charge snapshot. Systems with dynamic embedded-controller methods can show **BAT --**. Design capacity alone gives no charge estimate. QEMU fixtures supplied a 37% ACPI snapshot and a separate 42,000 mWh SMBIOS inventory record with unknown charge.
 
-On matching Latitude firmware, TEZZOS checks seven features of the [Dell ACPI table](https://github.com/linuxhw/ACPI/blob/master/Notebook/Dell/Latitude/Latitude%205480/3A39526FD3E9#L39497) before accessing the controller. A full match gives layout mask `7F`. The last test stopped with code `-11` at slot 1 because TEZZOS expected the selector to return the active pack ID. The Dell methods select BAT0 by writing 1 to EC03. TEZZOS now performs this fixed selection under the ACPI global lock after checking primary-only presence. It leaves charger settings alone.
+On matching Latitude firmware, TEZZOS checks seven features of the [Dell ACPI table](https://github.com/linuxhw/ACPI/blob/master/Notebook/Dell/Latitude/Latitude%205480/3A39526FD3E9#L39497) before accessing the controller. A full match gives layout mask `7F`. On 0.1.18 the Latitude reported retry code `-6` at slot 1 with input buffer full (status 2). The presence check and all three selector writes shared a single deadline. The [controller write](https://uefi.org/specs/ACPI/6.6/12_Embedded_Controller_Interface_Specification.html#write-embedded-controller-wr-ec-0x81) now waits separately after the command, address and value, with limits of 10, 10 and 20 ms based on the PIT calibration. Only a primary-only presence reading permits writing 1 to EC03 under the ACPI global lock. No charger settings change.
+
+Retry code `-6` means selection was deferred before the write. Codes `-7`, `-8` and `-9` distinguish a timeout after the command, address or value, respectively.
 
 The percentage uses remaining capacity divided by the last full capacity. The driver checks repeated readings, voltage and consistency with the SMBIOS design energy. If the charge stays unknown, run `battery` again after 30 seconds and record the retry code, sample slot and any raw values. Code `-11` at slot 16 now indicates inconsistent full-capacity samples.
 
-### 0.1.18 network retest
+### 0.1.19 network retest
 
-Run `wifi scan` in normal mode and check `wifi` after several seconds. The last Latitude run reached INIT ALIVE and returned 64 bytes for NVM section 1 with status 0 and type 23041 (`0x5A01`). The driver now matches the low byte of the section ID after verifying the command sequence. Record the stage, TX, RX, channel count and NVM lines if the scan stops. See [Intel 8265 discovery](#intel-8265-discovery).
+Run `wifi scan` in normal mode and check `wifi` after several seconds. The 0.1.18 Latitude test read 38 permitted channels before stopping at stage 6. The channel count shows which frequencies the adapter may scan. The Intel 8265 returned an eight-byte error header with type `0x5A0B`, status `0x0100` and the requested length of 2048 for optional MAC override section 11. The driver now proceeds to PHY SKU section 12 and uses the [WFMP hardware address](https://codebrowser.dev/linux/linux/drivers/net/wireless/intel/iwlwifi/iwl-nvm-parse.c.html#1288) after calibration. It still rejects conflicting section IDs, wrong offsets and this error on required sections. Record the stage, TX, RX, channel count and NVM lines if the scan stops. See [Intel 8265 discovery](#intel-8265-discovery).
 
 The Latitude froze when the old Connect button was pressed without a
 network cable. Both the pointer and the blue activity dot stopped until
@@ -259,7 +261,7 @@ The following QEMU measurements include capture overhead. Each set uses 24 keyst
 | 0.1.5 | 15.74 / 26.52 ms | 16.00 / 32.02 ms |
 | 0.1.6 | 15.55 / 28.42 ms | 15.79 / 28.42 ms |
 
-The [release record](https://tezznative.org/download/tezzos/0.1.18/release.json) separates the x64 ISO and USB checks. QEMU emulates the display and network interface. A successful run does not establish that the Latitude panel, firmware, I219 or Intel 8265 works. The current desktop still composites in software, and all built-in apps share kernel privileges.
+The [release record](https://tezznative.org/download/tezzos/0.1.19/release.json) separates the x64 ISO and USB checks. QEMU emulates the display and network interface. A successful run does not establish that the Latitude panel, firmware, I219 or Intel 8265 works. The current desktop still composites in software, and all built-in apps share kernel privileges.
 
 With QEMU VGA requesting 1366 × 768, OVMF reported a pitch of 5464 bytes but the captured display was 1360 pixels wide. That combination produced diagonal bands. The loader now prefers an aligned alternative when available. The same QEMU test selected 1280 × 800 and showed readable Terminal output with COM1 disabled. This is one reproducible display fault. The cause of the original physical black screen remains unconfirmed.
 
