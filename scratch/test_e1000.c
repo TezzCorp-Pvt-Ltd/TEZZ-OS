@@ -186,8 +186,10 @@ int main(void) {
     assert(tezz_nic_send(packet, sizeof(packet)) < 0 && allocations == 1);
     assert(tezz_nic_step(1) == 1 && tezz_nic_present() && allocations == 1);
     assert(device[RXCTL/4] && (device[TXCTL/4] & 2));
+    int64_t before_tx = tezz_nic_tx_frames();
     for (unsigned i = 0; i < COUNT; ++i) assert(!tezz_nic_send(packet, sizeof(packet)));
     assert(tezz_nic_send(packet, sizeof(packet)) < 0);
+    assert(tezz_nic_tx_frames() == before_tx + COUNT);
     tezz_nic_tether(&usb);
     assert(tezz_nic_step(1) == 4 && tezz_nic_step(1) == 1);
     assert(!device[RXCTL/4] && !(device[TXCTL/4] & 2));

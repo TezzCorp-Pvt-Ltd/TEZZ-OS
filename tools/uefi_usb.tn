@@ -1,9 +1,11 @@
-// Build a single-partition x64 UEFI USB image. Only writes a new .img file.
+// Build a UEFI USB image with a separate TEZZFS home. Only writes a new .img file.
 // Supply BOOTX64.EFI with its kernel embedded, the firmware licence and output.
 import "io"
 import "runtime"
 
-let SECTORS:int = 98304
+let BOOT_END:int = 98304
+let HOME_SECTORS:int = 8192
+let SECTORS:int = BOOT_END + HOME_SECTORS
 let START:int = 2048
 let FAT_SECTORS:int = 768
 let FAT:int = (START+32)*512
@@ -37,7 +39,7 @@ fn payload(path:str,first:int,entry:int,name:str) -> int:
     size:int = io.file_size_bytes(path)
     if size <= 0 || size > 16*1024*1024: ret -1
     next:int = first+(size+511)/512
-    if next > 65535 || data_offset(next) > SECTORS*512: ret -1
+    if next > 65535 || data_offset(next) > BOOT_END*512: ret -1
     f:*File = io.open_rb(path)
     if f == 0: ret -1
     unsafe:
@@ -53,13 +55,40 @@ fn payload(path:str,first:int,entry:int,name:str) -> int:
         first += 1
     ret next
 
+fn checksum(at:int,size:int) -> int:
+    crc:int = 0xffffffff
+    unsafe:
+        for i = 0; i < size; i = i+1:
+            crc = crc ^ (image[at+i] as int)
+            for k = 0; k < 8; k = k+1:
+                if (crc & 1) != 0: crc = (crc >> 1) ^ 0xedb88320
+                else: crc = crc >> 1
+    ret crc ^ 0xffffffff
+
+fn home_volume():
+    // TEZZFS v1, same empty generation as tools/tezzfs_image.py.
+    put(466,0xffffff83,4)
+    put(470,BOOT_END,4)
+    put(474,HOME_SECTORS,4)
+    base:int = BOOT_END*512
+    text_at(base,"TZFSVOL1")
+    put(base+8,1,4)
+    put(base+12,2049,4)
+    put(base+16,512,4)
+    put(base+20,checksum(base,20),4)
+    base += 512
+    text_at(base,"TZFSSNP1")
+    put(base+8,1,8)
+    put(base+28,checksum(base,28),4)
+
 fn format_volume() -> int:
-    // MBR, one FAT32 LBA partition. No hybrid ISO or legacy boot code.
+    // Preserve the original FAT32 geometry. Partition 2 is outside the ESP.
     put(440,0x545A1401,4)
     put(446,0x00200180,4)
     put(450,0xFFFFFF0C,4)
     put(454,START,4)
-    put(458,SECTORS-START,4)
+    put(458,BOOT_END-START,4)
+    home_volume()
     put(510,0xAA55,2)
     b:int = START*512
     put(b,0x9058EB,3)
@@ -72,7 +101,7 @@ fn format_volume() -> int:
     put(b+24,63,2)
     put(b+26,255,2)
     put(b+28,START,4)
-    put(b+32,SECTORS-START,4)
+    put(b+32,BOOT_END-START,4)
     put(b+36,FAT_SECTORS,4)
     put(b+44,2,4)
     put(b+48,1,2)

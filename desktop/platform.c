@@ -8,7 +8,7 @@ extern const struct {
     int64_t memory_fields[6];
     uint64_t address, width, height, pitch, bpp, format, boot_mode, loader;
 } g_bootinfo;
-extern int64_t TEZZ_ABI pmem__alloc_n(int64_t);
+extern int64_t TEZZ_ABI pmem__alloc_pages(int64_t);
 extern int64_t TEZZ_ABI pmem__free_n(int64_t, int64_t);
 extern int64_t TEZZ_ABI vmem__phys_to_virt(int64_t);
 extern int64_t TEZZ_ABI pit__uptime_ms(void);
@@ -175,7 +175,7 @@ int64_t tezz_desktop_allocate(int64_t width, int64_t height, uintptr_t result){
     if(!result || width <= 0 || height <= 0 || width > scanout.width || height > scanout.height) return -1;
     size_t bytes = (size_t)width * height * 4;
     int64_t pages = (bytes + PAGE - 1) / PAGE;
-    int64_t physical = pmem__alloc_n(pages);
+    int64_t physical = pmem__alloc_pages(pages);
     if(physical < 0) return -1;
     int64_t *allocation = (int64_t *)result;
     allocation[0] = vmem__phys_to_virt(physical);
@@ -289,7 +289,7 @@ int64_t tezz_desktop_run(void){
     size_t screen_bytes = (size_t)scanout.width * scanout.height * 4;
     size_t screen_pages = (screen_bytes + PAGE - 1) / PAGE;
     size_t pages = 2 * screen_pages + ARENA / PAGE;
-    int64_t physical = pmem__alloc_n(pages);
+    int64_t physical = pmem__alloc_pages(pages);
     if(physical < 0) return -2;
     void *storage = (void *)(uintptr_t)vmem__phys_to_virt(physical);
     if(tn_gui_surface_heap_install((char *)storage + 2 * screen_pages * PAGE, ARENA)){
@@ -301,7 +301,7 @@ int64_t tezz_desktop_run(void){
     // Optional mirror. A low-memory boot keeps the existing blitter.
     int64_t mirror = -1;
     if(scanout.red == 0xff0000 && scanout.green == 0xff00 && scanout.blue == 0xff)
-        mirror = pmem__alloc_n(screen_pages);
+        mirror = pmem__alloc_pages(screen_pages);
     presented = mirror < 0 ? 0 : (uint32_t *)(uintptr_t)vmem__phys_to_virt(mirror);
     pixels_requested = pixels_written = 0;
     shadow_ready = 0;

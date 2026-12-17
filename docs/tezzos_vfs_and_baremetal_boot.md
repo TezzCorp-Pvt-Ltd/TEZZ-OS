@@ -1,16 +1,16 @@
 # TEZZOS boot and virtual filesystem
 
-TEZZOS 0.1.23 has two x64 loaders built from this repository. The Dell Latitude 5480 uses UEFI. Both loaders start the same TEZZ KERNAL. Neither modifies motherboard firmware.
+TEZZOS 0.1.24 has two x64 loaders built from this repository. The Dell Latitude 5480 uses UEFI. Both loaders start the same TEZZ KERNAL. Neither modifies motherboard firmware.
 
 ## Choose a boot path
 
 | Medium | Firmware | How it starts |
 | --- | --- | --- |
-| `tezzos-usb.img` | UEFI | One FAT32 partition with the kernel embedded in `EFI/BOOT/BOOTX64.EFI`. Recommended for the Latitude. |
+| `tezzos-usb.img` | UEFI | FAT32 with the kernel embedded in `EFI/BOOT/BOOTX64.EFI`, plus a 4 MiB TEZZFS partition for home. |
 | `tezzos-x64.iso` | UEFI | EFI system partition or El Torito EFI image. The unsigned build reads `KERNAL.ELF`. |
 | `tezzos-x64.iso` | Legacy BIOS | The disk MBR or no-emulation CD catalog starts [boot/bios.s](../boot/bios.s) and boots the normal desktop. |
 
-Check the [release hashes](../README.md#run-tezzos). Write the whole image to a spare USB drive in raw mode. This erases the selected USB. A file copy omits the BIOS boot sectors. The current downloads are unsigned. Only the UEFI loader provides the startup and recovery choices.
+Compare each local image with its matching `.sha256` file. The [published images](../README.md#run-tezzos) are older. Write the whole image to a spare USB drive in raw mode. This erases the selected USB. A file copy omits the BIOS boot sectors. The current downloads are unsigned. Only the UEFI loader provides the startup and recovery choices.
 
 ## Kernel handoff
 

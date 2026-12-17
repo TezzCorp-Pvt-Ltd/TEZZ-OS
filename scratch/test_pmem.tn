@@ -1,0 +1,48 @@
+import "../lib/pmem.tn"
+
+static let ptrs:[int;6]
+static let fields:[int;18]
+
+fn region(i:int, base:int, size:int, kind:int) -> int:
+  unsafe:
+    fields[3*i] = base
+    fields[3*i+1] = size
+    fields[3*i+2] = kind
+    ptrs[i] = (&fields[3*i]) as int
+  ret 0
+
+fn check() -> int:
+  address:int = 0
+  unsafe: address = (&ptrs[0]) as int
+  // A byte of reserved space overlaps the first usable range. The second
+  // range crosses the 16 GiB ceiling. The last entry is deliberately repeated.
+  region(0,0x401001,1,1)
+  region(1,0x3fffff,0x4002,0)
+  region(2,0x100000000,65*4096,0)
+  region(3,0x3fffff000,8192,0)
+  region(4,0xfffff000,4096,0)
+  region(5,0x100000000,65*4096,0)
+  if pmem.init(address,6,2) != 0 || pmem.total_pages() != 4: ret 1
+  if pmem.alloc_n(2) != 0x402000 || pmem.alloc() != 0x400000: ret 2
+  if pmem.alloc_n(2) != -1 || pmem.alloc() != 0xfffff000: ret 3
+  if pmem.alloc() != -1 || pmem.used_kb() != 16: ret 4
+  if pmem.init(address,6,1) != 0 || pmem.total_pages() != 70: ret 5
+  if pmem.used_kb() != 0 || pmem.free_pages() != 70: ret 6
+  if pmem.alloc_n(3) != -1 || pmem.alloc_n(0x7fffffffffffffff) != -1: ret 7
+  if pmem.alloc_pages(65) != 0x100000000 || pmem.alloc() != 0x3fffff000: ret 8
+  if pmem.free_n(0x100000000,66) != -1 || pmem.free_pages() != 4: ret 9
+  if pmem.free_n(0x100000000,65) != 0 || pmem.free_frame(0x100000000) != -1: ret 10
+  if pmem.alloc() != 0x100000000 || pmem.alloc_n(2) != 0x402000: ret 11
+  pmem.reserve(0x400fff,2)
+  pmem.reserve(0x400fff,2)
+  if pmem.total_pages() != 69 || pmem.free_pages() != 65 || pmem.used_pages() != 4: ret 12
+  if pmem.free_frame(0x401000) != -1 || pmem.free_frame(0x400000000) != -1: ret 13
+  ret 0
+
+fn main() -> int:
+  result:int = check()
+  if result != 0:
+    say "Physical memory fixture failed ",result
+    ret result
+  say "UEFI, BIOS, DMA32, sparse memory and reservation tests passed"
+  ret 0

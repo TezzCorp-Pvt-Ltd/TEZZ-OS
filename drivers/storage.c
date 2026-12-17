@@ -226,7 +226,7 @@ int64_t TEZZ_ABI tezz_usb_make_persist(void) {
         put_u32_le(p2 + 8, (uint32_t)start_lba);
         put_u32_le(p2 + 12, part_secs);
         if (tezz_usb_msc_write(0, 1, sector_buf) != 0) continue;
-        tezz_usb_msc_flush();
+        if (tezz_usb_msc_flush() != 0) return -1;
 
         usb_done = 0;
         disk_region_count = 0;

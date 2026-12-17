@@ -4,7 +4,7 @@
 
 ### Latitude 5480 input and desktop
 
-For 0.1.23 use the freshly built `tezzos-usb.img`. The published [single-partition USB image](https://tezznative.org/download/tezzos/0.1.22/tezzos-usb.img) is the earlier 0.1.22 build. The UEFI loader contains the same TEZZ KERNAL as the ISO. It does not need to open a separate kernel file on the USB. It prefers the console display, preserves compatible panel modes and tries lower resolutions in recovery. The 0.1.22 images are unsigned.
+For 0.1.24 use the freshly built 52 MiB `tezzos-usb.img`. Its dedicated TEZZFS partition can persist Notes and Settings. Check `lsblk` after normal boot for the active volume and generation. The published [single-partition USB image](https://tezznative.org/download/tezzos/0.1.22/tezzos-usb.img) is the earlier 0.1.22 build. The UEFI loader contains the same TEZZ KERNAL as the ISO. It does not need to open a separate kernel file on the USB. It prefers the console display, preserves compatible panel modes and tries lower resolutions in recovery. The 0.1.22 images are unsigned.
 
 ### Android USB tethering
 

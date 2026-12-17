@@ -22,6 +22,7 @@ import "mouse"
 import "vga"
 import "serial"
 import "vfs"
+import "tezzfs"
 
 static let g_inited:int = 0
 
@@ -117,75 +118,23 @@ fn print_lscpu() -> int:
   ret 0
 
 fn print_free() -> int:
-  tot_mb:int = pmem.total_mb()
-  use_mb:int = pmem.used_mb()
-  fre_mb:int = pmem.free_mb()
-  use_kb:int = pmem.used_kb()
-
-  vga.set_color(11, 0)
-  vga.print("               total        used        free      shared  buff/cache   available\n")
-  vga.set_color(15, 0)
-  vga.print("Mem:          ")
-
-  vga.set_color(14, 0)
-  vga.print_int(tot_mb)
-  vga.print("M")
-  vga.print("       ")
-
-  vga.set_color(12, 0)
-  vga.print_int(use_mb)
-  vga.print("M")
-  vga.print("       ")
-
-  vga.set_color(10, 0)
-  vga.print_int(fre_mb)
-  vga.print("M")
-  vga.print("          0M          4M        ")
-
-  vga.set_color(10, 0)
-  vga.print_int(fre_mb)
-  vga.print("M\n")
-
-  vga.set_color(15, 0)
-  vga.print("Swap:             0M          0M          0M\n\n")
-
-  vga.set_color(11, 0)
-  vga.print("Real-time Physical Memory Details:\n")
-  vga.set_color(7, 0)
-  vga.print("  Installed RAM:    ")
-  vga.set_color(14, 0)
-  vga.print_int(tot_mb)
-  vga.print(" MB (")
-  vga.print_int(tot_mb * 1024)
-  vga.print(" KB)\n")
-
-  vga.set_color(7, 0)
-  vga.print("  Kernel & Dynamic: ")
-  vga.set_color(12, 0)
-  vga.print_int(use_mb)
-  vga.print(" MB (")
-  vga.print_int(use_kb)
-  vga.print(" KB, ")
-  pct:int = (use_mb * 100) / tot_mb
-  if pct == 0 && use_mb > 0: pct = 1
-  vga.print_int(pct)
-  vga.print("% used)\n")
-
-  vga.set_color(7, 0)
-  vga.print("  Free Memory:      ")
-  vga.set_color(10, 0)
-  vga.print_int(fre_mb)
-  vga.print(" MB (")
-  vga.print_int(fre_mb * 1024)
-  vga.print(" KB)\n")
-
-  vga.set_color(7, 0)
-  vga.print("  Usable Pages:     ")
-  vga.set_color(15, 0)
+  vga.print("  Managed RAM     ")
+  vga.print_int(pmem.total_mb())
+  vga.print(" MiB\n  Allocated       ")
+  vga.print_int(pmem.used_mb())
+  vga.print(" MiB\n  Free Memory     ")
+  vga.print_int(pmem.free_mb())
+  vga.print(" MiB\n  Map limit       ")
+  vga.print_int(pmem.limit_mb())
+  vga.print(" MiB\n  Firmware usable outside allocator   ")
+  vga.print_int(pmem.usable_mb() - pmem.total_mb())
+  vga.print(" MiB\n  Pages managed ")
   vga.print_int(pmem.total_pages())
-  vga.print(" (4 KiB each)\n")
-
-  vga.set_color(7, 0)
+  vga.print("   allocated ")
+  vga.print_int(pmem.used_pages())
+  vga.print("   free ")
+  vga.print_int(pmem.free_pages())
+  vga.print("   (4 KiB each)\n")
   ret 0
 
 fn print_lspci() -> int:
@@ -251,7 +200,18 @@ fn print_lsblk() -> int:
 
   vga.set_color(15, 0)
   if vfs.volume_status() == 1:
-    vga.print("tezzfs         -    -      -  0 fs    /home       TEZZFS (AHCI/USB)\n")
+    vga.print("tezzfs         -    -      -  0 fs    /home       TEZZFS ")
+    if tezzfs.kind() == 2: vga.print("USB\n")
+    else: vga.print("AHCI\n")
+    vga.print("  Snapshot ")
+    vga.print_int(tezzfs.generation())
+    vga.print("   Bytes ")
+    vga.print_int(tezzfs.size())
+    vga.print(" / ")
+    vga.print_int(tezzfs.capacity())
+    vga.print("   Entries ")
+    vga.print_int(tezzfs.entries())
+    vga.print("\n")
   else if vfs.volume_status() < 0:
     vga.print("home           -    -      -  - fs    /home       Storage unavailable\n")
   else:
@@ -611,19 +571,19 @@ fn print_hwinfo() -> int:
   vga.print("    Total:   ")
   vga.set_color(10, 0)
   vga.print_int(pmem.total_mb())
-  vga.print(" MB Physical Installed\n")
+  vga.print(" MiB managed\n")
   vga.set_color(15, 0)
   vga.print("    Used:    ")
   vga.set_color(12, 0)
   vga.print_int(pmem.used_mb())
-  vga.print(" MB (")
+  vga.print(" MiB (")
   vga.print_int(pmem.used_kb())
-  vga.print(" KB)\n")
+  vga.print(" KiB)\n")
   vga.set_color(15, 0)
   vga.print("    Free:    ")
   vga.set_color(10, 0)
   vga.print_int(pmem.free_mb())
-  vga.print(" MB Usable Free\n\n")
+  vga.print(" MiB available\n\n")
 
   // GPU
   vga.set_color(14, 0)

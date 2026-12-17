@@ -720,7 +720,9 @@ static int bulk_transfer_ms(Device *dev, unsigned ep, Ring *ring, uint64_t phys,
     ring_doorbell(dev->slot, ep);
     Trb res = {0};
     unsigned code = completion_ms(TRANSFER_EVENT, trb, &res, timeout_ms);
-    if(actual) *actual = len - (res.status & 0xffffffu);
+    unsigned residual = res.status & 0xffffffu;
+    if(residual > len) return 0;
+    if(actual) *actual = len - residual;
     return code == SUCCESS || code == SHORT_PACKET;
 }
 
@@ -739,11 +741,12 @@ static int scsi_command_ms(Device *dev, const uint8_t *cdb, unsigned cdb_len, ui
     cbw[13] = 0;
     cbw[14] = (uint8_t)cdb_len;
     memcpy(cbw + 15, cdb, cdb_len);
-    if(!bulk_transfer_ms(dev, dev->bulk_out_ep, &dev->bulk_out, physical(cbw), 31, 0, timeout_ms)) return -1;
+    unsigned sent = 0, transferred = 0;
+    if(!bulk_transfer_ms(dev, dev->bulk_out_ep, &dev->bulk_out, physical(cbw), 31, &sent, timeout_ms) || sent != 31) return -1;
     if(data_len){
         unsigned ep = dir_in ? dev->endpoint : dev->bulk_out_ep;
         Ring *ring = dir_in ? &dev->interrupt : &dev->bulk_out;
-        if(!bulk_transfer_ms(dev, ep, ring, data_phys, data_len, 0, timeout_ms)) return -1;
+        if(!bulk_transfer_ms(dev, ep, ring, data_phys, data_len, &transferred, timeout_ms)) return -1;
     }
     memset(csw, 0, 16);
     unsigned got = 0;
@@ -751,6 +754,10 @@ static int scsi_command_ms(Device *dev, const uint8_t *cdb, unsigned cdb_len, ui
     if(csw[0] != 0x55 || csw[1] != 0x53 || csw[2] != 0x42 || csw[3] != 0x53) return -1;
     uint32_t rtag = (uint32_t)csw[4] | ((uint32_t)csw[5] << 8) | ((uint32_t)csw[6] << 16) | ((uint32_t)csw[7] << 24);
     if(rtag != tag) return -1;
+    // Consume status even after a short data packet. Never use a partial
+    // READ CAPACITY or block transfer as if the entire buffer was filled.
+    if((cdb[0] == 0x25 || cdb[0] == 0x28 || cdb[0] == 0x2a) &&
+       (transferred != data_len || csw[8] || csw[9] || csw[10] || csw[11])) return -1;
     return csw[12] == 0 ? 0 : -1;
 }
 
@@ -1159,7 +1166,16 @@ static void reconcile_ports(int initial){
         uint32_t state = read32(operational,offset);
         if(state == UINT32_MAX) continue;
         if(initial && (((state >> 10) & 15) <= 2) != (pass == 0)) continue;
-        if(state & PORT_CHANGES) write32(operational,offset,state & (PORT_WRITABLE | PORT_CHANGES));
+        if(state & PORT_CHANGES){
+            write32(operational,offset,state & (PORT_WRITABLE | PORT_CHANGES));
+            // An enabled SuperSpeed port skips reset. Refresh its initial
+            // snapshot so probe_port does not treat the acknowledged CSC
+            // as an unplug and defer the boot volume until after mount.
+            if(initial){
+                state = read32(operational,offset);
+                if(state == UINT32_MAX) continue;
+            }
+        }
         int connected = (state & PORT_CONNECTED) != 0;
         int changed = (state & PORT_CONNECT_CHANGE) != 0;
         if(!connected || changed){
@@ -1608,8 +1624,12 @@ static int usb_msc_transfer(int64_t lba, int64_t count, void *buffer, int write)
        (uint64_t)count > devices[msc_active_dev].msc_sectors - (uint64_t)lba || (uint64_t)lba > 0xffffffffu) return -1;
     Device *dev = &devices[msc_active_dev];
     uint8_t *ptr = (uint8_t *)buffer;
+    // One normal TRB per data stage. Stop at the next 64 KiB boundary.
+    unsigned limit = (65536u - ((msc_dma_phys + 4096) & 65535u)) / 512u;
+    if(limit > MSC_CHUNK_SECTORS - 8) limit = MSC_CHUNK_SECTORS - 8;
+    if(!limit) return -1;
     while(count > 0){
-        unsigned chunk = count > (MSC_CHUNK_SECTORS - 8) ? (MSC_CHUNK_SECTORS - 8) : (unsigned)count;
+        unsigned chunk = count > limit ? limit : (unsigned)count;
         unsigned bytes = chunk * 512u;
         uint8_t *data = msc_dma + 4096;
         if(write) memcpy(data, ptr, bytes);
@@ -1641,7 +1661,6 @@ int64_t TEZZ_ABI tezz_usb_msc_flush(void){
     uint8_t cdb[16];
     memset(cdb, 0, sizeof(cdb));
     cdb[0] = 0x35;
-    // Ignore unsupported SYNCHRONIZE CACHE on older USB sticks; treat transport errors carefully.
-    scsi_command(&devices[msc_active_dev], cdb, 10, 0, 0, 1);
-    return 0;
+    // A snapshot can only be published after the device confirms the flush.
+    return scsi_command(&devices[msc_active_dev], cdb, 10, 0, 0, 1);
 }

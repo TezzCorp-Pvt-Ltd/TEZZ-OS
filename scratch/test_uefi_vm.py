@@ -312,7 +312,7 @@ def verify(guest, usb, empty_usb, loader):
     wait_frame(live, text_rect, "Page Down")
     guest.type("version\n")
     guest.until(lambda: "TezzNative v1.0.0" in guest.log(), "current compiler version")
-    guest.until(lambda: "Kernel       : TEZZ KERNAL v0.1.23" in guest.log(), "kernel name")
+    guest.until(lambda: "Kernel       : TEZZ KERNAL v0.1.24" in guest.log(), "kernel name")
     guest.type("cat /boot/kernel.info\n")
     guest.until(lambda: "Image        : /boot/tezz-kernal.elf" in guest.log(), "kernel image path")
     guest.until(lambda: f"Bootloader   : {loader}" in guest.log(), "boot metadata")
@@ -332,7 +332,7 @@ def verify_recovery(guest, choice, usb):
         guest.until(lambda: "Recovery Terminal ready" in guest.log(), "recovery terminal")
         sleep(0.4)
         guest.type("version\n")
-        guest.until(lambda: "TEZZOS version 0.1.23" in guest.log(), "version")
+        guest.until(lambda: "TEZZOS version 0.1.24" in guest.log(), "version")
         before = guest.capture("shell")
         if choice == 4:
             assert "Minimal keyboard recovery" in guest.log() and "[USB]" not in guest.log()
@@ -598,7 +598,7 @@ def main():
                       "intel_usb": settings.intel_usb,
                       "secure_boot": settings.secure_boot,
                       "requested_panel": "1366x768" if settings.panel_1366 else "default",
-                      "persistent_storage": bool(settings.storage),
+                      "persistent_storage": "[TEZZFS] Mounted persistent /home" in guest.log(),
                       "input": "xhci-hid" if settings.usb else "i8042",
                       "media": "usb-storage" if settings.usb_storage else "disk" if settings.disk else "cdrom",
                       "checks": ["console", "framebuffer", "timer", "typing", "backspace", "mouse",

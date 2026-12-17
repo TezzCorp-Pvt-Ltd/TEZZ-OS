@@ -60,8 +60,8 @@ let COLOR_WHITE:int         = 15
 
 let TEZZOS_VERSION_MAJOR:int = 0
 let TEZZOS_VERSION_MINOR:int = 1
-let TEZZOS_VERSION_PATCH:int = 21
-let TEZZOS_VERSION_STR:str   = "0.1.23"
+let TEZZOS_VERSION_PATCH:int = 24
+let TEZZOS_VERSION_STR:str   = "0.1.24"
 let TEZZOS_BUILD_ARCH:str    = "x86_64"
 
 // ─────────────────────────────────────────────────────────────────
@@ -130,11 +130,11 @@ fn hardware_init() -> int:
   pit.init(1000)
   vga.print("[2/7] Physical memory and heap\n")
   serial.log("HW", "5. PMEM")
-  if pmem.init(g_bootinfo.memmap_base, g_bootinfo.memmap_count) != 0: ret -1
+  if pmem.init(g_bootinfo.memmap_base, g_bootinfo.memmap_count, g_bootinfo.loader) != 0: ret -1
   serial.log("HW", "6. VMEM")
   if vmem.init(g_bootinfo.hhdm_offset) != 0: ret -1
   serial.log("HW", "7. HEAP")
-  heap_phys:int = pmem.alloc_n(1024)
+  heap_phys:int = pmem.alloc_pages(1024)
   if heap_phys < 0: ret -1
   heap_virt:int = vmem.phys_to_virt(heap_phys)
   if heap.init(heap_virt, 1024 * 4096) != 0: ret -1
@@ -260,7 +260,7 @@ fn kmain() -> int:
     serial.log("Display", "No supported framebuffer; using the serial console")
     vga.init_serial()
   vga.set_color(COLOR_LIGHT_CYAN, COLOR_BLACK)
-  vga.print("TEZZOS 0.1.23   /   TEZZ KERNAL x64\n")
+  vga.print("TEZZOS 0.1.24   /   TEZZ KERNAL x64\n")
   vga.set_color(COLOR_LIGHT_GREY, COLOR_BLACK)
   if g_bootinfo.loader == 1 && g_bootinfo.boot_mode == 0:
     vga.print("If startup stops here, restart and press 2 or 3 at the TEZZOS menu.\n\n")
@@ -308,17 +308,17 @@ fn kmain() -> int:
   vga.print("  Memory:  ")
   vga.set_color(COLOR_YELLOW, COLOR_BLACK)
   vga.print_int(use_mb)
-  vga.print(" MB")
+  vga.print(" MiB")
   vga.set_color(COLOR_WHITE, COLOR_BLACK)
   vga.print(" used / ")
   vga.set_color(COLOR_LIGHT_GREEN, COLOR_BLACK)
   vga.print_int(fre_mb)
-  vga.print(" MB")
+  vga.print(" MiB")
   vga.set_color(COLOR_WHITE, COLOR_BLACK)
   vga.print(" free / ")
   vga.set_color(COLOR_LIGHT_CYAN, COLOR_BLACK)
   vga.print_int(tot_mb)
-  vga.print(" MB")
+  vga.print(" MiB")
   vga.set_color(COLOR_WHITE, COLOR_BLACK)
   vga.print(" total (")
   vga.print_int(pct)
@@ -419,7 +419,7 @@ fn boot_banner() -> int:
   vga.set_color(COLOR_WHITE, COLOR_BLACK)
   vga.print("║  Version: ")
   vga.set_color(COLOR_LIGHT_GREEN, COLOR_BLACK)
-  vga.print("0.1.23")
+  vga.print("0.1.24")
   vga.set_color(COLOR_WHITE, COLOR_BLACK)
   vga.print("  ")
   vga.set_color(COLOR_YELLOW, COLOR_BLACK)

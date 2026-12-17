@@ -470,7 +470,7 @@ void tezz_nic_mac(uint8_t out[6]) {
     for (int i = 0; i < 6; ++i) out[i] = nic_mac[i];
 }
 
-int tezz_nic_send(const uint8_t *frame, unsigned len) {
+static int nic_send(const uint8_t *frame, unsigned len) {
     if (!tezz_nic_start() || !frame || len < 14 || len > 1514) return -1;
     if (tether) return tether->send(frame, len);
     unsigned slot = tx_tail;
@@ -487,6 +487,17 @@ int tezz_nic_send(const uint8_t *frame, unsigned len) {
     REG(TXBASE + 24) = tx_tail;
     return 0;
 }
+
+/* Count accepted frames once, including SSH replies sent outside bare_net. */
+static uint64_t sent_frames;
+
+int tezz_nic_send(const uint8_t *frame, unsigned len) {
+    int rc = nic_send(frame, len);
+    if (!rc) ++sent_frames;
+    return rc;
+}
+
+int64_t tezz_nic_tx_frames(void) { return (int64_t)sent_frames; }
 
 static int nic_receive(uint8_t *out, unsigned max_len) {
     if (!tezz_nic_start() || !out) return 0;

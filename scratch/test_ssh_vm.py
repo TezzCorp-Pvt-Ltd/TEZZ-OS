@@ -66,6 +66,8 @@ def check(args, work):
         guest.type("ssh allow\n")
         out, err = ssh.communicate(timeout=12)
         assert ssh.returncode == 0 and all(s in out for s in ("TEZZOS", "IPv4", "Display controller", "CPU family")), (out, err)
+        assert "Session memory" in out and "Pages managed" in out, out
+        before_tx = int(re.search(r"TX frames (\d+)", out)[1])
         print(out)
         sleep(0.4)
         ssh = connect(other, ["net"])
@@ -79,6 +81,9 @@ def check(args, work):
         ssh = connect(client, [])
         out, err = ssh.communicate("version\nnet\nlspci\nlsblk\nusb\nexit\n", timeout=12)
         assert ssh.returncode == 0 and all(s in out for s in ("TEZZOS", "IPv4", "Slot", "MOUNTPOINT", "xHCI")), (out,err)
+        after_tx = int(re.search(r"TX frames (\d+)", out)[1])
+        print(f"TX frames during SSH {before_tx} -> {after_tx}")
+        assert after_tx > before_tx, out
         guest.type("ssh off\n")
         guest.until(lambda: guest.log().count("SSH off.") >= 2, "shutdown")
         ssh = connect(client, ["report"])

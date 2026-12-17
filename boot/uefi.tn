@@ -20,7 +20,7 @@ let KERNEL_BASE:int = 0xffffffff80000000
 let KERNEL_LIMIT:int = 64 * 1024 * 1024
 let PAGE:int = 4096
 let LARGE_PAGE:int = 2097152
-let DIRECT_LIMIT:int = 0x0100000000
+let DIRECT_LIMIT:int = 0x0400000000
 let PHYSICAL_LIMIT:int = 0x800000000000
 let ADDRESS_MASK:int = 0x000ffffffffff000
 let FILE_BYTES:int = 8 * 1024 * 1024
@@ -177,9 +177,8 @@ fn prepare_memory_map(raw:int, pointers:int, records:int, count:int, stride:int)
             memory_type:int = read_le(descriptor, 4)
             if memory_type == 9: kind = 2
             if memory_type == 10: kind = 3
-            if memory_type == 7 && base < DIRECT_LIMIT:
-                kind = 0
-                if pages > (DIRECT_LIMIT - base) / PAGE: pages = (DIRECT_LIMIT - base) / PAGE
+            // Preserve the full firmware inventory. pmem clips allocations to the direct map.
+            if memory_type == 7: kind = 0
             entries[index] = records + index * 24
             fields[index * 3] = base
             fields[index * 3 + 1] = pages * PAGE
@@ -188,7 +187,7 @@ fn prepare_memory_map(raw:int, pointers:int, records:int, count:int, stride:int)
     ret 0
 
 fn choose_mode() -> int:
-    efi_message("TEZZOS 0.1.23    Choose a startup mode")
+    efi_message("TEZZOS 0.1.24    Choose a startup mode")
     efi_message("  1  Desktop (default in 3 seconds)")
     efi_message("  2  Safe desktop      /  PS/2 and USB input, RAM only, offline")
     efi_message("  3  Recovery terminal /  PS/2 and USB input, type desktop for GUI")

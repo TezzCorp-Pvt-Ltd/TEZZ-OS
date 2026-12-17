@@ -1,12 +1,18 @@
-# TEZZOS 0.1.23 (hardware test build)
+# TEZZOS 0.1.24 (hardware test build)
 
 TEZZOS is a freestanding x86-64 operating system written in TezzNative. The TEZZOS UEFI loader prepares page tables and hands the memory map and framebuffer to TEZZ KERNAL. The hybrid ISO also boots through the [TEZZOS BIOS loader](boot/bios.s). Both paths use the same kernel entry and boot information structure.
 
 The [0.1.22 desktop](https://tezznative.org/download/tezzos/0.1.22/desktop.png) has framed windows, separate taskbar buttons, a larger pointer and padding around Terminal text. The input caret blinks every half second while Terminal has focus. The [network panel](https://tezznative.org/download/tezzos/0.1.22/network.png) separates Wi-Fi diagnostics from Ethernet. Both screenshots show QEMU.
 
-### Testing 0.1.23
+### Testing 0.1.24
 
 Build the current source with `powershell -ExecutionPolicy Bypass -File build.ps1 -Iso -UsbImage`. The public 0.1.22 images below predate these changes.
+
+- **One USB image for boot and home.** Write the new 52 MiB `tezzos-usb.img` to a spare stick in raw mode. The second partition stores notes, files and settings. Back up the stick before imaging. Reimaging erases saved files. The hybrid ISO still needs a separate home volume for persistence.
+- **Memory.** UEFI manages usable pages within the first 16 GiB of physical address space. BIOS uses the first 4 GiB. `free` shows the allocator totals and exact page counts. MiB figures are rounded down individually.
+- **Diagnostics.** `net` includes successful SSH transmissions. `lsblk` and SSH `report` identify the home volume and show its last committed generation and payload size. See the [implementation plan](docs/IMPLEMENTATION_PLAN.md) for the release checks and later phases.
+
+### Also included from 0.1.23
 
 - Intel 8265 discovery now reconciles the primary channel advertised by the access point with the scan channel. Idle links send keepalives. WPA2 and WPA3 Personal can renew group keys. Check `wifi` for idle probes, group renewals and any disconnect reason reported by the access point.
 - [Read-only SSH diagnostics](docs/tezz_desktop.md#ssh-diagnostics) are off by default. Run `ssh on` locally and use [the client helper](tools/tezz_ssh.py) from a second computer on the same trusted LAN. This is experimental kernel code.
@@ -18,7 +24,7 @@ Build the current source with `powershell -ExecutionPolicy Bypass -File build.ps
 
 ## Run TEZZOS
 
-- Recommended for the Dell Latitude 5480 retest. [UEFI USB image, 48 MiB](https://tezznative.org/download/tezzos/0.1.22/tezzos-usb.img) · [SHA-256](https://tezznative.org/download/tezzos/0.1.22/tezzos-usb.img.sha256). One FAT32 partition with a self-contained unsigned EFI loader.
+- Earlier 0.1.22 test release. [UEFI USB image, 48 MiB](https://tezznative.org/download/tezzos/0.1.22/tezzos-usb.img) · [SHA-256](https://tezznative.org/download/tezzos/0.1.22/tezzos-usb.img.sha256). One FAT32 partition with a self-contained unsigned EFI loader.
 - Desktop test image 0.1.22, unsigned. [x64 ISO](https://tezznative.org/download/tezzos/0.1.22/tezzos-x64.iso) · [SHA-256](https://tezznative.org/download/tezzos/0.1.22/tezzos-x64.iso.sha256)
 
 Write the raw image to a spare USB with an imaging tool. Writing replaces the contents of the selected USB. Select the UEFI USB entry via the one-time boot menu. The 0.1.22 test images require firmware that accepts unsigned EFI applications. For BIOS boot, write the entire ISO in raw (DD) mode. BIOS requires x86-64, extended disk reads, E820 memory reporting and VBE 1024×768 at 32 bits per pixel. BIOS boots directly into normal mode.
@@ -33,7 +39,7 @@ The desktop favors quick input on software-rendered displays. Moving a window dr
 
 Browser is a TezzNative text reader for small pages. Press **Ctrl+L**, enter an `https://` or `http://` URL and press Enter. [HTTPS](vendor/TLS.md) requires a DNS hostname, a UTC hardware clock and RDRAND. The client supports TLS 1.2. Use public test data only. JavaScript and an application sandbox are unavailable.
 
-Press **Ctrl+S** or select **Save note** to store a note at `/home/desktop-note.txt`. Attach a dedicated TEZZFS volume to keep it across boots. Settings also saves wallpaper, activity light and dragging preferences in `/home/.tezz-settings` on a mounted volume. The boot USB alone provides no persistent storage. Run `lsblk` to check the home volume.
+Press **Ctrl+S** or select **Save note** to store a note at `/home/desktop-note.txt`. Choose normal boot and check for `TEZZFS USB` in `lsblk` before relying on the new stick. Settings also saves wallpaper, activity light and dragging preferences in `/home/.tezz-settings` on a mounted volume.
 
 Run `net` for Ethernet and DHCP status. The emulated Intel 82540EM passed DHCP and reconnect tests. For Intel I219, plug in a cable and run `net connect` in **F1** Terminal or select **Enable Ethernet** with **F6**, **Tab**, **Enter**. Run `net` to check the lease and `net off` to disconnect. Without a wired link the driver waits before resetting the adapter. The I219-LM (8086:15D7) driver needs a physical test. Run `wifi` for inventory or `wifi check` for an optional read-only radio diagnostic. On an Intel 8265 with disabled PCI memory decoding, run `wifi prepare`, wait a second, then run `wifi` to see the controller result. Use `wifi off` to release the hardware. Repeating preparation preserves a ready controller. The optional [wifi init test](docs/tezz_desktop.md#intel-8265-initialization-test) attempts to load and start the bundled Intel initialization firmware on the reported Latitude card and then stops it. The test now handles a stopped controller and reports `CSR_RESET` before and after recovery. Use `wifi scan` for the separate discovery path. Run `wifi` for the numbered results and `wifi join N` to connect. See the [hardware retest guide](docs/tezz_desktop.md#laptop-retest).
 
@@ -81,7 +87,7 @@ For a physical x64 boot, copy the ISO to a spare USB drive as a disk image, then
 
 ## Persistent home directory
 
-TEZZFS v1 mounts `/home` from a dedicated raw volume on a SATA/AHCI disk with 512-byte logical sectors. Without a recognized volume, `/home` runs in RAM. A new TEZZFS volume starts empty. Ordinary disks without the format marker are left untouched.
+TEZZFS v1 mounts `/home` from a marked volume on a SATA/AHCI disk or supported xHCI USB storage with 512-byte logical sectors. The kernel looks on AHCI first. The 0.1.24 UEFI USB image includes a 4 MiB TEZZFS partition with a **1 MiB unencrypted snapshot limit**, including file metadata. Keep the drive connected through shutdown. Use a spare USB without sensitive data. Without a recognized volume, `/home` runs in RAM. A new TEZZFS volume starts empty. Ordinary disks without the format marker are left untouched.
 
 ```sh
 python tools/tezzfs_image.py build/home.img
@@ -137,9 +143,9 @@ standard release is unsigned. Leave firmware keys and internal disks alone.
 | Files | Save a test note, press F1 and run `cat /home/desktop-note.txt`. Report the text and any TEZZFS mount message |
 | Restart | Run `reboot`, select the USB again and report whether the desktop returns |
 
-The boot stick alone does not provide persistent TEZZFS storage. Without a
-separate TEZZFS disk the note should survive closing the desktop in the
-same session and disappear on reboot. Record persistence separately.
+On the 0.1.24 USB image, check `lsblk` before and after saving. Confirm the snapshot
+generation advances and the note reappears after a cold boot. If you see
+`Session memory`, changes last until shutdown. Safe mode deliberately runs in RAM.
 
 The optional `--usb` flag runs with the i8042 controller disabled and adds a boot keyboard and mouse to QEMU's xHCI controller. `--disk` exposes the ISO as a disk through a temporary snapshot. The tool records guest serial logs, screenshots, and the tested ISO hash.
 

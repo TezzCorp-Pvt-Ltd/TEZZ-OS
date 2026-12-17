@@ -644,12 +644,12 @@ fn _cmd_version() -> int:
   vga.set_color(COLOR_WHITE, COLOR_BLACK)
   vga.print(" version ")
   vga.set_color(COLOR_LIGHT_GREEN, COLOR_BLACK)
-  vga.print("0.1.23")
+  vga.print("0.1.24")
   vga.print("\n")
   vga.set_color(g_fg, g_bg)
   vga.print("  Architecture : x86_64\n")
   vga.print("  Built with   : TezzNative v1.0.0\n")
-  vga.print("  Kernel       : TEZZ KERNAL v0.1.23\n")
+  vga.print("  Kernel       : TEZZ KERNAL v0.1.24\n")
   vga.print("  Boot         : ")
   vga.print(boot_status.name())
   vga.print("\n")
@@ -659,7 +659,7 @@ fn _cmd_version() -> int:
 fn _cmd_mem() -> int:
   free_mb:int  = pmem.free_mb()
   total_mb:int = pmem.total_mb()
-  used_mb:int  = total_mb - free_mb
+  used_mb:int  = pmem.used_mb()
   pct:int = 0
   if total_mb > 0: pct = (used_mb * 100) / total_mb
 
@@ -669,13 +669,13 @@ fn _cmd_mem() -> int:
   vga.set_color(COLOR_LIGHT_GREEN, COLOR_BLACK)
   vga.print_int(total_mb)
   vga.set_color(g_fg, g_bg)
-  vga.print(" MB\n")
+  vga.print(" MiB\n")
   vga.set_color(COLOR_WHITE, COLOR_BLACK)
   vga.print("  Used   : ")
   vga.set_color(COLOR_LIGHT_RED, COLOR_BLACK)
   vga.print_int(used_mb)
   vga.set_color(g_fg, g_bg)
-  vga.print(" MB (")
+  vga.print(" MiB (")
   vga.print_int(pct)
   vga.print("%)\n")
   vga.set_color(COLOR_WHITE, COLOR_BLACK)
@@ -683,7 +683,7 @@ fn _cmd_mem() -> int:
   vga.set_color(COLOR_LIGHT_GREEN, COLOR_BLACK)
   vga.print_int(free_mb)
   vga.set_color(g_fg, g_bg)
-  vga.print(" MB\n")
+  vga.print(" MiB\n")
 
   // ASCII bar
   vga.print("  [")
@@ -803,14 +803,14 @@ fn _cmd_neofetch() -> int:
   vga.set_color(COLOR_WHITE, COLOR_BLACK)
   vga.print("   OS: ")
   vga.set_color(COLOR_LIGHT_GREEN, COLOR_BLACK)
-  vga.print("TEZZOS 0.1.23\n")
+  vga.print("TEZZOS 0.1.24\n")
 
   vga.set_color(COLOR_LIGHT_CYAN, COLOR_BLACK)
   vga.print("  ╚══██╔══╝██╔════╝╚══███╔╝╚══███╔╝")
   vga.set_color(COLOR_WHITE, COLOR_BLACK)
   vga.print("   Kernel: ")
   vga.set_color(COLOR_LIGHT_GREEN, COLOR_BLACK)
-  vga.print("TEZZ KERNAL v0.1.23\n")
+  vga.print("TEZZ KERNAL v0.1.24\n")
 
   vga.set_color(COLOR_LIGHT_CYAN, COLOR_BLACK)
   vga.print("     ██║   █████╗    ███╔╝   ███╔╝ ")
@@ -840,12 +840,12 @@ fn _cmd_neofetch() -> int:
   vga.print("   Memory: ")
   vga.set_color(COLOR_YELLOW, COLOR_BLACK)
   vga.print_int(use_mb)
-  vga.print(" MB")
+  vga.print(" MiB")
   vga.set_color(COLOR_WHITE, COLOR_BLACK)
   vga.print(" / ")
   vga.set_color(COLOR_LIGHT_CYAN, COLOR_BLACK)
   vga.print_int(tot_mb)
-  vga.print(" MB (")
+  vga.print(" MiB (")
   vga.print_int(pct)
   vga.print("% used)\n")
 
@@ -2142,7 +2142,7 @@ fn ssh_report(id:int,addr:int,limit:int) -> int:
   if id == 1 || id == 8: hw.print_gpuinfo()
   if id == 1 || id == 9: hw.print_lscpu()
   if id == 10: hw.print_lspci()
-  if id == 11: hw.print_lsblk()
+  if id == 1 || id == 11: hw.print_lsblk()
   if id == 12: _cmd_usb("")
   ret vga.end_report()
 

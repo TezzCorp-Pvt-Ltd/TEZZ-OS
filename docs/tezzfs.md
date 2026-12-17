@@ -1,6 +1,8 @@
 # TEZZFS v1 on-disk format
 
-TEZZFS v1 stores the `/home` subtree in a dedicated raw SATA volume. All
+TEZZFS v1 stores the `/home` subtree in a marked SATA or USB volume.
+LBAs below are relative to the start of the volume. The 0.1.24 USB
+image places this volume at disk LBA 98304 in MBR partition 2. All
 integers are little-endian. Each logical sector is 512 bytes. The kernel
 requires an explicit format marker before it will write to a disk.
 
