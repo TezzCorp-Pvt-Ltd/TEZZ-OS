@@ -8,6 +8,14 @@ static const uint8_t mac[]={2,0,0,0,0,1}, ap[]={2,0,0,0,0,2};
 static uint8_t beacon[96], packet[1600], sent[1600];
 static unsigned beacon_len, bytes, cmd, event, id, seq, sent_len;
 static int64_t now;
+static int64_t notice;
+int64_t iwl_service__region_notice(const void *p,int64_t n) {
+    if(n!=4) return -1;
+    notice=number(p,3);
+    return 0;
+}
+int64_t iwl_service__region_request(void) { int64_t v=notice; notice=0; return v; }
+int64_t iwl_service__region_reply(const void *p,int64_t n) { return n!=4 || number(p,4)!=0; }
 static const TezzUsbEther *link;
 int64_t iwl_scan__join_channel(int64_t i) { return i?0:6; }
 int64_t iwl_scan__beacon_size(int64_t i) { return i?0:beacon_len; }
@@ -25,6 +33,7 @@ int64_t iwl_transport__send(int64_t t,int64_t op,const void *p,int64_t n) {
     assert(!cmd && t==now && p && n>0);
     cmd=op;
     if(op==0x128) assert(n==148);
+    if(op==0x1c8) assert(n==28 && number(p,4)==0x5494e);
     return 0;
 }
 int64_t iwl_transport__frame_queue(void) { return 0; }
@@ -67,6 +76,10 @@ static void associate(int secure) {
     memcpy(beacon+48,rsn_ie,sizeof rsn_ie);
     beacon_len=48+(secure?sizeof rsn_ie:0);
     assert(tezz_station_kind(1)<0 && tezz_station_kind(0)==secure);
+    id=0xc9; event=1; bytes=4; put32(packet,0x5494e); step();
+    assert(w.phase==REGION && tezz_station_kind(0)<0);
+    ack(0xc8);
+    assert(tezz_station_kind(0)==secure);
     if(secure) {
         beacon[68]=64;
         assert(tezz_station_kind(0)<0);

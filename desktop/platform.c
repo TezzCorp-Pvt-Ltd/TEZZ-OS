@@ -430,6 +430,56 @@ extern const char *TEZZ_ABI wireless__wifi_status(void);
 extern int64_t TEZZ_ABI wireless__radio_step(int64_t);
 extern int64_t TEZZ_ABI wireless__radio_scan(void), TEZZ_ABI wireless__radio_stop(void);
 extern int64_t TEZZ_ABI wireless__radio_phase(void);
+extern int64_t TEZZ_ABI wireless__scan_count(void);
+extern const char *TEZZ_ABI wireless__scan_name(int64_t);
+extern int64_t TEZZ_ABI wireless__scan_info(int64_t,int64_t);
+extern int64_t TEZZ_ABI iwl_scan__join_channel(int64_t);
+extern int64_t TEZZ_ABI tezz_station_generation(void), TEZZ_ABI tezz_station_info(int64_t);
+extern int64_t TEZZ_ABI tezz_station_kind(int64_t);
+extern int64_t TEZZ_ABI tezz_station_join(int64_t,const uint8_t *,int64_t);
+
+int64_t tezz_wifi_count(void) { return wireless__radio_phase()==201 ? wireless__scan_count() : 0; }
+const char *tezz_wifi_ssid(int64_t i) {
+    return wireless__scan_name(i < 0 ? tezz_station_info(3) : i);
+}
+int64_t tezz_wifi_kind(int64_t i) {
+    return iwl_scan__join_channel(i) ? tezz_station_kind(i) : -2;
+}
+int64_t tezz_wifi_signal(int64_t i) { return wireless__scan_info(i,1); }
+int64_t tezz_wifi_generation(void) { return tezz_station_generation(); }
+
+/* One transient edit buffer. Only the mask crosses into the desktop
+ * renderer. Submission is bound to a scan generation and security type. */
+static uint8_t wifi_secret[63];
+static unsigned wifi_length;
+void tezz_wifi_forget(void) {
+    volatile uint8_t *p=wifi_secret;
+    for(unsigned i=0;i<sizeof wifi_secret;i++) p[i]=0;
+    wifi_length=0;
+}
+int64_t tezz_wifi_edit(int64_t key) {
+    if(key==8) {
+        if(wifi_length) wifi_secret[--wifi_length]=0;
+    } else if(key>=32 && key<=126) {
+        if(wifi_length==sizeof wifi_secret) return -1;
+        wifi_secret[wifi_length++]=(uint8_t)key;
+    }
+    return wifi_length;
+}
+const char *tezz_wifi_mask(void) {
+    static char mask[64];
+    for(unsigned i=0;i<wifi_length;i++) mask[i]='*';
+    mask[wifi_length]=0;
+    return mask+(wifi_length>30 ? wifi_length-30 : 0);
+}
+int64_t tezz_wifi_submit(int64_t i,int64_t generation,int64_t kind) {
+    int64_t rc=-1;
+    if(!tezz_recovery() && generation==tezz_station_generation() &&
+       i>=0 && i<tezz_wifi_count() && kind>=0 && kind==tezz_wifi_kind(i))
+        rc=tezz_station_join(i,wifi_secret,wifi_length);
+    tezz_wifi_forget();
+    return rc;
+}
 int64_t tezz_wifi_phase(void){ return wireless__radio_phase(); }
 int64_t tezz_wifi_request(int64_t stop){
     if(tezz_recovery()) return -1;

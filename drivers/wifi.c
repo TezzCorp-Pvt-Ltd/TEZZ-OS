@@ -12,6 +12,9 @@
 extern int64_t ABI iwl_scan__join_channel(int64_t), ABI iwl_scan__beacon_size(int64_t);
 extern const uint8_t *ABI iwl_scan__beacon(int64_t), *ABI iwl_scan__local_mac(void);
 extern int64_t ABI iwl_scan__tx_chains(void), ABI iwl_scan__rx_chains(void);
+extern int64_t ABI iwl_service__region_notice(const void *,int64_t);
+extern int64_t ABI iwl_service__region_request(void);
+extern int64_t ABI iwl_service__region_reply(const void *,int64_t);
 extern int64_t ABI iwl_transport__poll(int64_t), ABI iwl_transport__opcode(void);
 extern int64_t ABI iwl_transport__last_sequence(void), ABI iwl_transport__length(void);
 extern uint8_t *ABI iwl_transport__packet(void);
@@ -28,7 +31,7 @@ typedef struct {
 
 typedef struct { unsigned n; uint8_t data[1600]; } Frame;
 enum Phase { OFF, SELECT, DERIVE, PHY, MAC, BIND, QUEUE, ADD, PROTECT,
-             AUTH, ASSOC, UPDATE, SYNC, QUOTA, KEYS, ONLINE, FAILED };
+             AUTH, ASSOC, UPDATE, SYNC, QUOTA, KEYS, ONLINE, FAILED, REGION };
 static struct {
     enum Phase phase;
     Target b;
@@ -70,7 +73,7 @@ int64_t ABI tezz_station_open(int64_t now) {
     last_cmd=last_rx=tx_status=0;
     w.deadline=now+180000;
     w.phase=SELECT;
-    message="Scan complete / wifi join N in Terminal";
+    message="Scan complete / select a network";
     return 0;
 }
 const char *ABI tezz_station_status(void) { return message; }
@@ -173,13 +176,30 @@ static int station(int update) {
 static void authorize(void) {
     if(!w.configured || (w.b.rsn_len && !w.sent4) || w.phase==ONLINE) return;
     w.phase=ONLINE;
-    message="Wi-Fi associated / run net for IP";
+    message="Wi-Fi associated";
     tezz_nic_wifi(&nic);
     tezz_net_request(1);
+}
+/* A late MCC notification may arrive while the chooser is visible.
+ * Suspend selection until the firmware confirms its new channel map. */
+static int refresh_region(void) {
+    unsigned mcc=iwl_service__region_request();
+    if(mcc) {
+        uint8_t p[28]={0};
+        put32(p,mcc);
+        message="Updating Wi-Fi channels";
+        return command(REGION,0xc8,p,sizeof p);
+    }
+    w.phase=SELECT;
+    message="Scan complete / select a network";
+    return 0;
 }
 static int reply(const uint8_t *r,unsigned n) {
     uint8_t p[64]={0};
     switch(w.phase) {
+    case REGION:
+        if(iwl_service__region_reply(r,n)) return fail("Intel rejected channel profile");
+        return refresh_region();
     case PHY: return mac_context(0);
     case MAC:
         put32(p+4,1); put32(p+12,UINT32_MAX); put32(p+16,UINT32_MAX);
@@ -341,7 +361,16 @@ static int events(void) {
             if(reply(p,n)<0) return -1;
         } else if(id<512) {
             switch(id&255) {
-            case 0xc9: return fail("Intel region changed / rescan");
+            case 0xc9:
+                /* Do not learn another country from neighboring beacons
+                 * while associated. Other sources require revalidation. */
+                if(w.phase==ONLINE && n>=4 && p[2]==5) break;
+                if(iwl_service__region_notice(p,n)) return fail("Invalid Intel region notice");
+                if(w.phase==REGION) break;
+                if(w.phase==SELECT) {
+                    if(refresh_region()<0) return -1;
+                } else if(iwl_service__region_request()) return fail("Region updated / scan again");
+                break;
             case 0xc0:
                 w.channel=n>=24?le(p+22):0;
                 if(w.channel) w.gp=number(p+4,4);

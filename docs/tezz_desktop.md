@@ -4,7 +4,7 @@
 
 ### Latitude 5480 input and desktop
 
-Use the [single-partition USB image](https://tezznative.org/download/tezzos/0.1.20/tezzos-usb.img) for this test. The UEFI loader contains the same TEZZ KERNAL as the ISO. It does not need to open a separate kernel file on the USB. It prefers the console display, preserves compatible panel modes and tries lower resolutions in recovery. The 0.1.20 images are unsigned.
+Use the [single-partition USB image](https://tezznative.org/download/tezzos/0.1.21/tezzos-usb.img) for this test. The UEFI loader contains the same TEZZ KERNAL as the ISO. It does not need to open a separate kernel file on the USB. It prefers the console display, preserves compatible panel modes and tries lower resolutions in recovery. The 0.1.21 images are unsigned.
 
 ### Android USB tethering
 
@@ -35,14 +35,14 @@ Retry code `-6` means selection was deferred before the write. Codes `-7`, `-8` 
 
 The percentage uses remaining capacity divided by the last full capacity. The driver checks repeated readings, voltage and consistency with the SMBIOS design energy. If the charge stays unknown, run `battery` again after 30 seconds and record the retry code, sample slot and any raw values. Code `-11` at slot 16 now indicates inconsistent full-capacity samples.
 
-### 0.1.20 network retest
+### 0.1.21 network retest
 
-The last Latitude test read 38 permitted channels and stopped at stage 4 after two calibration records (RX `0x006B`). The [calibration database](../lib/iwl_service.tn) now handles records up to the receive buffer limit, replaces duplicates and replays sparse groups in order. Truncated data still stops initialization. See the [Intel PHY database](https://codebrowser.dev/linux/linux/drivers/net/wireless/intel/iwlwifi/iwl-phy-db.c.html) and [hardware test steps](#intel-8265-discovery).
+The Latitude 5480 on 0.1.20 collected 17 calibration records, read 38 channels and found six networks. The driver stopped on Intel notification `0xC9` during stage 20. It displayed results after releasing the radio, so the listed networks could no longer be selected. The [scan service](../lib/iwl_service.tn) now queues a region update until the passive scan finishes. A later update pauses selection while the [station](../drivers/wifi.c) requests the new profile. Each reply is checked against board and radio limits. See the [Intel notification format](https://codebrowser.dev/linux/linux/drivers/net/wireless/intel/iwlwifi/fw/api/nvm-reg.h.html#405) and [iwlwifi handling](https://codebrowser.dev/linux/linux/drivers/net/wireless/intel/iwlwifi/mvm/nvm.c.html#591).
 
 The Latitude froze when the old Connect button was pressed without a
 network cable. Both the pointer and the blue activity dot stopped until
 reboot. That button started the I219 Ethernet controller. Wi-Fi now has a
-separate card. Opening the details view leaves hardware unchanged.
+separate card. Opening the panel leaves hardware unchanged. Selecting Wi-Fi starts discovery on an idle Intel 8265.
 
 To get online over Ethernet in normal desktop mode, plug the Ethernet
 cable into a router that offers DHCP, press **F1**, then run `net connect`.
@@ -53,9 +53,9 @@ physical test. An IPv4 address alone does not prove internet access.
 
 1. Choose **1** at the UEFI startup menu. Leave Ethernet unplugged and the
    boot drive connected. Use the built-in keyboard and trackpad.
-2. Open **F6** and click **Wi-Fi**. Check that Ethernet stays off, the
-   activity dot keeps blinking and the pointer moves. **Enter** also
-   changes between the adapter name and details. **Esc** closes the popup.
+2. Press **F6** and click **Wi-Fi**. Check that Ethernet stays off and
+   the pointer moves during discovery. Follow the [connection steps](#intel-8265-discovery).
+   **Esc** goes back one view. **F6** closes the popup.
 3. Type in Notes, then press **F1** and run `version`, `net`, and `wifi`.
    Optional `wifi check` reads the Intel 8265 revision and radio control
    registers only if the device is powered, mapped and matches the driver.
@@ -81,7 +81,7 @@ The 8265 API 36 parser checks both CPU maps and separates paging data from
 direct transfers. It can enumerate 158 runtime and 169 initialization blocks
 of at most 4 KiB each. The [Intel CSR definitions](https://github.com/torvalds/linux/blob/v6.12/drivers/net/wireless/intel/iwlwifi/iwl-csr.h)
 describe the clock and radio switch status bits. The `wifi check` diagnostic is read-only. The separate `wifi init` command
-tests the initialization image. The new scan uses a separate request. Use Terminal to join after discovery.
+tests the initialization image. Use the desktop or Terminal to scan and join.
 
 The [wired mouse issue with the boot drive attached](usb_mouse_latitude_5480.md)
 is deferred. Use the built-in input devices for this network test.
@@ -161,7 +161,7 @@ The test shuts down the device after the reply.
 
 ### Intel 8265 discovery
 
-Choose normal startup, open **F1** and run `wifi scan`. Use `wifi` after several seconds to check progress. The equivalent shortcut is **F6 → Wi-Fi → Details → Scan (P)**. Use `wifi off` to cancel. No preparation command or credentials are needed.
+Choose normal startup. Press **F6** and click **Wi-Fi**. Discovery starts automatically on an idle adapter. Use **Stop** to cancel or **Scan** to retry.
 
 The [service](../lib/iwl_service.tn) follows the [INIT and runtime sequence](https://github.com/torvalds/linux/blob/v6.12/drivers/net/wireless/intel/iwlwifi/mvm/fw.c). It sends one command at a time. Record the final status, stage, TX, RX, calibration count and channel count. If TX is `0x0188`, include the NVM lines showing the requested section, request size, reply bytes, status, type, offset and length. A short reply may lack a complete header.
 
@@ -178,16 +178,19 @@ The [NVM read](https://github.com/torvalds/linux/blob/v6.6/drivers/net/wireless/
 | 22 | Check the current firmware channel profile when required |
 | 18, 23, 24 | Configure PHY contexts, thermal monitoring and device power |
 | 19, 20 | [Passive scan](https://github.com/torvalds/linux/blob/v6.12/drivers/net/wireless/intel/iwlwifi/fw/api/scan.h) configuration and request |
+| 21, 25 | Wait for completion and apply pending region changes before enabling selection |
 
 Test in normal mode with a nearby open or WPA2 Personal (AES-CCMP) test network. Use a temporary test password. The station implementation is experimental.
 
-1. Run `wifi scan`. Wait several seconds, then run `wifi`. Up to 32 access points are listed. A timeout with zero results is inconclusive.
-2. Within three minutes, enter `wifi join N` using the network number. Entries marked `Scan only` cannot be selected. For WPA2, enter 8 to 63 printable ASCII characters at the hidden prompt. Ctrl+C cancels. Keep the password off the command line.
-3. Run `wifi` to check association and `net` to check for an IPv4 lease on **Intel 8265 Wi-Fi**. If it stalls, capture both outputs including the stage, TX, RX and calibration fields. Run `wifi off` to disconnect and release the radio before retrying.
+1. Select the network within three minutes of scan completion. Use **Next** or **Prev** for additional results. The wheel, arrow keys, Page Up, Page Down and Enter also work. Select a **Scan only** entry to see whether its channel or security prevents a join.
+2. For WPA2 Personal, type 8 to 63 printable ASCII characters in the masked field. Click **Connect** or press **Enter**. **Back** or **Esc** clears the entry. An open network requires confirmation without a password.
+3. Wait for **Connected** and an IPv4 address. Select **Disconnect** to release the radio. If the connection fails, record the message and the outputs of `wifi` and `net` without including any password.
+
+For a Terminal test, use `wifi scan`, wait for `wifi` to show selectable results, then run `wifi join N` with the listed number. Type a password only at the hidden prompt. Run `wifi off` to disconnect.
 
 The driver uses a single 20 MHz channel. Hidden networks, WPA3-only, enterprise authentication, required protected management frames, roaming, key rotation and saved profiles are unsupported. A key change or link loss may require another scan and join.
 
-`scratch/test_iwl_transport.ps1` and `scratch/test_iwl_scan.tn` cover simulated calibration, scan and beacon handling. `python scratch/test_wifi_station.py` uses a simulated access point for open association, WPA2 handshake, encrypted traffic, replay rejection and link loss. Physical calibration, discovery, association and DHCP need a Latitude retest. QEMU has no 8265 radio in this suite.
+`scratch/test_iwl_transport.ps1` and `scratch/test_iwl_scan.tn` cover simulated calibration, region changes, scan and beacon handling. `python scratch/test_wifi_station.py` uses a simulated access point for open association, WPA2 handshake, encrypted traffic, replay rejection and link loss. Physical region refresh, association and DHCP need a Latitude retest. QEMU has no 8265 radio in this suite.
 
 ### Reading the input counters
 
@@ -269,7 +272,7 @@ The following QEMU measurements include capture overhead. Each set uses 24 keyst
 | 0.1.5 | 15.74 / 26.52 ms | 16.00 / 32.02 ms |
 | 0.1.6 | 15.55 / 28.42 ms | 15.79 / 28.42 ms |
 
-The [release record](https://tezznative.org/download/tezzos/0.1.20/release.json) separates the x64 ISO and USB checks. QEMU emulates the display and network interface. A successful run does not establish that the Latitude panel, firmware, I219 or Intel 8265 works. The current desktop still composites in software, and all built-in apps share kernel privileges.
+The [release record](https://tezznative.org/download/tezzos/0.1.21/release.json) separates the x64 ISO and USB checks. QEMU emulates the display and network interface. A successful run does not establish that the Latitude panel, firmware, I219 or Intel 8265 works. The current desktop still composites in software, and all built-in apps share kernel privileges.
 
 With QEMU VGA requesting 1366 × 768, OVMF reported a pitch of 5464 bytes but the captured display was 1360 pixels wide. That combination produced diagonal bands. The loader now prefers an aligned alternative when available. The same QEMU test selected 1280 × 800 and showed readable Terminal output with COM1 disabled. This is one reproducible display fault. The cause of the original physical black screen remains unconfirmed.
 

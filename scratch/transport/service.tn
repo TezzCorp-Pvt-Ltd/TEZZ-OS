@@ -56,7 +56,7 @@ fn reply(id:int) -> int:
       if old_version: iwl_scan.set32(p+8,0xe38)
       else: iwl_scan.set32(p+8,0xe39)
     if step == 2:
-      iwl_scan.set16(p+8,1)
+      iwl_scan.set16(p+8,0x109)
       iwl_scan.set16(p+36,1)
     // The pre-0xe39 image reads byte 398 (zero), the new one byte 526.
     if step == 9: iwl_scan.set16(p+8+526,7)
@@ -67,10 +67,13 @@ fn reply(id:int) -> int:
       iwl_scan.set32(p+8,0x21000000)
       iwl_scan.set32(p+12,3)
   else if id == 0xc8:
-    if iwl_io.word(291,1) != 28 || iwl_io.word(291,2) != 0x105a5a: ret -1
+    expected:int = 0x105a5a
+    if iwl_service.step_number() == 25: expected = 0x5494e
+    if iwl_io.word(291,1) != 28 || iwl_io.word(291,2) != expected: ret -1
     iwl_io.emit(rx,0,224,(idx<<16)|wire,1)
     iwl_scan.set32(p+12,51)
     iwl_scan.set32(p+16,1)
+    if iwl_service.step_number() == 25: iwl_scan.set32(p+16,0x109)
   else if id == 0x404 || id == 0x77:
     if id == 0x404 && iwl_io.word(291,1) != 20: ret -1
     if id == 0x77 && iwl_io.word(291,1) != 4: ret -1
@@ -143,9 +146,18 @@ fn run() -> int:
   iwl_scan.set16(p+128+40,0x400)
   iwl_scan.set32(p+128+42,0x74736554)
   iwl_scan.set16(p+128+46,3)
-  iwl_io.emit(rx,192,20,0x8000010f,0)
-  iwl_scan.set32(p+192+4,0x10000)
-  if iwl_service.poll(500) != 2 || iwl_scan.count() != 1 || iwl_scan.info(0,1) != -45: ret 15
+  iwl_io.emit(rx,192,8,0x800000c9,0x5494e)
+  iwl_io.emit(rx,256,20,0x8000010f,0)
+  iwl_scan.set32(p+256+4,0x10000)
+  result:int = iwl_service.poll(500)
+  if !old_version:
+    if result != 0 || iwl_service.step_number() != 25 || iwl_scan.join_channel(0) != 0: ret 67
+    rx += 1
+    result = reply(0xc8)
+    if iwl_scan.join_channel(0) != 1: ret 68
+    if iwl_service.region_notice(p+192,4) != 0 || iwl_service.region_request() != 0: ret 69
+    if iwl_service.region_notice(p+192,3) == 0: ret 70
+  if result != 2 || iwl_scan.count() != 1 || iwl_scan.info(0,1) != -45: ret 15
   if iwl_transport.frame_queue() != 0 || iwl_transport.frame(0,p+132,42,0x420a) != 0: ret 64
   if iwl_io.word(1,0) != 0x0500001c || iwl_io.word(75,4) != 0x101054 || iwl_io.word(75,5) != 288: ret 65
   if iwl_io.word(284,256) != 13 || iwl_io.read_csr(0x1000,0x460) != 0x501: ret 66

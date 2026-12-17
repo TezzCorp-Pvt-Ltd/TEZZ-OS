@@ -532,7 +532,7 @@ fn print_wifi() -> int:
     vga.print(wireless.wifi_get_mac())
     vga.print("\n")
     ret 0
-  if wireless.scan_complete() || wireless.scan_count() > 0:
+  if wireless.radio_phase() == 201 || (wireless.scan_complete() && wireless.scan_count() == 0):
     vga.print("Access points: ")
     vga.print_int(wireless.scan_count())
     if wireless.radio_phase() == 201: vga.print("   Use wifi join N or wifi off")

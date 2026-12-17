@@ -60,8 +60,8 @@ let COLOR_WHITE:int         = 15
 
 let TEZZOS_VERSION_MAJOR:int = 0
 let TEZZOS_VERSION_MINOR:int = 1
-let TEZZOS_VERSION_PATCH:int = 20
-let TEZZOS_VERSION_STR:str   = "0.1.20"
+let TEZZOS_VERSION_PATCH:int = 21
+let TEZZOS_VERSION_STR:str   = "0.1.21"
 let TEZZOS_BUILD_ARCH:str    = "x86_64"
 
 // ─────────────────────────────────────────────────────────────────
@@ -260,7 +260,7 @@ fn kmain() -> int:
     serial.log("Display", "No supported framebuffer; using the serial console")
     vga.init_serial()
   vga.set_color(COLOR_LIGHT_CYAN, COLOR_BLACK)
-  vga.print("TEZZOS 0.1.20   /   TEZZ KERNAL x64\n")
+  vga.print("TEZZOS 0.1.21   /   TEZZ KERNAL x64\n")
   vga.set_color(COLOR_LIGHT_GREY, COLOR_BLACK)
   if g_bootinfo.loader == 1 && g_bootinfo.boot_mode == 0:
     vga.print("If startup stops here, restart and press 2 or 3 at the TEZZOS menu.\n\n")
@@ -419,7 +419,7 @@ fn boot_banner() -> int:
   vga.set_color(COLOR_WHITE, COLOR_BLACK)
   vga.print("║  Version: ")
   vga.set_color(COLOR_LIGHT_GREEN, COLOR_BLACK)
-  vga.print("0.1.20")
+  vga.print("0.1.21")
   vga.set_color(COLOR_WHITE, COLOR_BLACK)
   vga.print("  ")
   vga.set_color(COLOR_YELLOW, COLOR_BLACK)

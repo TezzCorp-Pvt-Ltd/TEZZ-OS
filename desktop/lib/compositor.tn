@@ -26,6 +26,15 @@ extern fn tezz_net_dns_str() -> str
 extern fn tezz_net_adapter() -> str
 extern fn tezz_net_pci_str() -> str
 extern fn tezz_station_online() -> int
+extern fn tezz_wifi_count() -> int
+extern fn tezz_wifi_ssid(i:int) -> str
+extern fn tezz_wifi_kind(i:int) -> int
+extern fn tezz_wifi_signal(i:int) -> int
+extern fn tezz_wifi_generation() -> int
+extern fn tezz_wifi_forget() -> void
+extern fn tezz_wifi_edit(key:int) -> int
+extern fn tezz_wifi_mask() -> str
+extern fn tezz_wifi_submit(i:int,generation:int,kind:int) -> int
 extern fn tezz_wifi_present() -> int
 extern fn tezz_wifi_phase() -> int
 extern fn tezz_wifi_request(stop:int) -> int
@@ -61,6 +70,12 @@ struct Desktop:
     net_popup:bool
     net_choice:int
     wifi_details:bool
+    wifi_page:bool
+    wifi_row:int
+    wifi_selected:int
+    wifi_generation:int
+    wifi_kind:int
+    wifi_hint:str
     usb_wait_state:int
     wifi_phase:int
     mouse_epoch:int
@@ -225,14 +240,41 @@ fn terminal(desktop:*Desktop) -> int:
 fn _net_popup_rect(width:int, height:int) -> TzRect:
     ret TzRect{x:frame._tz_max(8,width-352),y:frame._tz_max(8,height-370),w:344,h:318}
 
+fn _wifi_box(width:int,height:int) -> TzRect:
+    w:int = frame._tz_min(width-16,408)
+    h:int = frame._tz_min(height-60,360)
+    ret TzRect{x:width-w-8,y:height-h-52,w:w,h:h}
+
+// Anchor each view to the taskbar. Repaint the full bounds on transitions.
+fn _wifi_view(d:*Desktop) -> TzRect:
+    unsafe:
+        box:TzRect = _wifi_box(d[0].screen.width,d[0].screen.height)
+        h:int = box.h
+        if d[0].wifi_selected > 0: h = frame._tz_min(h,224)
+        else if tezz_wifi_count() == 0: h = frame._tz_min(h,188)
+        box.y += box.h-h
+        box.h = h
+        ret box
+
+fn _wifi_clear(d:*Desktop) -> int:
+    unsafe:
+        tezz_wifi_forget()
+        d[0].wifi_selected = 0
+        d[0].wifi_hint = ""
+        ret 0
+
 fn toggle_net_popup(desktop:*Desktop, show:bool) -> int:
     unsafe:
+        if !show || !desktop[0].net_popup:
+            _wifi_clear(desktop)
+            desktop[0].wifi_page = false
+            desktop[0].wifi_row = 0
         if show && !desktop[0].net_popup:
             desktop[0].net_choice = 0
             desktop[0].wifi_details = false
         if desktop[0].net_popup != show && _mark(desktop,TzRect{x:desktop[0].screen.width-265,y:desktop[0].screen.height-44,w:100,h:44}) < 0: ret -1
         desktop[0].net_popup = show
-        pop:TzRect = _net_popup_rect(desktop[0].screen.width,desktop[0].screen.height)
+        pop:TzRect = _wifi_box(desktop[0].screen.width,desktop[0].screen.height)
         ret _mark(desktop,TzRect{x:pop.x-2,y:pop.y-2,w:pop.w+4,h:pop.h+4})
 
 fn _notice_box(width:int,height:int) -> TzRect:
@@ -304,9 +346,13 @@ fn desktop_tick(desktop:*Desktop, now:int) -> int:
     unsafe:
         phase:int = tezz_wifi_phase()
         network:*int = tezz_network_snapshot()
-        if desktop[0].wifi_phase != phase || desktop[0].usb_wait_state != network[8]:
+        radio_changed:bool = desktop[0].wifi_phase != phase
+        if radio_changed || desktop[0].usb_wait_state != network[8]:
             desktop[0].usb_wait_state = network[8]
             desktop[0].wifi_phase = phase
+            if radio_changed && desktop[0].wifi_page:
+                _wifi_clear(desktop)
+                desktop[0].wifi_row = 0
             if desktop[0].net_popup && toggle_net_popup(desktop,true) < 0: ret -1
         epoch:int = tezz_mouse_changes()
         if epoch != desktop[0].mouse_epoch:
@@ -334,7 +380,7 @@ fn desktop_tick(desktop:*Desktop, now:int) -> int:
             calendar.update(tezz_calendar(),desktop[0].twelve,desktop[0].region,desktop[0].quarters)
             desktop[0].link = link
             desktop[0].blink = !desktop[0].blink
-            if changed && desktop[0].net_popup && _mark(desktop,_net_popup_rect(desktop[0].screen.width,desktop[0].screen.height)) < 0: ret -1
+            if changed && desktop[0].net_popup && _mark(desktop,_wifi_box(desktop[0].screen.width,desktop[0].screen.height)) < 0: ret -1
             width:int = desktop[0].screen.width
             if width >= 640:
                 ret _mark(desktop,TzRect{x:width-265,y:desktop[0].screen.height-44,w:265,h:44})
@@ -430,19 +476,26 @@ fn _menu(desktop:*Desktop, mode:int) -> int:
         desktop[0].menu = mode
         ret _mark(desktop,_menu_rect(desktop[0].screen.height))
 
-// Default action is read-only. Starting a wired adapter requires an
+// Opening Wi-Fi starts discovery. Starting a wired adapter requires an
 // explicit selection and must never be a side effect of inspecting Wi-Fi.
 fn _network_action(desktop:*Desktop, choice:int) -> int:
     unsafe:
         desktop[0].net_choice = choice
         if choice == 0:
-            desktop[0].wifi_details = !desktop[0].wifi_details
+            if tezz_wifi_phase() >= 0 && tezz_recovery() == 0:
+                desktop[0].wifi_page = true
+                desktop[0].wifi_row = 0
+                _wifi_clear(desktop)
+                if tezz_wifi_phase() == 0: tezz_wifi_request(0)
+            else: desktop[0].wifi_details = !desktop[0].wifi_details
         else if choice == 1:
             if tezz_recovery() == 0:
                 netstate:*int = tezz_network_snapshot()
-                if netstate[8] > 0:
+                if tezz_station_online() != 0 && bare_net.is_enabled():
+                    tezz_wifi_request(1)
+                else if netstate[8] > 0:
                     netstate[8] = 0
-                else if tezz_phone() == 2 && !bare_net.is_enabled():
+                else if tezz_station_online() == 0 && tezz_phone() == 2 && !bare_net.is_enabled():
                     netstate[8] = (tezz_desktop_micros()/1000)+30000
                 else:
                     netstate[8] = 0
@@ -461,6 +514,85 @@ fn _radio_action(desktop:*Desktop) -> int:
         tezz_wifi_request((phase > 0) as int)
         ret toggle_net_popup(desktop,true)
 
+fn _wifi_rows(pop:TzRect) -> int:
+    ret frame._tz_max(1,(pop.h-122)/38)
+
+fn _wifi_input(d:*Desktop,e:GuiEvent) -> int:
+    unsafe:
+        box:TzRect = _wifi_view(d)
+        x:int = e.x-box.x
+        y:int = e.y-box.y
+        count:int = tezz_wifi_count()
+        rows:int = _wifi_rows(box)
+        page:int = (d[0].wifi_row/rows)*rows
+        form:bool = d[0].wifi_selected > 0
+        back:bool = false
+        submit:bool = false
+        action:bool = false
+        step:int = 0
+        if e.kind == TZ_EVENT_KEY:
+            if e.key == 27 || ((e.mods & 2) != 0 && e.key == 67): back = true
+            else if e.key == 13:
+                if count > 0: submit = true
+                else if tezz_wifi_phase() == 0: action = true
+            else if form:
+                if d[0].wifi_kind == 1 && (e.mods & 6) == 0 && (e.data == 8 || (e.data >= 32 && e.data < 127)):
+                    d[0].wifi_hint = ""
+                    if tezz_wifi_edit(e.data) < 0: d[0].wifi_hint = "Maximum 63 characters"
+                else: ret 0
+            else if e.key == 80: action = true
+            else if e.key == 38 || (e.key == 9 && (e.mods & 1) != 0): step = -1
+            else if e.key == 40 || e.key == 9: step = 1
+            else if e.key == 33: step = -rows
+            else if e.key == 34: step = rows
+            else: ret 0
+        else if e.kind == TZ_EVENT_SCROLL && !form:
+            if e.data > 0: step = -1
+            else: step = 1
+        else if e.kind == TZ_EVENT_BUTTON && e.key == 1 && (e.buttons & 1) != 0:
+            if !_contains(box,e.x,e.y): ret toggle_net_popup(d,false)
+            if x >= box.w-86 && x < box.w-10 && y >= 7 && y < 39: back = true
+            else if y >= box.h-44 && y < box.h-10:
+                if x >= box.w-150 && x < box.w-12:
+                    if form: submit = true
+                    else: action = true
+                else if !form && count > rows:
+                    if page > 0 && x >= 12 && x < 80: step = -rows
+                    if page+rows < count && x >= 86 && x < 154: step = rows
+            else if !form && x >= 12 && x < box.w-12 && y >= 70 && y < 70+rows*38:
+                index:int = page+(y-70)/38
+                if index >= count: ret 0
+                d[0].wifi_row = index
+                submit = true
+            else: ret 0
+        else: ret 0
+        if back:
+            _wifi_clear(d)
+            if !form: d[0].wifi_page = false
+        else if step != 0 && count > 0:
+            d[0].wifi_row = frame._tz_max(0,frame._tz_min(count-1,d[0].wifi_row+step))
+            d[0].wifi_hint = ""
+        else if action:
+            phase:int = tezz_wifi_phase()
+            _wifi_clear(d)
+            if phase >= 0 && tezz_wifi_request((phase > 0) as int) < 0: d[0].wifi_hint = "Radio busy. Try again in a moment."
+        else if submit && count > 0:
+            if !form:
+                _wifi_clear(d)
+                d[0].wifi_kind = tezz_wifi_kind(d[0].wifi_row)
+                if d[0].wifi_kind == -2: d[0].wifi_hint = "This channel is restricted to scanning."
+                else if d[0].wifi_kind < 0: d[0].wifi_hint = "Requires an open or WPA2 Personal AES network."
+                else:
+                    d[0].wifi_generation = tezz_wifi_generation()
+                    d[0].wifi_selected = d[0].wifi_row+1
+            else if d[0].wifi_kind == 1 && tezz_wifi_edit(0) < 8:
+                d[0].wifi_hint = "Enter at least 8 characters"
+            else:
+                result:int = tezz_wifi_submit(d[0].wifi_selected-1,d[0].wifi_generation,d[0].wifi_kind)
+                _wifi_clear(d)
+                if result != 0: d[0].wifi_hint = "Could not start connection. Check network."
+        ret toggle_net_popup(d,true)
+
 fn desktop_input(desktop:*Desktop, input:*GuiEvent) -> int:
     unsafe:
         event:GuiEvent = input[0]
@@ -469,6 +601,7 @@ fn desktop_input(desktop:*Desktop, input:*GuiEvent) -> int:
             if desktop[0].menu != 0: _menu(desktop,0)
             ret toggle_net_popup(desktop,!desktop[0].net_popup)
         if desktop[0].net_popup:
+            if desktop[0].wifi_page: ret _wifi_input(desktop,event)
             if event.kind == TZ_EVENT_KEY:
                 if event.key == 80 && desktop[0].net_choice == 0: ret _radio_action(desktop)
                 if event.key == 13: ret _network_action(desktop,desktop[0].net_choice)
@@ -710,6 +843,107 @@ fn _text_c(screen:*GuiSurface, clip:*TzRect, x:int, y:int, title:str, color:int,
         cropped:GuiSurface = GuiSurface{addr:origin,width:clip[0].w,height:clip[0].h,pitch:screen[0].pitch,bpp:32}
         ret gui.gui_text_style(&cropped,x-clip[0].x,y-clip[0].y,title,color,size,500,"")
 
+// Clip SSIDs to their own column, including on narrow displays.
+fn _wifi_label(screen:*GuiSurface,clip:*TzRect,x:int,y:int,w:int,title:str,color:int,size:int) -> int:
+    box:TzRect = TzRect{x:x,y:y,w:w,h:size+6}
+    if frame.tz_rect_intersect(&box,&box,clip) == 0: ret 0
+    ret _text_c(screen,&box,x,y,title,color,size)
+
+fn _wifi_button(screen:*GuiSurface,clip:*TzRect,x:int,y:int,w:int,label:str,primary:bool) -> int:
+    fill:int = 0x294563
+    if primary: fill = 0x2364C7
+    if _panel(screen,clip,TzRect{x:x,y:y,w:w,h:32},0x5980A5,fill) < 0: ret -1
+    ret _text_c(screen,clip,x+12,y+8,label,0xF4FAFF,13)
+
+fn _wifi_paint(d:*Desktop,screen:*GuiSurface,clip:*TzRect) -> int:
+    unsafe:
+        box:TzRect = _wifi_view(d)
+        x:int = box.x
+        y:int = box.y
+        w:int = box.w
+        foot:int = y+box.h-44
+        phase:int = tezz_wifi_phase()
+        count:int = tezz_wifi_count()
+        rows:int = _wifi_rows(box)
+        page:int = (d[0].wifi_row/rows)*rows
+        form:bool = d[0].wifi_selected > 0 && count > 0
+        status:str = tezz_wifi_status()
+        action:str = "Stop (P)"
+        color:int = 0xACCAE5
+        if _panel(screen,clip,box,0x46677B,0x15253B) < 0: ret -1
+        if _fill(screen,clip,TzRect{x:x+1,y:y+1,w:w-2,h:44},0x1E334F) < 0: ret -1
+        if _text_c(screen,clip,x+16,y+12,"Wi-Fi",0xF4FAFF,16) < 0: ret -1
+        if _text_c(screen,clip,x+77,y+15,"Intel 8265",0x8CE6CD,12) < 0: ret -1
+        if _wifi_button(screen,clip,x+w-86,y+7,76,"Back",false) < 0: ret -1
+        if form:
+            action = "Connect"
+            status = "Open network"
+            if d[0].wifi_kind == 1: status = "WPA2 Personal"
+            ssid:str = tezz_wifi_ssid(d[0].wifi_selected-1)
+            size:int = 14
+            if len(ssid) > 26: size = 12
+            if _wifi_label(screen,clip,x+16,y+72,w-32,ssid,0xF4FAFF,size) < 0: ret -1
+            if d[0].wifi_kind == 1:
+                if _panel(screen,clip,TzRect{x:x+14,y:y+99,w:w-28,h:32},0x59D6FF,0x102239) < 0: ret -1
+                mask:str = tezz_wifi_mask()
+                if tezz_wifi_edit(0) == 0: mask = "Type Wi-Fi password"
+                if _wifi_label(screen,clip,x+24,y+107,w-48,mask,0xF4FAFF,14) < 0: ret -1
+                if box.h >= 220 && _text_c(screen,clip,x+16,y+143,"8 to 63 characters. Password is not saved.",0xACCAE5,12) < 0: ret -1
+            else:
+                if _text_c(screen,clip,x+16,y+104,"This connection is unencrypted.",0xFFD0B4,12) < 0: ret -1
+        else if count > 0:
+            status = "Select a network"
+            action = "Stop Wi-Fi (P)"
+            i:int = 0
+            while i < rows && page+i < count:
+                idx:int = page+i
+                top:int = y+70+i*38
+                fill:int = 0x1D3048
+                if idx == d[0].wifi_row: fill = 0x234872
+                if _fill(screen,clip,TzRect{x:x+12,y:top,w:w-24,h:36},fill) < 0: ret -1
+                if idx == d[0].wifi_row && _fill(screen,clip,TzRect{x:x+12,y:top,w:3,h:36},0x59D6FF) < 0: ret -1
+                kind:int = tezz_wifi_kind(idx)
+                security:str = "Scan only"
+                tone:int = 0xBACBDC
+                if kind == 0: security = "Open"
+                if kind == 1:
+                    security = "WPA2"
+                    tone = 0x8CE6CD
+                if _wifi_label(screen,clip,x+24,top+9,w-146,tezz_wifi_ssid(idx),0xF4FAFF,13) < 0: ret -1
+                if _text_c(screen,clip,x+w-114,top+10,security,tone,12) < 0: ret -1
+                power:int = tezz_wifi_signal(idx)
+                k:int = 0
+                while k < 4:
+                    bar:int = 0x435B74
+                    if power < 0 && power >= -100+k*15: bar = 0x59D6FF
+                    if _fill(screen,clip,TzRect{x:x+w-45+k*6,y:top+22-k*4,w:4,h:4+k*4},bar) < 0: ret -1
+                    k += 1
+                i += 1
+            if page > 0 && _wifi_button(screen,clip,x+12,foot,68,"Prev",false) < 0: ret -1
+            if page+rows < count && _wifi_button(screen,clip,x+86,foot,68,"Next",false) < 0: ret -1
+        else if tezz_station_online() != 0:
+            action = "Disconnect"
+            status = "Associated / requesting an IP address"
+            if !bare_net.is_enabled(): status = "Wi-Fi data disabled"
+            if _wifi_label(screen,clip,x+16,y+76,w-32,tezz_wifi_ssid(-1),0xF4FAFF,14) < 0: ret -1
+            if tezz_link() == 3 && bare_net.is_enabled():
+                color = 0x8CE6CD
+                status = "Connected"
+                if _text_c(screen,clip,x+16,y+106,"IPv4",0xACCAE5,13) < 0: ret -1
+                if _text_c(screen,clip,x+100,y+106,tezz_net_ip_str(),0xF4FAFF,13) < 0: ret -1
+        else if phase <= 0:
+            action = "Scan (P)"
+            color = 0xFFD0B4
+            if phase < 0: action = "Unavailable"
+        else if phase > 201 && phase < 216:
+            action = "Cancel"
+            if _wifi_label(screen,clip,x+16,y+76,w-32,tezz_wifi_ssid(-1),0xF4FAFF,14) < 0: ret -1
+        if len(d[0].wifi_hint) > 0:
+            status = d[0].wifi_hint
+            color = 0xFFD0B4
+        if _wifi_label(screen,clip,x+16,y+49,w-32,status,color,12) < 0: ret -1
+        ret _wifi_button(screen,clip,x+w-150,foot,138,action,true)
+
 fn desktop_paint(desktop:*Desktop, clip:*TzRect) -> int:
     unsafe:
         screen:*GuiSurface = &desktop[0].screen
@@ -803,6 +1037,7 @@ fn desktop_paint(desktop:*Desktop, clip:*TzRect) -> int:
             if _fill(screen,clip,TzRect{x:8,y:menu.y+212,w:240,h:36},0x354568) < 0: ret -1
             if _text(screen,clip,32,menu.y+222,restart) < 0: ret -1
         if desktop[0].net_popup && clip[0].y < top:
+            if desktop[0].wifi_page: ret _wifi_paint(desktop,screen,clip)
             pop:TzRect = _net_popup_rect(width,screen[0].height)
             if _panel(screen,clip,pop,0x46677B,0x15253B) < 0: ret -1
             if _fill(screen,clip,TzRect{x:pop.x+1,y:pop.y+1,w:pop.w-2,h:33},0x1E334F) < 0: ret -1
@@ -816,13 +1051,17 @@ fn desktop_paint(desktop:*Desktop, clip:*TzRect) -> int:
             if _panel(screen,clip,TzRect{x:pop.x+12,y:pop.y+42,w:320,h:92},0x426689,wifi_bg) < 0: ret -1
             if _text_c(screen,clip,pop.x+22,pop.y+51,"Wi-Fi",0x59D6FF,14) < 0: ret -1
             details:str = "Details"
+            if tezz_wifi_phase() >= 0 && tezz_recovery() == 0: details = "Open"
             if desktop[0].wifi_details: details = "Back"
             if _text_c(screen,clip,pop.x+268,pop.y+52,details,0xF4FAFF,12) < 0: ret -1
             radio:str = "No wireless adapter detected"
             why:str = "Wi-Fi unavailable"
             if tezz_wifi_present() != 0:
                 radio = tezz_wifi_adapter()
-                why = "Details for scan status. Joining unavailable."
+                why = tezz_wifi_status()
+                if tezz_wifi_phase() == 0: why = "Select Wi-Fi to scan for networks"
+                if tezz_wifi_phase() == 201: why = "Choose a network to connect"
+                if tezz_station_online() != 0: radio = tezz_wifi_ssid(-1)
             if desktop[0].wifi_details:
                 if tezz_wifi_present() != 0: radio = tezz_wifi_pci_str()
                 else: radio = "Hardware check"
@@ -833,8 +1072,8 @@ fn desktop_paint(desktop:*Desktop, clip:*TzRect) -> int:
                     if phase > 0: option = "Stop (P)"
                     if _fill(screen,clip,TzRect{x:pop.x+154,y:pop.y+46,w:99,h:27},0x2364C7) < 0: ret -1
                     if _text_c(screen,clip,pop.x+167,pop.y+52,option,0xF4FAFF,12) < 0: ret -1
-            if _text_c(screen,clip,pop.x+22,pop.y+78,radio,0xF4FAFF,13) < 0: ret -1
-            if _text_c(screen,clip,pop.x+22,pop.y+102,why,0xFFD0B4,12) < 0: ret -1
+            if _wifi_label(screen,clip,pop.x+22,pop.y+78,300,radio,0xF4FAFF,13) < 0: ret -1
+            if _wifi_label(screen,clip,pop.x+22,pop.y+102,300,why,0xFFD0B4,12) < 0: ret -1
             if _panel(screen,clip,TzRect{x:pop.x+12,y:pop.y+142,w:320,h:124},0x426689,0x1D3048) < 0: ret -1
             medium:str = "Ethernet"
             if desktop[0].phone == 1: medium = "USB tether"
@@ -870,7 +1109,7 @@ fn desktop_paint(desktop:*Desktop, clip:*TzRect) -> int:
             else if netstate[8] < 0 && desktop[0].phone != 1 && desktop[0].link != 3:
                 eth_state = "USB wait expired. Check usb in Terminal."
             if tezz_station_online() != 0:
-                action = "Disable Wi-Fi"
+                action = "Disconnect"
                 if !bare_net.is_enabled():
                     action = "Enable Wi-Fi"
                     eth_state = "Wi-Fi network is off"

@@ -25,6 +25,7 @@
 //       neofetch — system info display (ASCII art style)
 // ═══════════════════════════════════════════════════════════════
 
+import "wireless"
 import "vga"
 import "fb"
 import "keyboard"
@@ -640,12 +641,12 @@ fn _cmd_version() -> int:
   vga.set_color(COLOR_WHITE, COLOR_BLACK)
   vga.print(" version ")
   vga.set_color(COLOR_LIGHT_GREEN, COLOR_BLACK)
-  vga.print("0.1.20")
+  vga.print("0.1.21")
   vga.print("\n")
   vga.set_color(g_fg, g_bg)
   vga.print("  Architecture : x86_64\n")
   vga.print("  Built with   : TezzNative v1.0.0\n")
-  vga.print("  Kernel       : TEZZ KERNAL v0.1.20\n")
+  vga.print("  Kernel       : TEZZ KERNAL v0.1.21\n")
   vga.print("  Boot         : ")
   vga.print(boot_status.name())
   vga.print("\n")
@@ -799,14 +800,14 @@ fn _cmd_neofetch() -> int:
   vga.set_color(COLOR_WHITE, COLOR_BLACK)
   vga.print("   OS: ")
   vga.set_color(COLOR_LIGHT_GREEN, COLOR_BLACK)
-  vga.print("TEZZOS 0.1.20\n")
+  vga.print("TEZZOS 0.1.21\n")
 
   vga.set_color(COLOR_LIGHT_CYAN, COLOR_BLACK)
   vga.print("  ╚══██╔══╝██╔════╝╚══███╔╝╚══███╔╝")
   vga.set_color(COLOR_WHITE, COLOR_BLACK)
   vga.print("   Kernel: ")
   vga.set_color(COLOR_LIGHT_GREEN, COLOR_BLACK)
-  vga.print("TEZZ KERNAL v0.1.20\n")
+  vga.print("TEZZ KERNAL v0.1.21\n")
 
   vga.set_color(COLOR_LIGHT_CYAN, COLOR_BLACK)
   vga.print("     ██║   █████╗    ███╔╝   ███╔╝ ")
@@ -1939,8 +1940,12 @@ fn _cmd_wifi(command:str, argument:str) -> int:
           break
         num = num*10+d-48
         i += 1
-    if num < 1 || num > 32 || tezz_station_state() != 1:
-      vga.print("Run wifi scan, then wifi, then wifi join N using a listed number.\n")
+    if tezz_station_state() != 1:
+      vga.print(wireless.wifi_status())
+      vga.print("\nOpen F6 > Wi-Fi to check the current scan.\n")
+      ret 1
+    if num < 1 || num > wireless.scan_count():
+      vga.print("Use wifi join N with a listed network number.\n")
       ret 1
     kind:int = tezz_station_kind(num-1)
     if kind == 1:

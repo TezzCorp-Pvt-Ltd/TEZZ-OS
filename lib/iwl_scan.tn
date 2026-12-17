@@ -6,6 +6,12 @@ static let beacons:[u8;73728]
 static let sizes:[int;32]
 static let slots:[int;52]
 static let nchan:int
+// Rebuild each MCC profile from the board and SKU. An initial world
+// profile may allow listening on a channel but prohibit transmitting.
+static let board_count:int
+static let board_channels:[int;52]
+static let board_slots:[int;52]
+static let board_usable:[bool;52]
 static let tx_mask:int
 static let rx_mask:int
 static let station:[u8;6]
@@ -21,6 +27,7 @@ static let signal:int
 
 fn clear() -> int:
   nchan = 0
+  board_count = 0
   tx_mask = 0
   rx_mask = 0
   have_station = false
@@ -73,6 +80,7 @@ fn set32(addr:int,value:int) -> int:
 // 2.4 GHz and 5 GHz ranges, excluding reserved and regional channels.
 fn regulatory(addr:int,len:int) -> int:
   nchan = 0
+  board_count = 0
   channel = 0
   if addr == 0 || len < 102: ret -1
   i:int = 0
@@ -119,16 +127,19 @@ fn radio_sku(addr:int,len:int) -> int:
         channels[kept] = channels[i]
         slots[kept] = slots[i]
         usable[kept] = usable[i]
+        board_channels[kept] = channels[i]
+        board_slots[kept] = slots[i]
+        board_usable[kept] = usable[i]
         kept += 1
       i += 1
     nchan = kept
+    board_count = kept
   if nchan == 0: ret -1
   ret 0
 
 // API 36 MCC_UPDATE response v3 carries one little-endian DWORD per
 // original channel slot. Only narrow the NVM and PHY_SKU intersection.
 fn current_profile(addr:int,len:int) -> int:
-  old:int = nchan
   nchan = 0
   if addr == 0 || len < 16: ret -1
   if word(addr) > 1 || word(addr+2) != 0: ret -1
@@ -136,14 +147,14 @@ fn current_profile(addr:int,len:int) -> int:
   if word(addr+14) != 0 || total == 0 || total > 52 || len != 16+4*total: ret -1
   unsafe:
     i:int = 0
-    while i < old:
-      slot:int = slots[i]
+    while i < board_count:
+      slot:int = board_slots[i]
       if slot < total:
         flags:int = word(addr+16+slot*4)
         if flags != 65535 && (flags & 1) != 0:
-          channels[nchan] = channels[i]
+          channels[nchan] = board_channels[i]
           slots[nchan] = slot
-          usable[nchan] = usable[i] && (flags & 0x118) == 0x108
+          usable[nchan] = board_usable[i] && (flags & 0x118) == 0x108
           nchan += 1
       i += 1
   if nchan == 0: ret -1
