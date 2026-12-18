@@ -8,7 +8,7 @@ let HOME_SECTORS:int = 8192
 let SECTORS:int = BOOT_END + HOME_SECTORS
 let START:int = 2048
 let FAT_SECTORS:int = 768
-let FAT:int = (START+32)*512
+let FAT:int = (START+24608)*512
 let DATA:int = FAT+2*FAT_SECTORS*512
 static let image:*u8
 
@@ -66,23 +66,23 @@ fn checksum(at:int,size:int) -> int:
     ret crc ^ 0xffffffff
 
 fn home_volume():
-    // TEZZFS v1, same empty generation as tools/tezzfs_image.py.
+    // TEZZFS v2, same empty generation as tools/tezzfs_image.py.
     put(466,0xffffff83,4)
     put(470,BOOT_END,4)
     put(474,HOME_SECTORS,4)
     base:int = BOOT_END*512
-    text_at(base,"TZFSVOL1")
-    put(base+8,1,4)
-    put(base+12,2049,4)
+    text_at(base,"TZFSVOL2")
+    put(base+8,2,4)
+    put(base+12,(HOME_SECTORS-1)/2,4)
     put(base+16,512,4)
     put(base+20,checksum(base,20),4)
     base += 512
-    text_at(base,"TZFSSNP1")
+    text_at(base,"TZFSSNP2")
     put(base+8,1,8)
     put(base+28,checksum(base,28),4)
 
 fn format_volume() -> int:
-    // Preserve the original FAT32 geometry. Partition 2 is outside the ESP.
+    // Reserve two 6 MiB update slots before the FAT. Partition 2 is outside the ESP.
     put(440,0x545A1401,4)
     put(446,0x00200180,4)
     put(450,0xFFFFFF0C,4)
@@ -95,7 +95,7 @@ fn format_volume() -> int:
     text_at(b+3,"TEZZOS  ")
     put(b+11,512,2)
     put(b+13,1,1)
-    put(b+14,32,2)
+    put(b+14,24608,2)
     put(b+16,2,1)
     put(b+21,248,1)
     put(b+24,63,2)

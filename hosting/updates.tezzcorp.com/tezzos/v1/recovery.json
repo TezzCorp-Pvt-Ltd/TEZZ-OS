@@ -1,0 +1,13 @@
+{
+  "schema": 1,
+  "product": "tezzos",
+  "instructions": {
+    "network": "Check the connection and UTC clock. Retry from Settings > Update.",
+    "signature": "Stop. Verify the installed signing key and target with TezzCorp.",
+    "media": "Keep the original writable USB connected. Recheck Setup and storage.",
+    "failed_trial": "Restart normally with the same USB to return to the last confirmed system.",
+    "manual_rollback": "Open Settings > Update > Restore previous system, confirm and restart.",
+    "home": "Back up home separately. System rollback preserves the current user data.",
+    "factory": "Use compatible recovery media for a different bootloader, layout or trust anchor."
+  }
+}

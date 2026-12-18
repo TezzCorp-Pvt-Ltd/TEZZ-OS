@@ -18,7 +18,7 @@ def main():
         key = Path(folder, "client")
         hosts = Path(folder, "known_hosts")
         run(["ssh-keygen", "-q", "-t", "ecdsa", "-b", "256", "-N", "", "-f", key], check=True)
-        print('Check the OpenSSH prompt against the Host fingerprint from "ssh on" in TEZZOS.')
+        print('Check the OpenSSH prompt against the Host fingerprint from "ssh on" or "ssh dev" in TEZZOS.')
         print('In TEZZOS, run "ssh". Type "ssh allow" only if Pending matches this client key.', flush=True)
         run(["ssh-keygen", "-lf", str(key)+".pub"], check=True)
         try:
@@ -30,7 +30,7 @@ def main():
                 *([args.command] if args.command else []),
             ]).returncode
         finally:
-            print("Run ssh off in TEZZOS. A fresh pairing requires ssh off followed by ssh on.")
+            print("Run ssh off in TEZZOS. A fresh pairing requires ssh off followed by ssh on or ssh dev.")
 
 
 if __name__ == "__main__":

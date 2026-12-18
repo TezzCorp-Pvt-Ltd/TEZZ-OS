@@ -60,8 +60,8 @@ let COLOR_WHITE:int         = 15
 
 let TEZZOS_VERSION_MAJOR:int = 0
 let TEZZOS_VERSION_MINOR:int = 1
-let TEZZOS_VERSION_PATCH:int = 25
-let TEZZOS_VERSION_STR:str   = "0.1.25"
+let TEZZOS_VERSION_PATCH:int = 37
+let TEZZOS_VERSION_STR:str   = "0.1.37"
 let TEZZOS_BUILD_ARCH:str    = "x86_64"
 
 // ─────────────────────────────────────────────────────────────────
@@ -85,11 +85,14 @@ struct BootInfo:
   loader:int                // 1 for TEZZOS UEFI, 2 for TEZZOS BIOS
   battery_sample:int        // UEFI percent+1 or SMBIOS inventory (128 | design mWh << 16)
 
+  disks:[u8;2048]
+  selection:[int;6]
+
 // Populated by the boot stub before kmain() is called
 let g_bootinfo:BootInfo
 
 // ─────────────────────────────────────────────────────────────────
-// Kernel temporary stack (16KB, 16-byte aligned)
+// Kernel stack (boot.s aligns the entry point to 16 bytes)
 // ─────────────────────────────────────────────────────────────────
 
 let KSTACK_SIZE:int = 131072
@@ -104,8 +107,10 @@ let _kstack_top:int = 0                    // set by entry stub
 extern fn _bss_start() -> void
 extern fn _bss_end() -> void
 extern fn _tezzos_entry() -> void  // raw ELF entry — see boot stub
+extern fn tezz_task_test() -> int
 extern fn tezz_desktop_run() -> int
 extern fn tezz_framebuffer_ready() -> int
+extern fn tezz_storage_probe() -> int
 extern fn tezz_usb_init(input_only:int) -> int
 extern fn tezz_usb_finish_boot(keep_home:int) -> int
 extern fn tezz_usb_has_mouse() -> int
@@ -134,10 +139,10 @@ fn hardware_init() -> int:
   serial.log("HW", "6. VMEM")
   if vmem.init(g_bootinfo.hhdm_offset) != 0: ret -1
   serial.log("HW", "7. HEAP")
-  heap_phys:int = pmem.alloc_pages(1024)
+  heap_phys:int = pmem.alloc_pages(8192)
   if heap_phys < 0: ret -1
   heap_virt:int = vmem.phys_to_virt(heap_phys)
-  if heap.init(heap_virt, 1024 * 4096) != 0: ret -1
+  if heap.init(heap_virt, 8192 * 4096) != 0: ret -1
   serial.log("HW", "8. SYSCALL & PROC")
   syscall.init()
   proc.init()
@@ -180,7 +185,9 @@ fn hardware_init() -> int:
     ret 0
   if g_bootinfo.boot_mode == 0:
     vga.print("[7/7] Looking for a TEZZFS home volume\n")
+    tezz_storage_probe()
     vfs.mount_home()
+    if vfs.volume_status() == 1: keyboard.set_layout(vfs.vfs_read_file("/home/.tezz-keyboard"))
     tezz_usb_finish_boot((vfs.volume_status() == 1) as int)
   // Capture keys and AUX bytes even while copying a large frame. The
   // foreground still polls both queues when an IRQ fails to arrive.
@@ -190,6 +197,10 @@ fn hardware_init() -> int:
     pic.enable_irq(12)
   if pit.enable_wakeup() != 0:
     serial.log("IRQ", "PIT timer delivery verified")
+    if tezz_task_test() == 1:
+      serial.log("Tasks", "Ring 3 preemption and fault isolation passed")
+    else:
+      serial.log("Tasks", "Worker checks failed, browser scripts disabled")
   else:
     serial.log("IRQ", "PIT IRQ unavailable, using polled clock")
   serial.log("HW", "ALL READY")
@@ -207,6 +218,9 @@ fn kmain() -> int:
   serial.init(115200)
   serial.log("TEZZ KERNAL", "Boot sequence started")
   serial.log("Boot", boot_status.name())
+  unsafe:
+    g_bootinfo.disks[2047] = 0 as u8
+    hw.set_disks((&g_bootinfo.disks[0]) as str)
   serial.print("  HHDM offset: ")
   serial.print_hex(g_bootinfo.hhdm_offset)
   serial.print("\r\n")
@@ -260,7 +274,7 @@ fn kmain() -> int:
     serial.log("Display", "No supported framebuffer; using the serial console")
     vga.init_serial()
   vga.set_color(COLOR_LIGHT_CYAN, COLOR_BLACK)
-  vga.print("TEZZOS 0.1.25   /   TEZZ KERNAL x64\n")
+  vga.print("TEZZOS 0.1.37   /   TEZZ KERNAL x64\n")
   vga.set_color(COLOR_LIGHT_GREY, COLOR_BLACK)
   if g_bootinfo.loader == 1 && g_bootinfo.boot_mode == 0:
     vga.print("If startup stops here, restart and press 2 or 3 at the TEZZOS menu.\n\n")
@@ -419,7 +433,7 @@ fn boot_banner() -> int:
   vga.set_color(COLOR_WHITE, COLOR_BLACK)
   vga.print("║  Version: ")
   vga.set_color(COLOR_LIGHT_GREEN, COLOR_BLACK)
-  vga.print("0.1.25")
+  vga.print("0.1.37")
   vga.set_color(COLOR_WHITE, COLOR_BLACK)
   vga.print("  ")
   vga.set_color(COLOR_YELLOW, COLOR_BLACK)

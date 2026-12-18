@@ -1,3 +1,9 @@
 *.sh text eol=lf
 *.ucode binary
+*.sfi binary
+*.ddc binary
+hosting/** text eol=lf
+hosting/download.tezzcorp.com/tezzos/v1/.htaccess text eol=crlf
+hosting/**/*.png binary
+hosting/**/*.bin binary
 LICENCE.iwlwifi-firmware -text

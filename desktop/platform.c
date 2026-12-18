@@ -1,13 +1,19 @@
 #include "gui_scanout.h"
+#include <emmintrin.h>
 #include "gui_surface_heap.h"
 
 #define TEZZ_ABI __attribute__((ms_abi))
 
+#define WEB_COLOR_ONLY
+#include "web.h"
+
 /* The assembly kernel uses Win64 calls and eight-byte Tezz integers. */
 extern const struct {
     int64_t memory_fields[6];
-    uint64_t address, width, height, pitch, bpp, format, boot_mode, loader;
+    uint64_t address, width, height, pitch, bpp, format, boot_mode, loader, battery;
+    uint8_t disks[2048], selection[48];
 } g_bootinfo;
+const void *tezz_selection(void) { return g_bootinfo.selection; }
 extern int64_t TEZZ_ABI pmem__alloc_pages(int64_t);
 extern int64_t TEZZ_ABI pmem__free_n(int64_t, int64_t);
 extern int64_t TEZZ_ABI vmem__phys_to_virt(int64_t);
@@ -37,6 +43,13 @@ extern int64_t TEZZ_ABI vfs__node_parent(int64_t);
 extern int64_t TEZZ_ABI vfs__vfs_is_readonly(int64_t);
 extern int64_t TEZZ_ABI vfs__volume_status(void);
 extern int64_t TEZZ_ABI vfs__sync(void);
+extern const char *TEZZ_ABI vfs__sync_issue(void);
+extern const char *TEZZ_ABI tezz_msc_issue(void);
+extern int64_t TEZZ_ABI tezz_blk_kind(void);
+const char *tezz_fs_issue(void){
+    if(tezz_blk_kind()==2 && *tezz_msc_issue()) return tezz_msc_issue();
+    return vfs__sync_issue();
+}
 extern int tezz_desktop_main(void);
 extern int64_t TEZZ_ABI fb__init(int64_t,int64_t,int64_t,int64_t,int64_t);
 
@@ -195,7 +208,14 @@ int64_t TEZZ_ABI tezz_paint_pixels(int64_t written){
 
 /* Compare in ordinary RAM. GOP memory is uncached on many laptops. Write
  * only changed 16-pixel spans, without ever reading from the display. */
+#include "../drivers/svga.h"
+#include "../drivers/skl_cursor.h"
 static unsigned luminance=100;
+static __m128i dim_pixel_words(__m128i p){
+    /* floor(component * luminance / 100) exactly for 0..25500. */
+    p=_mm_mullo_epi16(p,_mm_set1_epi16(luminance));
+    return _mm_srli_epi16(_mm_mulhi_epu16(p,_mm_set1_epi16(0x51eb)),5);
+}
 static void present_xrgb(unsigned x, unsigned y, unsigned w, unsigned h){
     typedef uint32_t Pixels __attribute__((vector_size(16), aligned(1), may_alias));
     for(unsigned row = 0; row < h; ++row){
@@ -205,14 +225,42 @@ static void present_xrgb(unsigned x, unsigned y, unsigned w, unsigned h){
         volatile uint32_t *dst = (volatile uint32_t *)((char *)scanout.pixels +
                                     (y + row) * scanout.pitch) + x;
         for(unsigned start = 0; start < w; start += 16){
+            if(accelerated && luminance==100 && w-start>=128 &&
+               (!shadow_ready || src[start]!=old[start])){
+                unsigned run=start+1;
+                while(run<w && src[run]==src[start]) ++run;
+                unsigned n=(run-start)&~15u;
+                if(n>=128){
+                    svga_fill(x+start,y+row,n,src[start]);
+                    if(accelerated){
+                        for(unsigned j=start;j<start+n;j++) old[j]=src[start];
+                        pixels_written+=n;
+                        start+=n-16;
+                        continue;
+                    }
+                }
+            }
             unsigned end = w - start < 16 ? w : start + 16;
             unsigned i = start;
             if(shadow_ready){
+                while(i+4<=end){
+                    __m128i a=_mm_loadu_si128((const __m128i *)(src+i));
+                    __m128i b=_mm_loadu_si128((const __m128i *)(old+i));
+                    if(_mm_movemask_epi8(_mm_cmpeq_epi32(a,b))!=65535) break;
+                    i+=4;
+                }
                 while(i < end && old[i] == src[i]) ++i;
                 while(end > i && old[end-1] == src[end-1]) --end;
             }
             pixels_written += end - i;
             if(luminance!=100){
+                for(;i+4<=end;i+=4){
+                    __m128i p=_mm_loadu_si128((const __m128i *)(src+i));
+                    _mm_storeu_si128((__m128i *)(old+i),p);
+                    __m128i lo=dim_pixel_words(_mm_unpacklo_epi8(p,_mm_setzero_si128()));
+                    __m128i hi=dim_pixel_words(_mm_unpackhi_epi8(p,_mm_setzero_si128()));
+                    *(volatile Pixels *)(dst+i)=(Pixels)_mm_and_si128(_mm_packus_epi16(lo,hi),_mm_set1_epi32(0xffffff));
+                }
                 for(;i<end;i++){
                     uint32_t p=old[i]=src[i];
                     dst[i]=((((p>>16)&255)*luminance/100)<<16) |
@@ -257,7 +305,10 @@ int64_t tezz_desktop_present(int64_t x, int64_t y, int64_t width, int64_t height
        y < shown_y + CURSOR_H && shown_y < y + height) repaint_pointer = 1;
     pixels_requested += width * height;
     if(presented){
+        unsigned was_active=accelerated;
         present_xrgb(x,y,width,height);
+        svga_update(x,y,width,height);
+        if(was_active && !accelerated) return blit(0,0,scanout.width,scanout.height);
         return 0;
     }
     pixels_written += width * height;
@@ -269,6 +320,11 @@ extern const char *TEZZ_ABI fb__pointer_sprite(void);
 int64_t tezz_desktop_pointer(void){
     if(!pointer_drawn) serial__log("Desktop", "First frame");
     if(!repaint_pointer && pointer_drawn && shown_x == mouse_x && shown_y == mouse_y) return 0;
+    if(skl_pipe){
+        skl_move(mouse_x,mouse_y);
+        shown_x=mouse_x; shown_y=mouse_y; pointer_drawn=1; repaint_pointer=0;
+        return 0;
+    }
     if(pointer_drawn && (shown_x != mouse_x || shown_y != mouse_y)){
         unsigned width = scanout.width - shown_x, height = scanout.height - shown_y;
         if(blit(shown_x, shown_y, width < CURSOR_W ? width : CURSOR_W,
@@ -284,6 +340,9 @@ int64_t tezz_desktop_pointer(void){
             if(pixel != ' ') dst[col] = pixel == 'w' ? white : 0;
         }
     }
+    if(pointer_drawn && (shown_x!=mouse_x || shown_y!=mouse_y))
+        svga_update(shown_x,shown_y,bound(CURSOR_W,scanout.width-shown_x+1),bound(CURSOR_H,scanout.height-shown_y+1));
+    svga_update(mouse_x,mouse_y,bound(CURSOR_W,scanout.width-mouse_x+1),bound(CURSOR_H,scanout.height-mouse_y+1));
     shown_x = mouse_x;
     shown_y = mouse_y;
     pointer_drawn = 1;
@@ -367,7 +426,11 @@ int64_t tezz_desktop_run(void){
     int64_t ps2_irqs = ps2__irq_count();
     serial__log("Desktop", "Session starting");
     luminance=100;
+    svga_start();
+    skl_start(fb__pointer_sprite());
     int status = tezz_desktop_main();
+    skl_stop();
+    svga_exit();
     stop_tone();
     presented = 0;
     if(mirror >= 0) pmem__free_n(mirror,screen_pages);
@@ -403,6 +466,32 @@ extern int64_t TEZZ_ABI fb__handle_scrollbar_click(int64_t,int64_t);
 extern int64_t TEZZ_ABI fb__scrollbar_release(void);
 extern int64_t TEZZ_ABI shell__window_key(int64_t,int64_t,int64_t);
 extern int64_t TEZZ_ABI shell__begin_window(void);
+extern const char *TEZZ_ABI shell__save_photo(void), *TEZZ_ABI shell__play_file(const char *);
+extern int64_t TEZZ_ABI tezz_bt(int64_t), TEZZ_ABI tezz_audio_control(int64_t);
+extern const char *TEZZ_ABI tezz_av_step(int64_t);
+const char *tezz_desktop_photo(void){ return shell__save_photo(); }
+const char *tezz_desktop_play(const char *path){ return shell__play_file(path); }
+int64_t tezz_desktop_volume(int64_t level){return tezz_audio_control(level);}
+const char *tezz_volume_label(void){
+    unsigned n=(unsigned)tezz_audio_control(-1);
+    static char label[]="WAV volume   100%";
+    label[13]=n==100?'1':' ';
+    label[14]=n>=10?'0'+(n/10)%10:' ';
+    label[15]='0'+n%10;
+    return label;
+}
+const char *tezz_desktop_stop(void){ tezz_audio_control(-2);return "Stopped"; }
+const char *tezz_desktop_ble(void){
+    int n=tezz_bt(1);
+    if(n==-4) return "No available Bluetooth controller";
+    if(n==-3) return "USB busy. Try again.";
+    if(n==-5) return "Intel firmware mismatch";
+    if(n<0) return "Scan failed. See usb in Terminal";
+    static char result[]="Nearby BLE advertisers  00";
+    result[sizeof(result)-3]='0'+n/10;
+    result[sizeof(result)-2]='0'+n%10;
+    return result;
+}
 extern int64_t TEZZ_ABI shell___redraw_input(void);
 extern int64_t TEZZ_ABI rtc__snapshot(void), TEZZ_ABI battery__poll(int64_t);
 extern int64_t TEZZ_ABI shell___cmd_reboot(void);
@@ -539,6 +628,8 @@ int64_t tezz_wifi_request(int64_t stop){
     if(tezz_recovery()) return -1;
     return stop ? wireless__radio_stop() : wireless__radio_scan();
 }
+extern int64_t TEZZ_ABI tezz_station_forget(void);
+int64_t tezz_wifi_cancel_retry(void){return tezz_station_forget();}
 int64_t tezz_wifi_step(int64_t now){ return wireless__radio_step(now); }
 const char *tezz_wifi_status(void) { return wireless__wifi_status(); }
 const char *tezz_wifi_adapter(void) { return tezz_wifi_name(); }
@@ -556,6 +647,13 @@ const char *tezz_fs_read(const char *p){ return vfs__vfs_read_file(p); }
 int64_t tezz_fs_create(const char *p){ return vfs__vfs_write_file(p,""); }
 int64_t tezz_fs_mkdir(const char *p){ return vfs__vfs_mkdir(p); }
 int64_t tezz_fs_remove(const char *p){ return vfs__vfs_remove(p); }
+extern int64_t TEZZ_ABI vfs__write_bytes(const char *,const void *,int64_t);
+int64_t tezz_fs_download(const char *path,const void *p,int64_t n){
+    if(!p || n<1 || n>65536 || vfs__vfs_resolve_path(path)>=0) return -1;
+    if(vfs__write_bytes(path,p,n)==n) return 0;
+    vfs__vfs_remove(path);
+    return -1;
+}
 int64_t tezz_fs_sync(void){ return vfs__sync(); }
 
 extern int64_t TEZZ_ABI tezz_usb_info(int64_t field);
@@ -563,6 +661,22 @@ extern int64_t TEZZ_ABI tezz_usb_import(void);
 extern int64_t TEZZ_ABI tezz_phone_import(void);
 int64_t tezz_import_phone(void){return tezz_phone_import();}
 int64_t tezz_import(void){return tezz_usb_import();}
+extern const char *TEZZ_ABI bundles__action(int64_t,const char *);
+extern int64_t TEZZ_ABI bundles__code(void);
+const char *tezz_bundle(int64_t op,const char *path){ return bundles__action(op,path); }
+int64_t tezz_bundle_code(void){ return bundles__code(); }
+extern const char *TEZZ_ABI hw__disk_summary(void);
+const char *tezz_disks(void){ return hw__disk_summary(); }
+extern int64_t TEZZ_ABI pci__get_count(void);
+extern int64_t TEZZ_ABI pci__get_vendor_id(int64_t), TEZZ_ABI pci__get_device_id(int64_t);
+extern int64_t TEZZ_ABI pci__get_class_id(int64_t), TEZZ_ABI pci__get_subclass_id(int64_t);
+extern const char *TEZZ_ABI pci__get_class_name(int64_t,int64_t);
+extern const char *TEZZ_ABI pci__get_vendor_name(int64_t);
+int64_t tezz_pci_count(void){ return pci__get_count(); }
+int64_t tezz_pci_id(int64_t i){ return pci__get_vendor_id(i)*65536+pci__get_device_id(i); }
+const char *tezz_pci_class(int64_t i){ return pci__get_class_name(pci__get_class_id(i),pci__get_subclass_id(i)); }
+const char *tezz_pci_vendor(int64_t i){ return pci__get_vendor_name(pci__get_vendor_id(i)); }
+int64_t tezz_usb_field(int64_t i){ return tezz_usb_info(i); }
 int64_t tezz_media(void){
     int found=(tezz_usb_info(18)>0?2:0)|(tezz_usb_info(14)?4:0);
     int ports=tezz_usb_info(0);
@@ -718,25 +832,7 @@ static uint32_t shade(uint32_t a,uint32_t b,int t){
     uint32_t rb=(((a&0xff00ff)*(256-t)+(b&0xff00ff)*t)>>8)&0xff00ff;
     return rb | ((((a&0xff00)*(256-t)+(b&0xff00)*t)>>8)&0xff00);
 }
-static void render_wallpaper(void){
-    for(int i=0;i<scanout.width;i++){
-        int t=i*1024/scanout.width;
-        int a=t-250,b=t-830;
-        int edge[]={390+(t-90)*(t-90)/2200,620-b*b/1800,650+a*a/2200,940-b*b/2000};
-        const uint32_t top[]={0x81D9EE,0x3988D8,0x3668B7,0x214A8B};
-        const uint32_t base[]={0x3263C1,0x224492,0x142E6A,0x0C204E};
-        for(int j=0;j<scanout.height;j++){
-            int v=j*1024/scanout.height;
-            int light=260-((t-780)*(t-780)+(v-390)*(v-390))/2150;
-            uint32_t rgb=shade(0x131D52,0x59BEEE,light);
-            for(int k=0;k<4;k++){
-                int depth=v-edge[k];
-                if(depth>=0)rgb=shade(top[k],base[k],depth+((k&1)?t:1024-t)/8);
-            }
-            wallpaper[(size_t)j*scanout.width+i]=rgb;
-        }
-    }
-}
+#include "glass.h"
 int64_t tezz_wallpaper(int64_t x,int64_t y,int64_t width,int64_t height){
     if(x<0||y<0||width<0||height<0||x+width>scanout.width||y+height>scanout.height)return -1;
     for(int j=y;j<y+height;j++){

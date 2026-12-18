@@ -208,7 +208,11 @@ Use a trusted local network with both computers on the same IPv4 subnet. Keep TC
 4. Review the report before sharing it. It can include IP addresses, SSIDs, MAC addresses and device identifiers. Keep private keys and passwords on their original device.
 5. Use `exit` to end an interactive session and `ssh off` locally to revoke access. The helper removes its temporary key and host file on normal exit. Start a new window with `ssh off` then `ssh on` before running the helper again.
 
-One client key can use the `tezz` account for up to 15 minutes. An idle connection times out after three minutes. Losing the lease or changing the interface address shuts the service down. A fresh window generates a new host key. If the client cannot reach TEZZOS, check the current address and whether the hotspot isolates clients.
+With `ssh on`, the `tezz` account accepts one client key for up to 15 minutes. An idle connection times out after three minutes.
+
+For development on a trusted LAN, use `ssh dev` in step 1. Run `ssh off` first if a timed listener is already active. Verify and approve the client within 90 seconds as usual. Once paired, the listener and authenticated interactive prompt have no time limit. File sharing still requires `ssh share`. Run `ssh off` when finished or to clear a stale connection before pairing a new key. Rebooting clears the pairing and leaves SSH disabled.
+
+In both modes, losing the lease or changing the interface address shuts the service down. A fresh window generates a new host key. If the client cannot reach TEZZOS, check the current address and whether the hotspot isolates clients.
 
 The [server](../drivers/ssh.c) handles `help`, `report`, `version`, `uptime`, `net`, `wifi`, `battery`, `mem`, `gpuinfo`, `lscpu`, `lspci`, `lsblk`, `usb` and `exit`. It supports [public-key authentication](https://www.rfc-editor.org/rfc/rfc4252.html) with [ECDSA P-256 and ECDH P-256](https://www.rfc-editor.org/rfc/rfc5656.html) and OpenSSH AES-128-GCM. It requires hardware randomness. The local user can also enable [limited text file exchange](WORKSPACE_0.1.25.md#ssh-file-exchange). Passwords, arbitrary shell commands, forwarding, SFTP and SSH rekeying are unsupported.
 

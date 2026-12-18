@@ -17,7 +17,11 @@
 .irp line,0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15
     .quad .Lpic\line
 .endr
-.rept 207
+.rept 80
+    .quad .Lunexpected
+.endr
+    .quad .Luserexit
+.rept 126
     .quad .Lunexpected
 .endr
     .quad .Lspurious
@@ -43,6 +47,7 @@ tezz_load_idt:
     addq $8, %r8
     decl %r9d
     jnz .Lgate
+    movb $0xee,.Lidt+2053(%rip)
     lidt .Lidtr(%rip)
     xorl %eax, %eax
     ret
@@ -64,6 +69,20 @@ tezz_load_idt:
 .Lfatal:
     cli
     cld
+    testb $3,24(%rsp)
+    jz .Lkernel_fault
+    movq (%rsp),%rax
+    cmpq $2,%rax
+    je .Lkernel_fault
+    cmpq $8,%rax
+    je .Lkernel_fault
+    cmpq $18,%rax
+    je .Lkernel_fault
+    cmpq $32,%rax
+    jae .Lkernel_fault
+    notq %rax
+    jmp .Lresume_kernel
+.Lkernel_fault:
     movq 0(%rsp), %rcx           /* vector */
     movq 8(%rsp), %rdx           /* error code */
     movq 16(%rsp), %r8           /* return address */
@@ -109,7 +128,12 @@ tezz_load_idt:
     movq 120(%r12), %rcx
     call idt__handle_irq
     fxrstor64 32(%rsp)
-    movq %r12, %rsp
+    cmpq $0,120(%r12)
+    jne 1f
+    testb $3,136(%r12)
+    jnz .Lslice
+1:  movq %r12, %rsp
+.Lrestore_regs:
     popq %r15
     popq %r14
     popq %r13
@@ -127,6 +151,8 @@ tezz_load_idt:
     popq %rax
     addq $8, %rsp
     iretq
+
+.include "boot/tasks.s.inc"
 
 .global tezz_irq_save
 tezz_irq_save:

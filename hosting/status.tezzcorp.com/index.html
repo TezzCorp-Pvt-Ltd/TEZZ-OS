@@ -1,0 +1,28 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="description" content="Check the TEZZOS website and release feed from your browser.">
+<title>TEZZOS service status · TEZZCORP</title>
+<link rel="icon" href="/mark.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/tezz-v1.css">
+<script defer src="/checks-v1.js"></script>
+</head>
+<body>
+<header><div class="wrap bar">
+<a class="brand" href="https://tezzcorp.com/"><img src="/mark.svg" width="35" height="35" alt="">TEZZCORP</a>
+<nav aria-label="TEZZOS"><a href="https://os.tezzcorp.com/">Overview</a><a href="https://updates.tezzcorp.com/">Updates</a><a href="https://status.tezzcorp.com/" aria-current="page">Status</a></nav>
+</div></header>
+<main>
+<section class="wash"><div class="wrap slim"><p class="eyebrow">TEZZOS &nbsp;/&nbsp; Service status</p>
+<h1>Service checks</h1><p class="lead">Open either service below to check it manually. Browsers with JavaScript also test both services from your current network.</p></div></section>
+<section class="wrap slim list"><div class="heading"><h2>Public services</h2><button hidden type="button" id="recheck">Check again</button></div>
+<div class="service"><div><a href="https://os.tezzcorp.com/">TEZZOS website</a><p>Desktop preview and features</p></div><span id="website" class="tag">Manual check</span></div>
+<div class="service"><div><a href="https://updates.tezzcorp.com/tezzos/v1/index.json">Update feed</a><p>Release index and four channel records</p></div><span id="feed" class="tag">Manual check</span></div>
+<p class="fine" id="summary" role="status">The website should show the TEZZOS preview. The feed should show a JSON index with four channels.</p>
+<p class="fine">A reachable feed can be empty. <a href="https://updates.tezzcorp.com/">View release availability</a></p></section>
+</main>
+<footer><div class="wrap bar"><span>&copy; 2026 TEZZCORP Private Limited</span><a href="https://tezzcorp.com/">tezzcorp.com</a></div></footer>
+</body>
+</html>

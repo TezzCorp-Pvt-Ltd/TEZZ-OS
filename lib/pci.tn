@@ -196,8 +196,9 @@ fn get_bar0(idx:int) -> int:
 fn get_class_name(cid:int, scid:int) -> str:
   if cid == 0x01:
     if scid == 0x01: ret "IDE Storage Controller"
-    if scid == 0x06: ret "SATA AHCI Controller"
-    if scid == 0x08: ret "NVM Express (NVMe) SSD"
+    if scid == 0x04: ret "RAID Storage Controller"
+    if scid == 0x06: ret "SATA Controller"
+    if scid == 0x08: ret "NVM Express (NVMe) Controller"
     ret "Mass Storage Controller"
   if cid == 0x02:
     if scid == 0x00: ret "Ethernet Controller"

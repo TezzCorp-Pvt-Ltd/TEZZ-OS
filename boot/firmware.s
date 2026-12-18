@@ -3,6 +3,14 @@
 .Liwl8265:
     .incbin "vendor/intel/iwlwifi-8265-36.ucode"
 .Liwl8265_end:
+.balign 16
+.global tezz_ibt_sfi, tezz_ibt_sfi_end, tezz_ibt_ddc, tezz_ibt_ddc_end
+tezz_ibt_sfi:
+    .incbin "vendor/intel/ibt-12-16.sfi"
+tezz_ibt_sfi_end:
+tezz_ibt_ddc:
+    .incbin "vendor/intel/ibt-12-16.ddc"
+tezz_ibt_ddc_end:
     .incbin "vendor/intel/LICENCE.iwlwifi-firmware"
     .byte 0
 .text

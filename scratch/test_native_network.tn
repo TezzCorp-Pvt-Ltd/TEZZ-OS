@@ -34,5 +34,22 @@ fn main() -> int:
         if bare_http.resolve("//cdn.example/x" as *u8,15,p) <= 0 || !bare_http.prefix(p,256,"https://cdn.example/x"): ret 18
         if bare_http.resolve("next" as *u8,4,p) <= 0 || !bare_http.prefix(p,256,"https://example.com:8443/news/next"): ret 19
         if bare_http.get("https://127.0.0.1/",1) >= 0 || bare_http.verified_https(): ret 20
+        if bare_http.form_encode("a b=1&+",p,14) != 13 || !bare_http.prefix(p,14,"a+b%3d1%26%2b") || p[13] != 0: ret 21
+        if bare_http.form_encode("a b=1&+",p,13) >= 0 || p[0] != 0: ret 22
+        if header("HTTP/1.1 200x OK\r\n\r\n") == 0: ret 23
+        if header("HTTP/1.1 99 OK\r\n\r\n") == 0: ret 24
+        if header("HTTP/1.1 304 Not Modified\r\nContent-Length: 2097152\r\n\r\n") != 0 || bare_http.size() != 0: ret 25
+        bare_http.head("http://localhost/",1)
+        reply:str = "HTTP/1.1 200 OK\r\nContent-Length: 99999999\r\n\r\n"
+        if bare_http._headers(reply as *u8,len(reply)) != 0 || bare_http.size() != 0: ret 26
+        big:[u8;514]
+        i:int = 0
+        while i < 513:
+            big[i] = 97 as u8
+            i += 1
+        big[i] = 0 as u8
+        if bare_http.post_json("http://localhost/",(&big[0]) as str,1) >= 0: ret 27
+        if !bare_http.prefix(bare_http.status() as *u8,len(bare_http.status()),"post body exceeds"): ret 28
+        if bare_http.status_code() != 0: ret 29
     say "Native network checks passed"
     ret 0

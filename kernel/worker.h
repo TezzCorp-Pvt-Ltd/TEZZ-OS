@@ -1,0 +1,3 @@
+#define USER_BASE (1ULL<<39)
+#define INPUT (USER_BASE+16*4096)
+#define OUTPUT (USER_BASE+18*4096)

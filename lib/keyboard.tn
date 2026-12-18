@@ -23,6 +23,7 @@ import "serial"
 import "ps2"
 import "pit"
 
+extern fn tezz_audio_poll() -> int
 extern fn tezz_usb_poll() -> int
 
 let KBD_CMD_SET_LEDS:int = 0xed
@@ -104,7 +105,20 @@ static let g_inited:int    = 0
 
 // ─── Scancode Set 1 → ASCII ─────────────────────────────────────
 
+static let uk_keys:bool
+fn set_layout(name:str) -> int:
+  unsafe:
+    uk_keys = len(name) == 2 && (name as *u8)[0] == 117 && (name as *u8)[1] == 107
+  ret 0
+
 fn _sc_to_ascii(sc:int, shift:int) -> int:
+  if uk_keys:
+    if sc == 0x03 && shift != 0: ret 34
+    if sc == 0x28 && shift != 0: ret 64
+    if sc == 0x2B && shift == 0: ret 35
+    if sc == 0x2B: ret 126
+    if sc == 0x56 && shift == 0: ret 92
+    if sc == 0x56: ret 124
   if shift != 0:
     if sc == 0x02: ret 33  // !
     if sc == 0x03: ret 64  // @
@@ -354,6 +368,7 @@ fn init() -> int:
   ret g_inited
 
 fn poll() -> int:
+  tezz_audio_poll()
   if tezz_usb_poll() != 0:
     pit.mouse_chime()
     serial.log("USB", "Mouse connected, chime requested")

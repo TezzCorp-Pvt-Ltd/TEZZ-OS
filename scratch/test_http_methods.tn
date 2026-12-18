@@ -1,0 +1,61 @@
+// Offline transport fixture. A reply is accepted only if the TCP ACK
+// matches the exact byte count of the expected HTTP request.
+import "bare_net"
+import "bare_http"
+
+fn put(p:*u8,i:int,v:int) -> int:
+    unsafe:
+        p[i] = ((v>>8)&255) as u8
+        p[i+1] = (v&255) as u8
+    ret 0
+
+fn reply(serial:int,request:str,response:str) -> int:
+    unsafe:
+        segment:[u8;512]
+        p:*u8 = &segment[0]
+        i:int = 0
+        while i < 20:
+            p[i] = 0 as u8
+            i += 1
+        initial:int = serial*35983
+        put(p,0,80)
+        put(p,2,49152+((initial&4095)<<2))
+        put(p,6,100)
+        put(p,8,(initial+1)>>16)
+        put(p,10,initial+1)
+        put(p,12,0x5012)
+        put(p,16,bare_net._sum(p,20,bare_net._pseudo(0,0x0a000202,6,20)))
+        bare_net._dispatch(0,p,20,0)
+        ack:int = initial+1+len(request)
+        n:int = 20+len(response)
+        put(p,6,101)
+        put(p,8,ack>>16)
+        put(p,10,ack)
+        put(p,12,0x5019)
+        put(p,16,0)
+        memcpy((p+20) as *char,response as *char,len(response))
+        put(p,16,bare_net._sum(p,n,bare_net._pseudo(0,0x0a000202,6,n)))
+        bare_net._dispatch(0,p,n,0)
+        ret bare_http.poll(0)
+
+fn main() -> int:
+    bare_net._reset(3)
+    site:str = "http://10.0.2.2/api"
+    if bare_http.head(site,0) < 0: ret 1
+    reply(1,"HEAD /api HTTP/1.1\r\nHost: 10.0.2.2\r\nUser-Agent: TezzNative/1\r\nAccept: text/html, text/plain, application/json, */*\r\nConnection: close\r\n\r\n","HTTP/1.1 200 OK\r\nContent-Length: 3000000\r\n\r\n")
+    if bare_http.status_code() != 200 || bare_http.size() != 0: ret 2
+    if bare_http.post_json(site,"{}",0) < 0: ret 3
+    json_req:str = "POST /api HTTP/1.1\r\nHost: 10.0.2.2\r\nUser-Agent: TezzNative/1\r\nAccept: text/html, text/plain, application/json, */*\r\nConnection: close\r\nContent-Type: application/json\r\nContent-Length: 2\r\n\r\n{}"
+    reply(2,json_req,"HTTP/1.1 100 Continue\r\n\r\nHTTP/1.1 201 Created\r\nContent-Length: 2\r\n\r\nOK")
+    if bare_http.status_code() != 201 || bare_http.size() != 2: ret 4
+    if bare_net._get(bare_http.data(),0) != 0x4f4b: ret 5
+    if bare_http.post_form(site,"name=tezz+os",0) < 0: ret 6
+    reply(3,"POST /api HTTP/1.1\r\nHost: 10.0.2.2\r\nUser-Agent: TezzNative/1\r\nAccept: text/html, text/plain, application/json, */*\r\nConnection: close\r\nContent-Type: application/x-www-form-urlencoded\r\nContent-Length: 12\r\n\r\nname=tezz+os","HTTP/1.1 303 See Other\r\nLocation: /done\r\nContent-Length: 0\r\n\r\n")
+    if !bare_http.busy(): ret 7
+    reply(4,"GET /done HTTP/1.1\r\nHost: 10.0.2.2\r\nUser-Agent: TezzNative/1\r\nAccept: text/html, text/plain, application/json, */*\r\nConnection: close\r\n\r\n","HTTP/1.1 204 No Content\r\n\r\n")
+    if bare_http.status_code() != 204: ret 8
+    if bare_http.post_json(site,"{}",0) < 0: ret 9
+    reply(5,json_req,"HTTP/1.1 307 Temporary Redirect\r\nLocation: /repeat\r\nContent-Length: 0\r\n\r\n")
+    if bare_http.busy() || bare_http.success(): ret 10
+    say "HTTP HEAD, JSON, form and POST redirects passed"
+    ret 0

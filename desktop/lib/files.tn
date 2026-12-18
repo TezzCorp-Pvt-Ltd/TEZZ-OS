@@ -13,6 +13,7 @@ extern fn tezz_fs_remove(path:str) -> int
 extern fn tezz_fs_write(path:str,text:str) -> int
 extern fn tezz_fs_transfer(src:str,dst:str,move:int) -> int
 extern fn tezz_fs_sync() -> int
+extern fn tezz_fs_download(path:str,data:*u8,n:int) -> int
 extern fn tezz_storage() -> int
 
 static let cwd:[u8;256]
@@ -22,11 +23,32 @@ static let names:[u8;4096]
 static let nodes:[int;128]
 static let rows:int
 static let chosen:int = -1
-static let preview:[u8;4096]
+static let preview:[u8;16384]
+static let hardware:bool
 static let source:[u8;4096]
 static let preview_cols:int = 36
 static let lines:int
 static let message:str = "Ready"
+
+static let download_name:[u8;32]
+
+// Never use a path supplied by a remote server.
+fn download(data:*u8,n:int,html:bool) -> str:
+    if n < 1: ret "No response body to save"
+    if n > 65536: ret "Save supports responses up to 64 KiB"
+    unsafe:
+        buf:*u8 = &download_name[0]
+        if html: _text(buf,"/home/download-00.html",32)
+        else: _text(buf,"/home/download-00.bin",32)
+        i:int = 0
+        while i < 100:
+            buf[15] = (48+i/10) as u8
+            buf[16] = (48+i%10) as u8
+            if tezz_fs_resolve(buf as str) < 0:
+                if tezz_fs_download(buf as str,data,n) < 0: ret "Save failed. Check home storage"
+                ret buf as str
+            i += 1
+    ret "Rename an earlier download and try again"
 
 fn path() -> str:
     unsafe: ret (&cwd[0]) as str
@@ -56,6 +78,7 @@ fn _error(s:str) -> int:
     ret -1
 
 fn _join(s:str) -> bool:
+    if hardware: ret false
     unsafe:
         size:int = _text(&full[0],path(),256)
         if size > 1:
@@ -82,6 +105,7 @@ fn _entry(node:int,index:int) -> int:
         k:int = 0
         if kind == 2: k = _text(dst,"Folder    ",64)
         else if kind == 3: k = _text(dst,"Device    ",64)
+        else if bundle_name(name): k = _text(dst,"App    ",64)
         else: k = _text(dst,"File    ",64)
         k += _text(dst+k,name,64-k)
         if kind == 1:
@@ -104,6 +128,7 @@ fn _entry(node:int,index:int) -> int:
     ret 0
 
 fn open(s:str) -> int:
+    hardware = false
     unsafe:
         dir:int = tezz_fs_resolve(s)
         if dir < 0 || tezz_fs_type(dir) != 2:
@@ -152,7 +177,7 @@ fn _wrap_preview() -> int:
             lines = 1
             ret 0
         i:int = 0
-        while p[i] != 0 && lines < 64:
+        while p[i] != 0 && lines < 256:
             col:int = 0
             gap:int = 0
             while col < preview_cols && p[i] != 0 && p[i] != 10 && p[i] != 13:
@@ -170,6 +195,7 @@ fn _wrap_preview() -> int:
     ret 0
 
 fn _select(i:int) -> int:
+    if hardware: ret _error("Open Home to edit files")
     if i < 0 || i >= rows: ret _error("Select a file first")
     unsafe:
         if !_join((&names[i*32]) as str): ret _error("Invalid or long path")
@@ -179,6 +205,7 @@ fn _select(i:int) -> int:
     ret nodes[i]
 
 fn activate(i:int) -> int:
+    if hardware: ret _inspect(i)
     node:int = _select(i)
     if node < 0: ret -1
     unsafe:
@@ -268,10 +295,197 @@ fn transfer(name:str,mode:int) -> int:
         message = "Done. Sync to persist."
         ret 0
 
+extern fn tezz_disks() -> str
+extern fn tezz_bundle(op:int,path:str) -> str
+extern fn tezz_bundle_code() -> int
+
+fn bundle_name(s:str) -> bool:
+    unsafe:
+        n:int = len(s)
+        p:*u8 = s as *u8
+        ret n > 4 && p[n-4] == 46 && ((p[n-3] as int)|32) == 116 && ((p[n-2] as int)|32) == 101 && ((p[n-1] as int)|32) == 122
+
+fn _same(a:str,b:str) -> bool:
+    unsafe:
+        p:*u8 = a as *u8
+        q:*u8 = b as *u8
+        i:int = 0
+        while p[i] != 0 && p[i] == q[i]: i += 1
+        ret p[i] == q[i]
+
+fn wave_selected() -> bool:
+    unsafe:
+        if hardware || chosen < 0 || chosen >= rows: ret false
+        p:*u8 = (&names[chosen*32]) as *u8
+        n:int = len(p as str)
+        ret n > 4 && p[n-4] == 46 && ((p[n-3] as int)|32) == 119 && ((p[n-2] as int)|32) == 97 && ((p[n-1] as int)|32) == 118
+
+fn app_action() -> int:
+    unsafe:
+        if hardware || chosen < 0 || chosen >= rows || !bundle_name((&names[chosen*32]) as str): ret 0
+        if _same(path(),"/home/apps"): ret 6
+        ret 1
+
+fn app_open() -> int:
+    op:int = app_action()
+    target:str = selected_path()
+    if op == 0 || len(target) == 0: ret -1
+    output:str = tezz_bundle(op,target)
+    if tezz_bundle_code() < 0:
+        _preview(output)
+        ret _error("Check bundle")
+    _preview(output)
+    if op == 6:
+        message = "Console output"
+        if tezz_bundle_code() != 0: message = "Nonzero exit"
+    else if tezz_storage() == 1: message = "Installed. Click Sync."
+    else: message = "Installed in RAM only"
+    ret 0
+
+// Cache only names and node numbers. Refresh independently of the Files selection.
+static let shortcuts:[u8;4096]
+static let shortcut_nodes:[int;128]
+static let shortcut_apps:[bool;128]
+static let items:int
+static let page:int
+
+fn shortcut_count() -> int: ret items
+fn shortcut_name(i:int) -> str:
+    if i < 0 || i >= items: ret ""
+    unsafe: ret (&shortcuts[32*i]) as str
+fn shortcut_app(i:int) -> bool: ret shortcut_apps[i]
+fn shortcut_page() -> int: ret page
+fn shortcut_more(step:int) -> int:
+    page += step
+    if page >= items: page = 0
+    ret 0
+
+fn refresh_shortcuts() -> bool:
+    unsafe:
+        changed:bool = false
+        count:int = 0
+        group:int = 0
+        while group < 2:
+            dir:str = "/home/apps"
+            if group == 1: dir = "/home"
+            node:int = tezz_fs_first(tezz_fs_resolve(dir))
+            while node > 0 && count < 128:
+                name:str = tezz_fs_name(node)
+                p:*u8 = name as *u8
+                if p[0] != 46 && tezz_fs_readable(node) != 0 && (group == 1 || bundle_name(name)):
+                    if count >= items || node != shortcut_nodes[count] || shortcut_apps[count] != (group == 0) || !_same(shortcut_name(count),name):
+                        _text(&shortcuts[32*count],name,32)
+                        shortcut_nodes[count] = node
+                        shortcut_apps[count] = group == 0
+                        changed = true
+                    count += 1
+                node = tezz_fs_next(node)
+            group += 1
+        if items != count: changed = true
+        items = count
+        if page >= items: page = 0
+        ret changed
+
+fn open_shortcut(i:int) -> int:
+    if i < 0 || i >= items: ret -1
+    if shortcut_apps[i]: open("/home/apps")
+    else: open("/home")
+    j:int = 0
+    while j < rows:
+        unsafe:
+            if nodes[j] == shortcut_nodes[i] && _same((&names[j*32]) as str,shortcut_name(i)):
+                if activate(j) != 2: break
+                if shortcut_apps[i]: app_open()
+                ret j
+        j += 1
+    ret _error("File changed. Refresh.")
+
 extern fn tezz_media() -> int
+extern fn tezz_pci_count() -> int
+extern fn tezz_pci_id(index:int) -> int
+extern fn tezz_pci_class(index:int) -> str
+extern fn tezz_pci_vendor(index:int) -> str
+extern fn tezz_usb_field(field:int) -> int
+
+fn viewing_devices() -> bool: ret hardware
+
+fn _usb_label(cls:int) -> str:
+    if cls == 0xe00101: ret "Bluetooth"
+    if cls == 0x080650: ret "Mass storage"
+    if cls == 0x030102: ret "Mouse"
+    if cls == 0x030101: ret "Keyboard"
+    if cls == 0xef0401: ret "RNDIS"
+    if cls >> 16 == 14: ret "Camera"
+    if cls >> 16 == 6: ret "Phone / camera"
+    ret "USB device"
+
+fn _hex(dst:*u8,value:int,width:int) -> int:
+    unsafe:
+        digits:*u8 = "0123456789ABCDEF" as *u8
+        i:int = 0
+        while i < width:
+            dst[i] = digits[(value>>((width-1-i)*4))&15]
+            i += 1
+        dst[i] = 0 as u8
+        ret i
+
+fn _inspect(i:int) -> int:
+    if i < 0 || i >= rows: ret -1
+    if i == 0: ret devices()
+    chosen = i
+    message = "Refresh to rescan USB"
+    unsafe:
+        pos:int = _text(&source[0],entry(i),64)
+        pos += _text(&source[pos],"\n",2)
+        index:int = nodes[i]
+        if index >= 0:
+            pos += _text(&source[pos],tezz_pci_vendor(index),96)
+            pos += _text(&source[pos],"\nVendor / device  ",32)
+            pos += _hex(&source[pos],tezz_pci_id(index)>>16,4)
+            pos += _text(&source[pos]," / ",8)
+            _hex(&source[pos],tezz_pci_id(index),4)
+        else:
+            port:int = 0-index
+            stage:int = tezz_usb_field(256+port)
+            pos += _text(&source[pos],"Port 0x",16)
+            pos += _hex(&source[pos],port,2)
+            pos += _text(&source[pos],"\nVID / PID  ",32)
+            pos += _hex(&source[pos],tezz_usb_field(512+port)>>16,4)
+            pos += _text(&source[pos]," / ",8)
+            pos += _hex(&source[pos],tezz_usb_field(512+port),4)
+            pos += _text(&source[pos],"\nInterface  ",32)
+            pos += _hex(&source[pos],tezz_usb_field(1280+port),6)
+            state:str = "\nCheck usb in Terminal"
+            if stage == 0: state = "\nDisconnected"
+            if stage == 8: state = "\nActive"
+            if stage == 6: state = "\nUnsupported interface"
+            if stage == 10: state = "\nStorage parked"
+            if stage == 12: state = "\nPhone media configured"
+            _text(&source[pos],state,64)
+        ret _wrap_preview()
+
 fn devices() -> int:
+    hardware = true
+    rows = 1
+    unsafe:
+        _text(&entries[0],"Storage and connections",64)
+        port:int = 1
+        while port <= tezz_usb_field(0) && rows < 128:
+            if tezz_usb_field(256+port) > 0:
+                nodes[rows] = 0-port
+                pos:int = _text(&entries[rows*64],"USB   ",64)
+                _text(&entries[rows*64+pos],_usb_label(tezz_usb_field(1280+port)),64-pos)
+                rows += 1
+            port += 1
+        i:int = 0
+        while i < tezz_pci_count() && rows < 128:
+            nodes[rows] = i
+            k:int = _text(&entries[rows*64],"PCI   ",64)
+            _text(&entries[rows*64+k],tezz_pci_class(i),64-k)
+            rows += 1
+            i += 1
     chosen = -1
-    message = "USB devices"
+    message = "Hardware overview"
     media:int = tezz_media()
     if (media & 1) != 0: _preview("USB and wireless\nUSB storage detected")
     else: _preview("USB and wireless\nNo USB storage")
@@ -279,6 +493,8 @@ fn devices() -> int:
         pos:int = len((&source[0]) as str)
         if tezz_storage() == 1: pos += _text(&source[pos],"\nTEZZFS mounted at /home",4096-pos)
         else: pos += _text(&source[pos],"\n/home in memory",4096-pos)
+        pos += _text(&source[pos],"\nUEFI disks at boot\n",4096-pos)
+        pos += _text(&source[pos],tezz_disks(),4096-pos)
         if (media & 2) != 0: pos += _text(&source[pos],"\nPhone media detected\nPhone imports from TEZZOS folder",4096-pos)
         if (media & 4) != 0: pos += _text(&source[pos],"\nUSB tether connected",4096-pos)
         if (media & 8) != 0: pos += _text(&source[pos],"\nBluetooth detected\nPairing unavailable",4096-pos)

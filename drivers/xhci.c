@@ -3,6 +3,7 @@
 #include "usb_ether.h"
 #include "usb_rndis.h"
 #include "usb_ncm.h"
+#include "msc_sync.h"
 
 #define TEZZ_ABI __attribute__((ms_abi))
 extern int64_t TEZZ_ABI pci__get_count(void);
@@ -19,9 +20,11 @@ extern int64_t TEZZ_ABI pit__uptime_ms(void);
 extern int64_t TEZZ_ABI serial__log(const char *, const char *);
 extern int64_t TEZZ_ABI keyboard__inject_scan(int64_t);
 extern int64_t TEZZ_ABI mouse__inject_relative(int64_t, int64_t, int64_t, int64_t);
+extern int memcmp(const void *,const void *,size_t);
 extern void *memcpy(void *, const void *, size_t);
 extern void *memset(void *, int, size_t);
 
+#include "usb_av.h"
 enum { MMIO_SIZE = 65536, PAGE = 4096, RING_SIZE = 64, DEVICES = 12, SCRATCH_LIMIT = 64,
        MSC_DMA_PAGES = 8, MSC_CHUNK_SECTORS = 64 };
 enum { CYCLE = 1, TYPE_SHIFT = 10, IOC = 32, IDT = 64 };
@@ -42,6 +45,7 @@ typedef struct {
     _Alignas(PAGE) uint32_t output[32 * 16];
     _Alignas(1024) Trb command[RING_SIZE], interrupt[RING_SIZE], bulk_out[RING_SIZE], notify[RING_SIZE];
     _Alignas(64) uint8_t descriptor[2048], report[64];
+    _Alignas(PAGE) uint8_t av_pages[12][PAGE];
 } DeviceMemory;
 typedef struct {
     _Alignas(64) uint64_t dcbaa[256], scratch[SCRATCH_LIMIT];
@@ -58,6 +62,8 @@ typedef struct {
     unsigned notify_ep, notify_packet, notify_interval;
     uint64_t notify_transfer;
     uint64_t msc_sectors;
+    MscSync sync;
+    int udisk;
     uint8_t keyboard[8];
     int buttons;
     int active, quarantined, stopping, parked, mtp;
@@ -66,6 +72,8 @@ typedef struct {
     uint8_t *net_dma;
     uint64_t net_tx[TETHER_QUEUE];
     unsigned reports;
+    UsbAV av;
+    struct { uint64_t trb; unsigned bytes,code; } hci_rx[2];
     int64_t first_check;
 } Device;
 
@@ -760,6 +768,10 @@ static int bulk_transfer_ms(Device *dev, unsigned ep, Ring *ring, uint64_t phys,
     return code == SUCCESS || code == SHORT_PACKET;
 }
 
+static unsigned msc_actual;
+static const char *msc_issue="";
+const char *TEZZ_ABI tezz_msc_issue(void){ return msc_issue; }
+
 static int scsi_command_ms(Device *dev, const uint8_t *cdb, unsigned cdb_len, uint64_t data_phys, unsigned data_len, int dir_in, int timeout_ms){
     if(!msc_dma || cdb_len > 16) return -1;
     /* Per-slot DMA keeps a suspended storage probe independent of /home IO. */
@@ -788,15 +800,47 @@ static int scsi_command_ms(Device *dev, const uint8_t *cdb, unsigned cdb_len, ui
     if(csw[0] != 0x55 || csw[1] != 0x53 || csw[2] != 0x42 || csw[3] != 0x53) return -1;
     uint32_t rtag = (uint32_t)csw[4] | ((uint32_t)csw[5] << 8) | ((uint32_t)csw[6] << 16) | ((uint32_t)csw[7] << 24);
     if(rtag != tag) return -1;
+    // A rejected WRITE often reports the full residue. Preserve its sense
+    // information before checking byte counts for successful transfers.
+    if(csw[12]==1) return MSC_REJECTED;
+    if(csw[12]!=0) return -1;
     // Consume status even after a short data packet. Never use a partial
     // READ CAPACITY or block transfer as if the entire buffer was filled.
     if((cdb[0] == 0x25 || cdb[0] == 0x28 || cdb[0] == 0x2a) &&
        (transferred != data_len || csw[8] || csw[9] || csw[10] || csw[11])) return -1;
-    return csw[12] == 0 ? 0 : -1;
+    if(cdb[0]==3 || cdb[0]==0x12 || cdb[0]==0x1a || cdb[0]==0x5a){
+        uint32_t residue=(uint32_t)csw[8] | ((uint32_t)csw[9]<<8) |
+                         ((uint32_t)csw[10]<<16) | ((uint32_t)csw[11]<<24);
+        if(residue>data_len) return -1;
+        if(transferred>data_len-residue) transferred=data_len-residue;
+    }
+    msc_actual=transferred;
+    return 0;
+}
+
+static int msc_sense(Device *dev){
+    uint8_t *reply=dev->memory->descriptor+128;
+    uint8_t request[6]={3,0,0,0,18,0};
+    memset(reply,0,18);
+    if(scsi_command_ms(dev,request,6,physical(reply),18,1,2000)) return -1;
+    return sense_code(reply,msc_actual);
 }
 
 static int scsi_command(Device *dev, const uint8_t *cdb, unsigned cdb_len, uint64_t data_phys, unsigned data_len, int dir_in){
-    return scsi_command_ms(dev, cdb, cdb_len, data_phys, data_len, dir_in, 2000);
+    int result=scsi_command_ms(dev,cdb,cdb_len,data_phys,data_len,dir_in,2000);
+    if(result==0) return 0;
+    msc_issue=result==MSC_REJECTED ? msc_error(msc_sense(dev)) : "USB transport or short transfer";
+    return -1;
+}
+
+static int msc_sync_run(void *context, const uint8_t *cmd, unsigned length, unsigned size, int *sense){
+    Device *dev=context;
+    uint8_t *reply=dev->memory->descriptor+128;
+    if(size>sizeof(dev->memory->descriptor)-128) return -1;
+    memset(reply,0,size);
+    int rc=scsi_command_ms(dev,cmd,length,size ? physical(reply) : 0,size,size!=0,size ? 2000 : 10000);
+    if(rc==MSC_REJECTED) *sense=msc_sense(dev);
+    return rc ? rc : (int)msc_actual;
 }
 
 static int init_msc(Device *dev){
@@ -811,6 +855,7 @@ static int init_msc(Device *dev){
     memset(cdb, 0, sizeof(cdb));
     cdb[0] = 0x12; cdb[4] = 36;
     if(scsi_command_ms(dev, cdb, 6, physical(cap), 36, 1, 600) != 0) return 0;
+    int candidate=general_udisk(device_ids[dev->port],cap,msc_actual);
     for(int attempt = 0; attempt < 2; ++attempt){
         memset(cdb, 0, sizeof(cdb));
         if(scsi_command_ms(dev, cdb, 6, 0, 0, 1, 500) == 0) break;
@@ -826,6 +871,7 @@ static int init_msc(Device *dev){
     uint32_t blk_sz = ((uint32_t)cap[4] << 24) | ((uint32_t)cap[5] << 16) | ((uint32_t)cap[6] << 8) | cap[7];
     if(blk_sz != 512 || last_lba == 0 || last_lba == 0xffffffffu) return 0;
     dev->msc_sectors = (uint64_t)last_lba + 1;
+    dev->udisk=candidate && dev->msc_sectors==15728640;
     return 1;
 }
 
@@ -842,6 +888,8 @@ static int read_config(Device *dev, unsigned index){
     if(p[0] != 9 || p[1] != 2 || word(p+2) != size || !p[5]) return 0;
     return (int)size;
 }
+
+#include "xhci_av.h"
 
 static int attach(Device *dev){
     DeviceMemory *memory = dev->memory;
@@ -883,6 +931,9 @@ static int attach(Device *dev){
     if(length <= 0) return 0;
     first_interface[dev->port] = interface_class(memory->descriptor,length);
     probe_stage[dev->port] = 6;
+    if(!hid_only && (first_interface[dev->port]==0xe00101 ||
+                    (first_interface[dev->port]>>8)==0x0e01))
+        return av_bind(dev,length,first_interface[dev->port]==0xe00101);
     if(!find_endpoint(dev,length)){
         if(hid_only || !media_configuration(memory->descriptor,length,device_ids[dev->port] >> 16)) return 0;
         unsigned media_length = length;
@@ -1266,8 +1317,14 @@ static void reconcile_ports(int initial){
             }
         }
         if(existing && ((!existing->active && !existing->parked) || !connected || changed)){
+            int av_retry=probe_stage[port]==18 && connected && !changed;
             detach(existing, 1);
             if(existing->slot) probe_stage[port] = 11;
+            else if(av_retry){
+                attempted_port[port]=0;
+                settle_until[port]=pit__uptime_ms()+200;
+                ports_dirty=1;
+            }
             else if(connected && !changed && mouse_port[port]) retry_mouse(port);
             else if(connected && changed) ports_dirty = 1;
             /* Never probe from a PORTSC snapshot taken before a wait. */
@@ -1303,6 +1360,16 @@ static void reconcile_ports(int initial){
             break;
         }
     }
+}
+
+/* The first probe can defer Enable Slot / Address Device until after the
+   kernel's only home mount. Run those bounded retries before exposing /home.
+   Never restart an outstanding transfer or reclaim a quarantined slot. */
+int tezz_usb_wait_boot(void){
+    if(!boot_scan || !port_count || hid_only || hub_pending) return 0;
+    settle(300);
+    reconcile_ports(1);
+    return 1;
 }
 
 static _Noreturn void hub_worker(void){
@@ -1359,7 +1426,7 @@ int64_t TEZZ_ABI tezz_usb_rescan(void){
     return 1;
 }
 
-/* Explicit mkpersist can reclaim parked drives. Do not compete with a
+/* Explicit Setup retry or mkpersist can reclaim parked drives. Do not compete with a
    pending hub command, or act on a different stick after a port change. */
 int64_t TEZZ_ABI tezz_usb_prepare_storage(void){
     if(hub_pending || ports_dirty) return -1;
@@ -1490,6 +1557,16 @@ static void dispatch_event(const Trb *message){
     unsigned residue = message->status & 0xffffff;
     for(unsigned index = 0; index < DEVICES; ++index){
         Device *dev = &devices[index];
+        if(dev->slot==slot && dev->protocol==HCI_USB && message->parameter){
+            for(unsigned j=0;j<2;j++){
+                if(dev->hci_rx[j].trb!=message->parameter) continue;
+                unsigned size=j?dev->av.rx_size:dev->av.packet;
+                dev->hci_rx[j].trb=0;
+                dev->hci_rx[j].bytes=residue>size?0:size-residue;
+                dev->hci_rx[j].code=code;
+                return;
+            }
+        }
         if(dev->slot == slot && dev->notify_transfer && dev->notify_transfer == message->parameter){
             dev->notify_transfer = 0;
             /* An optional notification stall must not tear down bulk data. */
@@ -1674,7 +1751,20 @@ static int msc_transfer_on(int index, int64_t lba, int64_t count, void *buffer, 
         cdb[4] = (uint8_t)(lba >> 8); cdb[5] = (uint8_t)lba;
         cdb[7] = (uint8_t)(chunk >> 8); cdb[8] = (uint8_t)chunk;
         if(scsi_command(dev, cdb, 10, msc_dma_phys + 4096, bytes, !write) != 0) return -1;
-        if(!write) memcpy(ptr, data, bytes);
+        if(write){
+            msc_written(&dev->sync,(uint32_t)lba,chunk);
+            if(dev->udisk){
+                /* A successful CSW alone is insufficient on a bridge without
+                 * cache controls. Compare every sector before proceeding. */
+                cdb[0]=0x28;
+                memset(data,0,bytes);
+                if(scsi_command(dev,cdb,10,msc_dma_phys+4096,bytes,1)) return -1;
+                if(memcmp(data,ptr,bytes)){
+                    msc_issue="USB write readback mismatch";
+                    return -1;
+                }
+            }
+        } else memcpy(ptr, data, bytes);
         lba += chunk;
         count -= chunk;
         ptr += bytes;
@@ -1683,6 +1773,11 @@ static int msc_transfer_on(int index, int64_t lba, int64_t count, void *buffer, 
 }
 
 static int usb_msc_transfer(int64_t lba, int64_t count, void *buffer, int write){
+    msc_issue="";
+    if(msc_active_dev<0){
+        msc_issue="USB home disconnected";
+        return -1;
+    }
     return msc_transfer_on(msc_active_dev,lba,count,buffer,write);
 }
 
@@ -1701,13 +1796,16 @@ int64_t tezz_extra_drive(int *index){
     return *index<0?0:(int64_t)devices[*index].msc_sectors;
 }
 
-int tezz_extra_read(int index,uint32_t lba,void *dst){
+int tezz_extra_read_many(int index,uint32_t lba,unsigned count,void *dst){
     if(index<0 || index>=DEVICES || index==msc_active_dev || hub_pending) return -1;
     Device *d=&devices[index];
     if(!d->active || d->protocol!=0x50 || d->quarantined) return -1;
     unsigned flags=PORT_CONNECTED|PORT_ENABLED|PORT_CONNECT_CHANGE;
     if((read32(operational,root_port(d->port))&flags)!=(PORT_CONNECTED|PORT_ENABLED)) return -1;
-    return msc_transfer_on(index,lba,1,dst,0);
+    return msc_transfer_on(index,lba,count,dst,0);
+}
+int tezz_extra_read(int index,uint32_t lba,void *dst){
+    return tezz_extra_read_many(index,lba,1,dst);
 }
 
 /* Configure bulk endpoints only for an explicit Phone import. No repeating
@@ -1766,11 +1864,48 @@ int64_t TEZZ_ABI tezz_usb_msc_write(int64_t lba, int64_t count, void *buffer){
     return usb_msc_transfer(lba, count, buffer, 1);
 }
 
-int64_t TEZZ_ABI tezz_usb_msc_flush(void){
-    if(msc_active_dev < 0 || !devices[msc_active_dev].active) return -1;
-    uint8_t cdb[16];
-    memset(cdb, 0, sizeof(cdb));
-    cdb[0] = 0x35;
-    // A snapshot can only be published after the device confirms the flush.
-    return scsi_command(&devices[msc_active_dev], cdb, 10, 0, 0, 1);
+int64_t TEZZ_ABI tezz_usb_readback_only(void){
+    return msc_active_dev>=0 && devices[msc_active_dev].active && devices[msc_active_dev].udisk;
+}
+
+static int flush_msc(int allow_readback){
+    if(msc_active_dev < 0 || !devices[msc_active_dev].active) {
+        msc_issue="USB home disconnected";
+        return -1;
+    }
+    Device *dev=&devices[msc_active_dev];
+    int rc=msc_sync(&dev->sync,msc_sync_run,dev,dev->memory->descriptor+128);
+    if(rc==MSC_NO_BARRIER && allow_readback && dev->udisk && dev->sync.dirty){
+        uint8_t ready[6]={0};
+        if(scsi_command(dev,ready,6,0,0,1)){
+            dev->sync.result=msc_issue;
+            return -1;
+        }
+        dev->sync.result="Readback only (no USB flush)";
+        dev->sync.dirty=0;
+        rc=0;
+    }
+    msc_issue=rc ? dev->sync.result : "";
+    return rc;
+}
+
+int64_t TEZZ_ABI tezz_usb_msc_flush(void){ return flush_msc(0); }
+
+/* Only for redundant records whose caller also validates the complete
+ * snapshot or boot record after this call. Not a durability guarantee. */
+int tezz_usb_finish_redundant_write(void){ return flush_msc(1); }
+
+/* Keep the last barrier report across subsequent reads and SSH queries. */
+const char *TEZZ_ABI tezz_msc_barrier(void){
+    if(msc_active_dev<0 || !devices[msc_active_dev].sync.attempts) return "";
+    return devices[msc_active_dev].sync.result;
+}
+
+int64_t TEZZ_ABI tezz_msc_detail(int64_t field){
+    if(msc_active_dev<0) return -1;
+    const MscSync *s=&devices[msc_active_dev].sync;
+    if(field==0) return s->initial;
+    if(field==1) return s->opcode;
+    if(field==2) return s->sense;
+    return s->attempts;
 }

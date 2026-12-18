@@ -1,0 +1,6 @@
+// TEZ1 local.hello 1.0.0
+fn main() -> int:
+  value:int = 6*7
+  say "Hello from a TEZ1 bundle"
+  say value
+  ret 0

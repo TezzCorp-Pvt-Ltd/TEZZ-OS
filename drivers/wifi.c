@@ -40,12 +40,31 @@ static struct {
     Sae sae;
     enum Phase resume;
     uint64_t now, deadline, tx_timeout, last_rx, last_ack, probe_at, retry, tsf;
+    uint8_t reconnect_key[32];
+    unsigned reconnect_valid,lost;
     unsigned time_uid, time_tries, time_wait;
     uint64_t time_limit;
     unsigned gp, beacon_gp, dtim, count, aid, channel, rate, index, tries;
     unsigned configured, sent4, busy, seq, pending, head, tail, rx_head, rx_tail;
     Frame tx[16], rx[16];
 } w;
+/* One short-lived retry on link silence. A new association must still
+ * complete the four-way handshake and DHCP. No credential is serialized. */
+static struct { Target b; uint8_t key[32]; int64_t expires; } retry_ap;
+int64_t ABI tezz_station_forget(void) {
+    erase(&retry_ap,sizeof retry_ap);
+    erase(w.reconnect_key,sizeof w.reconnect_key);
+    w.reconnect_valid=0;
+    return 0;
+}
+int64_t ABI tezz_station_retry(void) {
+    if(!w.lost || !w.reconnect_valid || !w.k.installed || w.b.kind!=1) return 0;
+    retry_ap.b=w.b;
+    memcpy(retry_ap.key,w.reconnect_key,32);
+    retry_ap.expires=w.now+30000;
+    w.lost=0;
+    return 1;
+}
 static const char *message;
 static uint32_t generation;
 static unsigned disconnect_reason, probes, renewals;
@@ -141,13 +160,17 @@ int64_t ABI tezz_station_kind(int64_t index) {
     Target b={0};
     return w.phase==SELECT?target(index,&b):-1;
 }
-int64_t ABI tezz_station_join(int64_t index,const uint8_t *pass,int64_t len) {
+static int start_join(int64_t index,const uint8_t *pass,int64_t len,const uint8_t *key) {
     Target b={0};
     int kind=target(index,&b);
     if(w.phase!=SELECT || kind<0 || !iwl_scan__local_mac()) return -1;
     if(kind) {
-        if(!pass || len<(kind==2?1:8) || len>63 || !nonce(w.k.snonce)) return -1;
-        if(kind==2) {
+        if(key ? kind!=1 : (!pass || len<(kind==2?1:8) || len>63)) return -1;
+        if(!nonce(w.k.snonce)) return -1;
+        if(key) {
+            memcpy(w.k.pmk,key,32);
+            w.k.round=8192;
+        } else if(kind==2) {
             if(!sae_prepare(&w.sae,iwl_scan__local_mac(),b.ap,b.ssid,b.ssid_len,pass,len,b.h2e)) {
                 erase(&w.k,sizeof w.k);
                 return -1;
@@ -167,6 +190,28 @@ int64_t ABI tezz_station_join(int64_t index,const uint8_t *pass,int64_t len) {
     w.deadline=w.now+15000;
     message="Preparing Wi-Fi association";
     return 0;
+}
+int64_t ABI tezz_station_join(int64_t index,const uint8_t *pass,int64_t len) {
+    if(w.phase!=SELECT) return -1;
+    tezz_station_forget();
+    return start_join(index,pass,len,NULL);
+}
+int64_t ABI tezz_station_rejoin(int64_t count) {
+    int joined=0;
+    if(w.phase==SELECT && retry_ap.expires>(int64_t)w.now){
+        const Target *a=&retry_ap.b;
+        for(int i=0;i<count && i<64;i++){
+            Target b={0};
+            if(target(i,&b)!=1 || b.ssid_len!=a->ssid_len || b.rsn_len!=a->rsn_len ||
+               !equal(b.ap,a->ap,6) || !equal(b.ssid,a->ssid,b.ssid_len) ||
+               !equal(b.rsn,a->rsn,b.rsn_len)) continue;
+            joined=start_join(i,NULL,0,retry_ap.key)==0;
+            if(joined) message="Reconnecting to Wi-Fi";
+            break;
+        }
+    }
+    erase(&retry_ap,sizeof retry_ap);
+    return joined;
 }
 static int command(enum Phase phase,unsigned opcode,uint8_t *p,unsigned n) {
     w.phase=phase;
@@ -615,6 +660,10 @@ int64_t ABI tezz_station_step(int64_t now) {
     if(w.phase==PROTECT && w.time_wait && w.now>=w.time_limit)
         return w.time_wait==1?defer_event():protect();
     if(w.phase==DERIVE && (!w.b.rsn_len || w.k.sae || derive(&w.k,w.b.ssid,w.b.ssid_len))) {
+        if(w.b.kind==1){
+            memcpy(w.reconnect_key,w.k.pmk,32);
+            w.reconnect_valid=1;
+        }
         uint8_t p[36]={0};
         put32(p+4,2); p[16]=w.b.channel<=14; p[17]=w.b.channel;
         put32(p+20,iwl_scan__tx_chains()); put32(p+24,0x1400|(iwl_scan__rx_chains()<<1));
@@ -624,8 +673,10 @@ int64_t ABI tezz_station_step(int64_t now) {
     if(w.phase==ONLINE) {
         // Beacons may be filtered by firmware. Probe an idle AP with a
         // ToDS null frame and use successful delivery as evidence of life.
-        if(w.now-w.last_rx>30000 && w.now-w.last_ack>30000)
+        if(w.now-w.last_rx>30000 && w.now-w.last_ack>30000){
+            w.lost=1;
             return fail("No Wi-Fi traffic or ACK / rescan");
+        }
         if(w.now>=w.probe_at && w.tail==w.head) {
             Frame *q=reserve();
             put16(q->data,0x0148);

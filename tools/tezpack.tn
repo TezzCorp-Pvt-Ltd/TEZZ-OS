@@ -1,0 +1,45 @@
+// Host companion for the TEZZOS console packer. Use the same validation
+// and interpreter as the target. No compilation or installer hooks.
+import "io"
+import "../lib/tez_manifest.tn"
+import "../lib/tn_runner.tn"
+
+fn suffix(path:str,ext:str) -> bool:
+    n:int = len(path)-len(ext)
+    if n < 1: ret false
+    unsafe: ret strcmp(((path as *char)+n) as str,ext) == 0
+
+fn main() -> int:
+    if args_count() != 2 || !suffix(arg(0),".tn") || !suffix(arg(1),".tez"):
+        say "Usage: tezpack source.tn new.tez"
+        ret 1
+    source:str = arg(0)
+    target:str = arg(1)
+    f:*File = io.open_rb(source)
+    if f == 0:
+        say "Cannot open source"
+        ret 2
+    unsafe:
+        bytes:[char;4097]
+        p:*char = &bytes[0]
+        n:int = io.file_read(f,p,4097)
+        if io.file_close(f) != 0 || n < 1 || n > 4096 || n != io.file_size_bytes(source):
+            say "Expected 1 to 4096 readable bytes"
+            ret 3
+        bytes[n] = 0 as char
+        if !tez_manifest.parse(p as str,n):
+            say "Invalid TEZ1 manifest or character"
+            ret 4
+        if tn_runner.run(p as str,n) < 0:
+            say "Unsupported console program at line ",tn_runner.line()
+            ret 5
+        out:*File = io.file_open(target,"wbx")
+        if out == 0:
+            say "Choose a new writable destination"
+            ret 6
+        wrote:int = io.file_write(out,p,n)
+        if io.file_close(out) != 0 || wrote != n:
+            say "Write failed. Discard incomplete output."
+            ret 7
+        say "Packed ",tez_manifest.id()," ",tez_manifest.release()," (TEZ1 unsigned)"
+    ret 0

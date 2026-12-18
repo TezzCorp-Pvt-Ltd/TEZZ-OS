@@ -1,0 +1,53 @@
+{
+  "schema": 1,
+  "product": "tezzos",
+  "target": "x86_64-stable",
+  "methods": [
+    "GET",
+    "HEAD"
+  ],
+  "architecture": "x86_64",
+  "firmware": "UEFI",
+  "storage": "usb-ab-v1",
+  "install_channels": [
+    "stable"
+  ],
+  "states": [
+    "no_release",
+    "available"
+  ],
+  "abi": 1,
+  "package": {
+    "format": "TZUPD001",
+    "header_bytes": 512,
+    "signed_bytes": 448,
+    "signature": "ECDSA-P256-SHA256",
+    "encoding": "raw-r-s",
+    "trust": "embedded",
+    "max_package_bytes": 6291456,
+    "max_payload_bytes": 6290944
+  },
+  "download": {
+    "base": "https://download.tezzcorp.com/tezzos/v1/",
+    "chunk_bytes": 786432,
+    "chunk_path": "{payload_sha256}/{index}.bin",
+    "index_base": 0,
+    "package_path": "{payload_sha256}/system-{sequence}.tezupd",
+    "probe": "health.bin",
+    "probe_bytes": 4096,
+    "probe_sha256": "c8f5d0341d54d951a71b136e6e2afcb14d11ed8489a7ae126a8fee0df6ecf193"
+  },
+  "client": {
+    "max_feed_bytes": 8192,
+    "automatic_default": false,
+    "check_interval_seconds": 86400,
+    "sequence_policy": "strictly-increasing",
+    "restart": "manual",
+    "trial_boots": 1,
+    "rollback": "previous-or-factory",
+    "payload": "full-kernel",
+    "updates_bootloader": false
+  },
+  "manifest": "releases/stable/{sequence}.json",
+  "history_limit": 50
+}

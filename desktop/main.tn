@@ -42,13 +42,25 @@ static let close_id:int
 static let panel_id:int
 static let headline_id:int
 static let subtitle_id:int
-static let note_preview:[int;16]
+static let note_preview:[int;48]
+static let new_note_id:int
+static let save_as_id:int
+static let note_top:int
+static let note_find:TzRetainedInput
+static let next_id:int
 static let system_labels:[int;17]
-static let tabs:[int;4]
-static let controls:[int;6]
+static let tabs:[int;6]
+static let controls:[int;11]
+static let dim_level:int
 static let category:int
+extern fn tezz_desktop_volume(level:int) -> int
+extern fn tezz_volume_label() -> str
 extern fn tezz_dim(value:int) -> int
-extern fn tezz_tone() -> int
+extern fn tezz_desktop_sound() -> str
+extern fn tezz_desktop_ble() -> str
+extern fn tezz_desktop_photo() -> str
+extern fn tezz_desktop_play(path:str) -> str
+extern fn tezz_desktop_stop() -> str
 
 static let fm_panel_id:int
 static let fm_path_id:int
@@ -91,11 +103,21 @@ fn label(tree:*TzWidgetTree, text:str, x:int, y:int, width:int, height:int, size
         if tzgui.layout.widget_set_style(tree,id,&style) < 0: ret -1
         ret id
 
+// control_mount borrows its state until the desktop session ends.
+static let button_states:[TzControl;128]
+static let button_count:int
+fn mount_button(tree:*TzWidgetTree,key:int,spec:*TzWidgetSpec) -> int:
+    unsafe:
+        if button_count >= len(button_states): ret -1
+        index:int = button_count
+        button_count += 1
+        button_states[index] = TzControl{kind:TZ_CONTROL_BUTTON}
+        ret tzgui.controls.control_mount(tree,key,spec,&button_states[index])
+
 fn button(tree:*TzWidgetTree, key:int, text:str, x:int, y:int, width:int, primary:bool) -> int:
     unsafe:
-        control:TzControl = TzControl{kind:TZ_CONTROL_BUTTON}
         spec:TzWidgetSpec = TzWidgetSpec{visible:1,x:x,y:y,w:width,h:40,text:text}
-        id:int = tzgui.controls.control_mount(tree,key,&spec,&control)
+        id:int = mount_button(tree,key,&spec)
         if id <= 0: ret -1
         style:TzWidgetStyle = TzWidgetStyle{bg:0x26384B,fg:0xEDF6FA,border_color:0x46677B,border_width:1,radius:7,text_align:1,font_size:14,focus_color:0x94EBD2}
         if primary:
@@ -106,9 +128,8 @@ fn button(tree:*TzWidgetTree, key:int, text:str, x:int, y:int, width:int, primar
 
 fn small_button(tree:*TzWidgetTree, key:int, text:str, x:int, y:int, width:int, height:int, primary:bool) -> int:
     unsafe:
-        control:TzControl = TzControl{kind:TZ_CONTROL_BUTTON}
         spec:TzWidgetSpec = TzWidgetSpec{visible:1,x:x,y:y,w:width,h:height,text:text}
-        id:int = tzgui.controls.control_mount(tree,key,&spec,&control)
+        id:int = mount_button(tree,key,&spec)
         if id <= 0: ret -1
         style:TzWidgetStyle = TzWidgetStyle{bg:0x26384B,fg:0xEDF6FA,border_color:0x46677B,border_width:1,radius:6,font_size:13,focus_color:0x94EBD2}
         if key < 30: style.text_align = 1
@@ -157,46 +178,30 @@ fn clip_read(ctx:*char,p:*char,cap:int) -> int:
 fn hooks() -> TzRetainedClipboard:
     ret TzRetainedClipboard{read:clip_read,write:clip_write}
 
-// Show document context beneath the active line when the view is expanded.
+fn note_rows(height:int) -> int:
+    ret _min(len(note_preview),_max(1,(height-106)/27))
+
 fn note_reflow(tree:*TzWidgetTree,text:str) -> int:
     unsafe:
-        p:*u8 = text as *u8
-        width:int = tree[0].width-56
-        cols:int = _min(100,_max(12,width/11))
-        rows:int = _min(len(note_preview),(tree[0].height-234)/22)
-        if text == 0: rows = 0
-        else if document.has_previous() || document.has_next():
-            if rows > 0: p = document.preview(text,_min(3,rows/3)) as *u8
-        else if gui.gui_text_measure(text,16,500,"") <= width-32: rows = 0
-        pos:int = 0
+        row:int = document.row()
+        count:int = note_rows(tree[0].height)
+        note_top = _max(0,_min(row,_max(note_top,row-count+1)))
+        active:int = row-note_top
+        if tzgui.layout.widget_update_bounds(tree,editor.widget,12,74+active*27,tree[0].width-24,27) < 0: ret -1
         i:int = 0
         while i < len(note_preview):
-            show:bool = i < rows && p[pos] != 0
             id:int = note_preview[i]
+            show:bool = i < count && i != active
             if show:
-                end:int = pos
-                gap:int = pos
-                while end-pos < cols && p[end] != 0 && p[end] != 10 && p[end] != 13:
-                    if p[end] == 32: gap = end
-                    end += 1
-                if p[end] != 0 && p[end] != 10 && p[end] != 13 && gap > pos: end = gap
-                while end > pos && (p[end] as int & 192) == 128: end -= 1
-                line:[char;101]
-                memcpy(&line[0],(p+pos) as *char,end-pos)
-                line[end-pos] = 0 as char
-                if tzgui.widgets.widget_set_text_copy(tree,id,(&line[0]) as str) < 0: ret -1
-                pos = end
-                if p[pos] == 13: pos += 1
-                if p[pos] == 10: pos += 1
-                else:
-                    while p[pos] == 32: pos += 1
+                if tzgui.layout.widget_update_bounds(tree,id,20,74+i*27,tree[0].width-40,27) < 0: ret -1
+                if tzgui.widgets.widget_set_text_copy(tree,id,document.neighbor(i-active)) < 0: ret -1
             if tzgui.widgets.widget_set_visible(tree,id,show) < 0: ret -1
             i += 1
-        ret 0
+        ret tzgui.widgets.widget_set_text_copy(tree,subtitle_id,document.summary(text))
 
 fn edited(id:int,text:str,ctx:*char) -> int:
     unsafe:
-        if status_id > 0 && window.tree.height >= 256: note_reflow(&window.tree,text)
+        if status_id > 0 && !note_loading: tzgui.widgets.widget_set_text_copy(&window.tree,subtitle_id,document.summary(text))
     if note_loading || note_pending: ret 0
     note_pending = true
     unsafe:
@@ -214,7 +219,7 @@ fn display_line() -> int:
         res:int = tzgui.retained_input.retained_input_set(&editor,document.line())
         note_loading = false
         if res < 0: note_blocked = true
-        else if status_id > 0 && window.tree.height >= 256: note_reflow(&window.tree,document.line())
+        else if status_id > 0: note_reflow(&window.tree,document.line())
         ret res
 
 fn commit_line(op:int) -> bool:
@@ -238,16 +243,52 @@ fn commit_line(op:int) -> bool:
         ret true
 
 fn activate(view:*TzAppWindow, id:int) -> int:
-    if id == close_id:
-        unsafe: ret compositor.terminal(&desktop)
+    if id == next_id || id == note_find.widget:
+        unsafe:
+            query:[char;65]
+            n:int = tzgui.retained_input.retained_input_get(&note_find,&query[0],65)
+            if n <= 0: ret tzgui.app.app_focus(view,note_find.widget)
+            if !commit_line(0): ret set_status(view,"Cannot search until this line fits",0xFFD0B4)
+            anchor:int = 0
+            caret:int = 0
+            tzgui.retained_input.retained_input_selection(&editor,&anchor,&caret)
+            match:int = document.find_next((&query[0]) as str,caret)
+            if match < 0: ret set_status(view,"No match",0xFFD0B4)
+            if display_line() < 0: ret -1
+            tzgui.app.app_focus(view,editor.widget)
+            tzgui.retained_input.retained_input_select(&editor,match,match+n)
+            if note_pending: ret set_status(view,"Match found   /   Unsaved",0xFFD0B4)
+            ret set_status(view,"Match found",0x8CE6CD)
+    if id == close_id || id == save_as_id:
+        unsafe:
+            if id == save_as_id:
+                files.open("/home")
+                fm_was_open = true
+                confirm_delete = -1
+                fm_scroll = 0
+                tzgui.retained_input.retained_input_set(&fm_name_input,"")
+                desktop.views[3].focus = fm_name_input.widget
+                files._error("Enter name, then Save as")
+                refresh_files(&files_view)
+            ret compositor._focus(&desktop,3)
+    if id == new_note_id:
+        if note_pending: ret set_status(view,"Save changes before creating a new file",0xFFD0B4)
+        if !document.untitled(): ret set_status(view,"Cannot create an untitled file",0xFFD0B4)
+        note_blocked = false
+        unsafe:
+            if display_line() < 0: ret -1
+            tzgui.widgets.widget_set_text_copy(&window.tree,headline_id,document.path())
+            tzgui.app.app_focus(view,editor.widget)
+        ret set_status(view,"New file   /   Ctrl+Shift+S to name it",0x8CE6CD)
     if id == save_id:
         if note_blocked: ret set_status(view,"Original file cannot be edited here",0xFFD0B4)
-        if !commit_line(0): ret set_status(view,"Document limit reached (4096 bytes)",0xFFD0B4)
+        if !commit_line(0): ret set_status(view,"Document limit reached (64 KiB)",0xFFD0B4)
         result:int = document.save(document.path(),false)
         if result == -2: ret set_status(view,"File changed. Use Save as in Files.",0xFFD0B4)
         if result == -3: ret set_status(view,"Saved in memory. Sync failed.",0xFFD0B4)
         if result < 0: ret set_status(view,"Save denied. Use Save as in Files.",0xFFD0B4)
         note_pending = false
+        unsafe: tzgui.app.app_focus(view,editor.widget)
         if fm_was_open:
             files.open(files.path())
             confirm_delete = -1
@@ -278,23 +319,23 @@ fn arrange_notes(view:*TzAppWindow, resized:bool) -> int:
     if !resized: ret 0
     unsafe:
         tree:*TzWidgetTree = &view[0].tree
-        fixed_metrics(tree)
-        height:int = tree[0].height
-        width:int = tree[0].width - 56
-        half:int = _min(259,(width - 10) / 2)
-        actions:int = _min(136,height-80)
-        if tzgui.layout.widget_update_bounds(tree,panel_id,12,0,width+32,height) < 0: ret -1
-        if tzgui.layout.widget_update_bounds(tree,headline_id,28,14,width,32) < 0: ret -1
-        if tzgui.layout.widget_update_bounds(tree,subtitle_id,28,52,width,20) < 0: ret -1
-        if tzgui.widgets.widget_set_visible(tree,subtitle_id,height >= 210) < 0: ret -1
-        if tzgui.layout.widget_update_bounds(tree,editor.widget,28,frame._tz_min(82,height-130),width,42) < 0: ret -1
-        if tzgui.layout.widget_update_bounds(tree,save_id,28,actions,half,40) < 0: ret -1
-        if tzgui.layout.widget_update_bounds(tree,close_id,38+half,actions,half,40) < 0: ret -1
-        if tzgui.layout.widget_update_bounds(tree,status_id,28,actions+48,width,20) < 0: ret -1
-        i:int = 0
-        while i < len(note_preview):
-            if tzgui.layout.widget_update_bounds(tree,note_preview[i],28,222+i*22,width,20) < 0: ret -1
-            i += 1
+        if fixed_metrics(tree) < 0: ret -1
+        w:int = tree[0].width
+        h:int = tree[0].height
+        if tzgui.layout.widget_update_bounds(tree,panel_id,0,0,w,h) < 0: ret -1
+        if tzgui.layout.widget_update_bounds(tree,headline_id,16,4,w-32,26) < 0: ret -1
+        col:int = _min(88,(w-154)/4)
+        if tzgui.layout.widget_update_bounds(tree,note_find.widget,12+4*col,34,w-82-4*col,30) < 0: ret -1
+        if tzgui.layout.widget_update_bounds(tree,next_id,w-66,34,56,30) < 0: ret -1
+        if tzgui.layout.widget_update_bounds(tree,new_note_id,10,34,col-4,30) < 0: ret -1
+        if tzgui.layout.widget_update_bounds(tree,close_id,10+col,34,col-4,30) < 0: ret -1
+        if tzgui.layout.widget_update_bounds(tree,save_id,10+2*col,34,col-4,30) < 0: ret -1
+        if tzgui.layout.widget_update_bounds(tree,save_as_id,10+3*col,34,col-4,30) < 0: ret -1
+        right:int = 204
+        if w < 460: right = 0
+        if tzgui.widgets.widget_set_visible(tree,subtitle_id,right > 0) < 0: ret -1
+        if right > 0: tzgui.layout.widget_update_bounds(tree,subtitle_id,w-right,h-26,right-8,20)
+        if tzgui.layout.widget_update_bounds(tree,status_id,14,h-26,w-right-20,20) < 0: ret -1
         note:[char;512]
         if tzgui.retained_input.retained_input_get(&editor,&note[0],512) < 0: ret -1
         ret note_reflow(tree,(&note[0]) as str)
@@ -313,32 +354,37 @@ fn mount(tree:*TzWidgetTree) -> int:
         if tzgui.layout.widget_set_style(tree,panel_id,&edge) < 0: ret -1
         x += 16
         width -= 32
-        headline_id = label(tree,"Quick note",x,y+14,width,32,22,0xF2F7FC)
-        location:str = "Session only   /   Notes clear on restart"
-        if tezz_storage() == 1: location = "TEZZFS   /   Saved notes survive a restart"
-        subtitle_id = label(tree,location,x,y+52,width,20,13,0xBACBDC)
+        headline_id = label(tree,"/home/desktop-note.txt",x,4,width,26,15,0xF2F7FC)
+        subtitle_id = label(tree,"",x,height-26,width,20,12,0xBACBDC)
         if headline_id <= 0 || subtitle_id <= 0: ret -1
-        if tzgui.widgets.widget_set_visible(tree,subtitle_id,height >= 210) < 0: ret -1
-        field_y:int = frame._tz_min(82,height - 130)
-        input:TzWidgetSpec = TzWidgetSpec{visible:1,x:x,y:y+field_y,w:width,h:42}
+        input:TzWidgetSpec = TzWidgetSpec{visible:1,x:x,y:74,w:width,h:27}
         options:TzRetainedInputOptions = TzRetainedInputOptions{placeholder:"Write a note",name:"Quick note",limit:511,clipboard:hooks(),changed:edited}
         if tzgui.retained_input.retained_input_mount(tree,1,&input,&editor,&options) <= 0: ret -1
         field:TzWidgetStyle = TzWidgetStyle{bg:0x0F1A26,fg:0xEAF3FC,border_color:0x406077,border_width:1,radius:7,font_size:16,focus_color:0x7FE2CA}
         if tzgui.layout.widget_set_style(tree,editor.widget,&field) < 0: ret -1
+        lookup:TzWidgetSpec = TzWidgetSpec{visible:1,x:364,y:34,w:100,h:30}
+        search:TzRetainedInputOptions = TzRetainedInputOptions{placeholder:"Find",name:"Find",limit:64,clipboard:hooks()}
+        if tzgui.retained_input.retained_input_mount(tree,7,&lookup,&note_find,&search) <= 0: ret -1
+        field.font_size = 13
+        if tzgui.layout.widget_set_style(tree,note_find.widget,&field) < 0: ret -1
+        next_id = small_button(tree,6,"Next",470,34,56,30,false)
+        if next_id <= 0: ret -1
         note_blocked = !document.load("/home/desktop-note.txt")
         if !note_blocked && display_line() < 0: note_blocked = true
         note_pending = false
-        half:int = (width - 10) / 2
-        save_id = button(tree,2,"Save note",x,y+height-80,half,true)
-        close_id = button(tree,3,"Open Terminal",x+half+10,y+height-80,width-half-10,false)
+        new_note_id = small_button(tree,4,"New",10,34,80,30,false)
+        close_id = small_button(tree,3,"Open",96,34,80,30,false)
+        save_id = small_button(tree,2,"Save",182,34,80,30,true)
+        save_as_id = small_button(tree,5,"Save as",268,34,80,30,false)
+        if new_note_id <= 0 || save_as_id <= 0: ret -1
         status_id = label(tree,"Starting",x,y+height-32,width,20,12,0xBACBDC)
         if save_id <= 0 || close_id <= 0 || status_id <= 0: ret -1
         i:int = 0
         while i < len(note_preview):
-            note_preview[i] = label(tree,"",x,222+i*22,width,20,13,0xDDEAF5)
+            note_preview[i] = label(tree,"",x,74,width,27,16,0xDDEAF5)
             if tzgui.widgets.widget_set_visible(tree,note_preview[i],false) < 0: ret -1
             i += 1
-    ret 0
+        ret arrange_notes(&window,true)
 
 // A small versioned record avoids evaluating arbitrary files as settings.
 fn load_preferences() -> int:
@@ -348,7 +394,7 @@ fn load_preferences() -> int:
         node:int = files.tezz_fs_resolve(path)
         if node < 0: ret 0
         size:int = files.tezz_fs_size(node)
-        if size != 4 && size != 7: ret 0
+        if size != 4 && size != 7 && size != 10: ret 0
         data:str = files.tezz_fs_read(path)
         if len(data) != size: ret 0
         p:*u8 = data as *u8
@@ -357,10 +403,17 @@ fn load_preferences() -> int:
         if size == 4:
             if p[2] != 49 || flags < 0 || flags > 7: ret 0
         else:
-            if p[2] != 50 || flags < 0 || flags > 15 || p[4] < 48 || p[4] > 51: ret 0
+            if (size == 7 && p[2] != 50) || (size == 10 && p[2] != 51) || flags < 0 || flags > 15 || p[4] < 48 || p[4] > 51: ret 0
             if p[5] < 48 || p[5] > 54 || p[6] < 48 || p[6] > 63: ret 0
             q:int = ((p[5] as int)-48)*16 + (p[6] as int)-48-48
             if q > 56: ret 0
+            if size == 10:
+                if p[7] < 48 || p[7] > 50 || p[8] < 48 || p[8] > 54 || p[9] < 48 || p[9] > 63: ret 0
+                vol:int = ((p[8] as int)-48)*16 + (p[9] as int)-48
+                if vol > 100: ret 0
+                dim_level = (p[7] as int)-48
+                tezz_dim(100-dim_level*30)
+                tezz_desktop_volume(vol)
             desktop.quarters = q
             desktop.region = (p[4] as int)-48
             desktop.twelve = (flags&8) != 0
@@ -369,10 +422,9 @@ fn load_preferences() -> int:
         desktop.outline_move = (flags&4) == 0
         ret 1
 
-fn save_preferences(tree:*TzWidgetTree) -> int:
-    if tezz_storage() != 1: ret 0
+fn write_preferences() -> int:
     unsafe:
-        record:[u8;8]
+        record:[u8;11]
         record[0] = 84 as u8
         record[1] = 90 as u8
         record[2] = 50 as u8
@@ -386,8 +438,23 @@ fn save_preferences(tree:*TzWidgetTree) -> int:
         record[5] = (48+(desktop.quarters+48)/16) as u8
         record[6] = (48+(desktop.quarters+48)%16) as u8
         record[7] = 0 as u8
+        vol:int = tezz_desktop_volume(-1)
+        size:int = 7
+        if dim_level != 0 || vol != 25:
+            size = 10
+            record[2] = 51 as u8
+            record[7] = (48+dim_level) as u8
+            record[8] = (48+vol/16) as u8
+            record[9] = (48+vol%16) as u8
+            record[10] = 0 as u8
+        if tezz_write_preferences((&record[0]) as str) != size: ret -1
+        ret 1
+
+fn save_preferences(tree:*TzWidgetTree) -> int:
+    if tezz_storage() != 1: ret 0
+    unsafe:
         message:str = "Save failed  /  Session only"
-        if tezz_write_preferences((&record[0]) as str) == 7:
+        if write_preferences() == 1:
             if files.tezz_fs_sync() == 0: message = "Saved to TEZZFS"
         ret tzgui.widgets.widget_set_text(tree,system_labels[1],message)
 
@@ -410,13 +477,452 @@ fn refresh_system(tree:*TzWidgetTree) -> int:
         if tzgui.widgets.widget_set_text_copy(tree,system_labels[13],calendar.battery(desktop.power)) < 0: ret -1
         ret tzgui.widgets.widget_set_text(tree,system_labels[14],calendar.source(desktop.power))
 
+// Settings owns the single HTTP exchange until the last chunk is consumed.
+extern fn tezz_native_boot() -> int
+extern fn tezz_update_boot() -> int
+extern fn tezz_update_status() -> str
+extern fn tezz_update_slot() -> str
+extern fn tezz_update_action() -> int
+extern fn tezz_fs_issue() -> str
+extern fn tezz_setup_status() -> str
+extern fn tezz_setup_readback_only() -> int
+extern fn tezz_setup_ready() -> int
+extern fn tezz_can_retry_setup() -> int
+extern fn tezz_retry_setup() -> int
+extern fn tezz_restart_required() -> int
+extern fn tezz_setup() -> int
+extern fn tezz_update_auto() -> int
+extern fn tezz_update_toggle() -> int
+extern fn tezz_can_rollback() -> int
+extern fn tezz_rollback() -> int
+extern fn tezz_update_offer(data:*u8,size:int) -> int
+extern fn tezz_update_begin() -> int
+extern fn tezz_update_url() -> str
+extern fn tezz_update_chunk(data:*u8,size:int) -> int
+extern fn tezz_usb_package() -> int
+extern fn tezz_update_approve() -> int
+extern fn tezz_update_step() -> int
+extern fn tezz_update_cancel() -> int
+static let maintenance:[int;6]
+static let auto_due:int
+static let auto_fetch:bool
+static let update_phase:int
+static let retry_at:int
+static let retry_count:int
+static let offered:bool
+static let confirm_back:bool
+static let update_note:str = ""
+
+// The installer is deliberately reachable only from the local Settings view.
+extern fn tezz_install_count() -> int
+extern fn tezz_install_label(field:int,index:int) -> str
+extern fn tezz_install_plan(index:int,gap:int,mode:int) -> int
+extern fn tezz_install_account(name:str,region:int,keyboard:int) -> int
+extern fn tezz_install_begin(word:str) -> int
+extern fn tezz_install_step(discharging:int) -> int
+extern fn tezz_install_cancel() -> int
+static let setup_input:TzRetainedInput
+static let wizard:int
+static let restoring:bool
+static let erase_disk:bool
+static let target_disk:int
+static let setup_gap:int
+static let setup_gaps:int
+static let setup_region:int
+static let setup_keyboard:int
+static let setup_error:str = ""
+static let setup_result:int
+
+fn setup_battery() -> bool:
+    unsafe: ret desktop.power > 0 && (desktop.power & 1024) != 0
+
+fn setup_show(tree:*TzWidgetTree) -> int:
+    unsafe:
+        title:str = "TEZZOS Setup"
+        line:str = "Start from the installer USB"
+        detail:str = "Try continues the live session"
+        primary:str = "Install on SATA disk"
+        secondary:str = "Repair EFI file and System A"
+        exit_text:str = "Try TEZZOS"
+        typing:bool = wizard == 4 || wizard == 9
+        if wizard > 1: exit_text = "Cancel"
+        if wizard == 2:
+            title = "Language   /   English"
+            line = "Keyboard   /   US"
+            if setup_keyboard == 1: line = "Keyboard   /   UK (ASCII)"
+            detail = "Region   /   International"
+            if setup_region == 1: detail = "Region   /   USA"
+            if setup_region == 2: detail = "Region   /   UK"
+            if setup_region == 3: detail = "Region   /   India"
+            primary = "Continue"
+            secondary = "Keyboard"
+            exit_text = "Region"
+        if wizard == 3:
+            title = "Hardware and power"
+            line = "Offline install   /   No network"
+            if bare_net.info(0) == 3: line = "Connected   /   Offline media"
+            detail = "Confirm external power before setup"
+            primary = "AC connected   /   Continue"
+            secondary = "Network settings"
+            if setup_battery():
+                detail = "Discharging. Connect AC to continue"
+                primary = "Recheck power"
+            if tezz_install_count() == 0:
+                detail = "No SATA target. USB is protected"
+                primary = ""
+        if wizard == 4:
+            title = "Create local profile   /   UID 1000"
+            line = "Name   /   a-z then a-z or 0-9"
+            primary = "Use this name"
+            secondary = "Back"
+        if wizard == 5:
+            title = "Select target   /   USB protected"
+            line = tezz_install_label(0,target_disk)
+            detail = tezz_install_label(3,target_disk)
+            primary = "Inspect disk"
+            secondary = "Next disk"
+            if tezz_install_count() < 2: secondary = ""
+        if wizard == 12:
+            title = "Choose installation method"
+            line = tezz_install_label(0,target_disk)
+            detail = "Erase removes all files and partitions"
+            primary = "Use free space"
+            secondary = "Erase entire disk"
+            exit_text = "Change disk"
+        if wizard == 6:
+            title = "Confirm installation range"
+            if restoring: title = "Repair existing installation"
+            if erase_disk: title = "Erase entire disk   /   Check serial"
+            line = tezz_install_label(4,target_disk)
+            detail = tezz_install_label(1,target_disk)
+            primary = "Preview partitions"
+            secondary = "Next free range"
+            if setup_gaps < 2: secondary = "Change disk"
+        if wizard == 7:
+            title = "New partitions   /   MiB"
+            if erase_disk: title = "Replace all partitions   /   MiB"
+            line = "EFI 512   /   A 2048   /   B 2048"
+            detail = "Recovery 1024   /   Data remainder"
+            if restoring:
+                title = "Repair preview"
+                line = "Restore EFI file and System A"
+                detail = "Keep GPT, B and Data unchanged"
+            primary = "Continue"
+            secondary = "Back"
+        if wizard == 8:
+            title = "Verify your backup"
+            line = tezz_install_label(4,target_disk)
+            detail = tezz_install_label(1,target_disk)
+            primary = "I verified my backup"
+            if erase_disk:
+                title = "All files on this disk will be lost"
+                detail = "Existing OS and partitions will be lost"
+                primary = "I accept permanent data loss"
+            secondary = "Back"
+        if wizard == 9:
+            title = "Type install to write this range"
+            if restoring: title = "Type repair to restore EFI and A"
+            line = tezz_install_label(4,target_disk)
+            primary = "Write disk"
+            if erase_disk:
+                title = tezz_install_label(5,target_disk)
+                primary = "Erase disk and install"
+            secondary = "Back"
+        if wizard == 10 || wizard == 11:
+            title = "Installing   /   Keep power on"
+            if erase_disk: title = "Replacing disk   /   Keep power on"
+            if restoring: title = "Repair   /   Keep power on"
+            line = tezz_install_label(0,target_disk)
+            detail = tezz_install_label(2,target_disk)
+            primary = ""
+            secondary = ""
+            exit_text = ""
+            if wizard == 11:
+                title = "Stopped   /   Check target"
+                if setup_result == 0: title = "Verified   /   Shut down to test"
+                exit_text = "Done"
+        if len(setup_error) > 0:
+            if typing: line = setup_error
+            else: detail = setup_error
+        tzgui.widgets.widget_set_text_copy(tree,maintenance[0],title)
+        tzgui.widgets.widget_set_text_copy(tree,maintenance[1],line)
+        tzgui.widgets.widget_set_text_copy(tree,maintenance[2],detail)
+        tzgui.widgets.widget_set_text(tree,maintenance[3],primary)
+        tzgui.widgets.widget_set_text(tree,maintenance[4],secondary)
+        tzgui.widgets.widget_set_text(tree,maintenance[5],exit_text)
+        tzgui.widgets.widget_set_visible(tree,maintenance[2],!typing)
+        tzgui.widgets.widget_set_visible(tree,setup_input.widget,typing)
+        tzgui.widgets.widget_set_visible(tree,maintenance[3],len(primary)>0)
+        tzgui.widgets.widget_set_visible(tree,maintenance[4],len(secondary)>0)
+        ret tzgui.widgets.widget_set_visible(tree,maintenance[5],len(exit_text)>0)
+
+fn setup_exit() -> int:
+    unsafe:
+        tezz_install_cancel()
+        wizard = 0
+        erase_disk = false
+        setup_error = ""
+        tzgui.retained_input.retained_input_set(&setup_input,"")
+        ret 0
+
+fn setup_click(tree:*TzWidgetTree,id:int) -> int:
+    unsafe:
+        text:[char;32]
+        first:bool = id == maintenance[3]
+        second:bool = id == maintenance[4]
+        setup_error = ""
+        if wizard == 10: ret 0
+        if !first && !second && id != maintenance[5]: ret 0
+        if wizard == 2:
+            if first: wizard = 3
+            else if second: setup_keyboard = 1-setup_keyboard
+            else: setup_region = (setup_region+1)%4
+        else if wizard == 12 && id == maintenance[5]:
+            erase_disk = false
+            wizard = 5
+        else if id == maintenance[5]: setup_exit()
+        else if wizard == 1:
+            restoring = second
+            wizard = 2
+            if restoring: wizard = 3
+        else if wizard == 3:
+            if second: ret compositor.toggle_net_popup(&desktop,true)
+            if !setup_battery() && tezz_install_count() > 0:
+                wizard = 4
+                if restoring: wizard = 5
+        else if wizard == 4:
+            if second: wizard = 3
+            else if tzgui.retained_input.retained_input_get(&setup_input,&text[0],32) >= 0:
+                if tezz_install_account((&text[0]) as str,setup_region,setup_keyboard) == 1: wizard = 5
+                else: setup_error = "Use a short name like alex"
+        else if wizard == 5:
+            if second && tezz_install_count() > 0: target_disk = (target_disk+1)%tezz_install_count()
+            if first:
+                erase_disk = false
+                if restoring:
+                    setup_gaps = tezz_install_plan(target_disk,0,1)
+                    if setup_gaps > 0: wizard = 6
+                    else: setup_error = tezz_install_label(2,target_disk)
+                else: wizard = 12
+        else if wizard == 12:
+            setup_gap = 0
+            erase_disk = second
+            mode:int = 0
+            if erase_disk: mode = 2
+            setup_gaps = tezz_install_plan(target_disk,0,mode)
+            if setup_gaps > 0: wizard = 6
+            else: setup_error = tezz_install_label(2,target_disk)
+        else if wizard == 6:
+            if first: wizard = 7
+            else if setup_gaps < 2:
+                wizard = 5
+                erase_disk = false
+            else:
+                setup_gap = (setup_gap+1)%setup_gaps
+                setup_gaps = tezz_install_plan(target_disk,setup_gap,0)
+                if setup_gaps <= 0:
+                    wizard = 5
+                    setup_error = tezz_install_label(2,target_disk)
+        else if wizard == 7 || wizard == 8:
+            if first: wizard += 1
+            else: wizard -= 1
+            if wizard == 9: tzgui.retained_input.retained_input_set(&setup_input,"")
+        else if wizard == 9:
+            if second: wizard = 8
+            else if setup_battery(): setup_error = "Connect AC before writing"
+            else if tzgui.retained_input.retained_input_get(&setup_input,&text[0],32) >= 0:
+                setup_result = tezz_install_begin((&text[0]) as str)
+                if setup_result == 0: setup_error = "Type the exact word above"
+                if setup_result == 1: wizard = 10
+                if setup_result < 0: wizard = 11
+        ret layout_system(tree)
+
+fn maintenance_text(tree:*TzWidgetTree) -> int:
+    unsafe:
+        if wizard != 0: ret setup_show(tree)
+        setup:bool = category == 4
+        title:str = "TEZZOS Update   /   Stable"
+        detail:str = tezz_update_status()
+        action:str = "Check for updates"
+        back:str = "Restore previous system"
+        if confirm_back: back = "Confirm rollback"
+        if update_phase == 1: detail = "Checking for releases"
+        if update_phase > 0: action = "Cancel"
+        if update_phase == 3: action = "Installing..."
+        if setup:
+            back = "Try / Install / Repair"
+            title = "TEZZOS Setup   /   0.1.37"
+            detail = "Keep files in /home across restarts"
+            action = "Finish USB setup"
+            if tezz_setup_readback_only() != 0: detail = "Power loss may lose recent saves"
+            if tezz_setup_ready() == 0:
+                action = "Retry USB detection"
+                if tezz_can_retry_setup() == 0: action = "Open TEZZOS Update"
+                detail = tezz_setup_status()
+                if tezz_restart_required() != 0: detail = "Restart with the USB connected"
+                if tezz_native_boot() != 0: detail = tezz_update_slot()
+            if tezz_update_action() != 0:
+                action = "Open TEZZOS Update"
+                detail = "Persistent USB installed"
+                if tezz_native_boot() != 0: detail = "SSD installed   /   Native A/B"
+                if tezz_update_action() == 3: detail = "Shut down before unplugging USB"
+        else if tezz_update_action() == 2:
+            detail = "Build has no release key"
+        install:str = "Download and install"
+        if tezz_update_action() == 0: install = "Open TEZZOS Setup"
+        if !setup && tezz_update_action() == 1 && !offered: install = "Check USB for TEZZOS.UPD"
+        if !setup && update_phase == 4:
+            title = "Verified USB update"
+            action = "Cancel"
+            install = "Install verified update"
+        if setup:
+            install = "Automatic updates   /   Off"
+            if tezz_update_auto() != 0: install = "Automatic updates   /   On"
+        if len(update_note) > 0: detail = update_note
+        tzgui.widgets.widget_set_text(tree,maintenance[4],install)
+        tzgui.widgets.widget_set_text(tree,maintenance[0],title)
+        tzgui.widgets.widget_set_text(tree,maintenance[1],tezz_update_slot())
+        tzgui.widgets.widget_set_text_copy(tree,maintenance[2],detail)
+        tzgui.widgets.widget_set_visible(tree,maintenance[3],tezz_restart_required() == 0)
+        tzgui.widgets.widget_set_text(tree,maintenance[3],action)
+        tzgui.widgets.widget_set_text(tree,maintenance[5],back)
+        tzgui.widgets.widget_set_visible(tree,maintenance[4],tezz_restart_required() == 0 && ((category == 5 && (update_phase == 4 || (update_phase == 0 && tezz_update_action() <= 1))) || (setup && update_phase == 0 && tezz_update_action() == 1)))
+        ret tzgui.widgets.widget_set_visible(tree,maintenance[5],update_phase == 0 && (setup || tezz_can_rollback() != 0))
+
+fn maintenance_click(tree:*TzWidgetTree,id:int) -> int:
+    unsafe:
+        update_note = ""
+        if wizard != 0: ret setup_click(tree,id)
+        if category == 4 && id == maintenance[5] && update_phase == 0:
+            wizard = 1
+            target_disk = 0
+            setup_region = desktop.region
+            setup_keyboard = 0
+            ret layout_system(tree)
+        if id != maintenance[5]: confirm_back = false
+        if category == 4:
+            if tezz_setup_ready() == 0:
+                if tezz_can_retry_setup() == 0: category = 5
+                else if tezz_retry_setup() != 0:
+                    tzgui.widgets.widget_set_text(&window.tree,subtitle_id,"TEZZFS   /   Save notes to keep them")
+                    if !note_pending && !note_blocked: set_status(&window,"USB attached",0x8CE6CD)
+                    compositor.desktop_invalidate(&desktop)
+            else if id == maintenance[4]:
+                if tezz_update_toggle() == 0: update_note = "Could not save update choice"
+                else if tezz_update_auto() != 0: update_note = "Installs on your next restart"
+            else if tezz_update_action() != 0: category = 5
+            else if tezz_storage() != 1: update_note = "No writable home mounted"
+            // Include preferences in the verified snapshot before enrolling
+            // the stick. No second, unchecked commit after Setup succeeds.
+            else if write_preferences() != 1: update_note = "Could not save settings"
+            else if files.tezz_fs_sync() != 0: update_note = tezz_fs_issue()
+            else if tezz_setup() < 0: update_note = tezz_setup_status()
+            else:
+                tzgui.widgets.widget_set_text(&window.tree,subtitle_id,"TEZZFS   /   Saved notes survive a restart")
+                compositor.desktop_invalidate(&desktop)
+                category = 5
+        else if update_phase == 4:
+            update_phase = 0
+            if id == maintenance[4]:
+                if tezz_update_approve() == 1: update_phase = 3
+            else:
+                tezz_update_cancel()
+                update_note = "USB update cancelled"
+        else if update_phase != 0:
+            auto_fetch = false
+            if update_phase != 3:
+                bare_http.stop()
+                tezz_update_cancel()
+                update_phase = 0
+        else if tezz_update_action() == 0 && id == maintenance[4]: category = 4
+        else if id == maintenance[5]:
+            if confirm_back:
+                tezz_rollback()
+                offered = false
+                confirm_back = false
+            else: confirm_back = true
+        else if bare_http.busy(): update_note = "Wait for the browser"
+        else if id == maintenance[4] && !offered && tezz_update_action() == 1:
+            auto_fetch = false
+            found:int = tezz_usb_package()
+            if found == 1: update_phase = 4
+            else if found == 0: update_note = "No TEZZOS.UPD at drive root"
+            else if found == -1: update_note = "Attach one additional USB drive"
+            else if found == -2: update_note = "Use FAT16 or FAT32"
+            else if found == -5: update_note = "Incorrect package size"
+            else if found != -6: update_note = "Unable to read USB package"
+        else if tezz_restart_required() == 0:
+            url:str = "https://updates.tezzcorp.com/tezzos/v1/latest/stable.json"
+            retry_at = 0
+            retry_count = 0
+            update_phase = 1
+            auto_fetch = false
+            if id == maintenance[4] && offered:
+                update_phase = 0
+                if tezz_update_begin() == 1:
+                    update_phase = 2
+                    url = tezz_update_url()
+            offered = false
+            if update_phase != 0 && bare_http.get(url,tezz_desktop_micros()/1000) < 0:
+                update_phase = 0
+                tezz_update_cancel()
+                update_note = "Check network and system clock"
+        ret layout_system(tree)
+
+fn maintenance_tick(now:int) -> int:
+    if update_phase == 4: ret 0
+    unsafe:
+        if update_phase == 3:
+            if tezz_update_step() == 0: update_phase = 0
+        else:
+            if retry_at != 0:
+                if now < retry_at: ret 0
+                retry_at = 0
+                update_note = ""
+                retry_url:str = "https://updates.tezzcorp.com/tezzos/v1/latest/stable.json"
+                if update_phase == 2: retry_url = tezz_update_url()
+                if bare_http.get(retry_url,now) >= 0: ret 0
+            bare_http.poll(now)
+            if bare_http.busy(): ret 0
+            http_code:int = bare_http.status_code()
+            if !bare_http.verified_https() || http_code != 200:
+                if retry_count < 2 && (http_code == 0 || http_code == 408 || http_code == 429 || http_code >= 500):
+                    bare_http.stop()
+                    retry_count += 1
+                    retry_at = now + 1000 * retry_count
+                    update_note = "Network interrupted. Retrying..."
+                    if category >= 4: maintenance_text(&system_view.tree)
+                    ret 0
+                update_note = "HTTPS request failed"
+                tezz_update_cancel()
+                update_phase = 0
+            else if update_phase == 1:
+                retry_count = 0
+                offered = tezz_update_offer(bare_http.data(),bare_http.size()) == 1
+                update_phase = 0
+                if auto_fetch && offered:
+                    offered = false
+                    if tezz_update_begin() == 1: update_phase = 2
+            else:
+                retry_count = 0
+                result:int = tezz_update_chunk(bare_http.data(),bare_http.size())
+                if result == 2: update_phase = 3
+                else if result == 0: update_phase = 0
+            bare_http.stop()
+            if update_phase == 2 && bare_http.get(tezz_update_url(),now) < 0:
+                tezz_update_cancel()
+                update_note = "Download failed"
+                update_phase = 0
+        if category >= 4: maintenance_text(&system_view.tree)
+        ret 0
+
 fn mount_system(tree:*TzWidgetTree) -> int:
     unsafe:
         width:int = tree[0].width - 32
         if tzgui.tree.tree_set_clear_color(tree,0x1B2D3F) < 0: ret -1
         system_labels[0] = label(tree,"Settings",16,12,width,26,20,0xF2F7FC)
         system_labels[1] = label(tree,"Session preferences",16,42,width,18,12,0xBACBDC)
-        system_labels[2] = small_button(tree,21,"Wallpaper   /   Waves",16,66,width,31,false)
+        system_labels[2] = small_button(tree,21,"Wallpaper   /   Dusk",16,66,width,31,false)
         system_labels[3] = small_button(tree,22,"Activity light   /   On",16,103,width,31,false)
         system_labels[4] = small_button(tree,23,"Network connections",16,177,width,31,true)
         system_labels[5] = small_button(tree,24,"Drag windows   /   Outline",16,140,width,31,false)
@@ -442,17 +948,37 @@ fn mount_system(tree:*TzWidgetTree) -> int:
         category = 0
         tabs[0] = small_button(tree,31,"Desktop",16,60,120,34,false)
         tabs[1] = small_button(tree,32,"Date & time",16,102,120,34,false)
-        tabs[2] = small_button(tree,33,"Display",16,144,120,34,false)
+        tabs[2] = small_button(tree,33,"Display / WAV",16,144,120,34,false)
         tabs[3] = small_button(tree,34,"Devices",16,186,120,34,false)
-        controls[0] = label(tree,"Screen dimming   /   Session",160,56,300,24,14,0x8CE6CD)
+        tabs[4] = small_button(tree,41,"Setup",16,228,120,34,false)
+        tabs[5] = small_button(tree,42,"Update",16,270,120,34,false)
+        setup_input = TzRetainedInput{}
+        field:TzWidgetSpec = TzWidgetSpec{visible:1,x:160,y:118,w:290,h:32}
+        opts:TzRetainedInputOptions = TzRetainedInputOptions{placeholder:"Type here",name:"Setup",limit:16,clipboard:hooks()}
+        if tzgui.retained_input.retained_input_mount(tree,65,&field,&setup_input,&opts) <= 0: ret -1
+        style:TzWidgetStyle = TzWidgetStyle{bg:0x0F1A26,fg:0xEAF3FC,border_color:0x406077,border_width:1,radius:6,font_size:13,focus_color:0x7FE2CA}
+        if tzgui.layout.widget_set_style(tree,setup_input.widget,&style) < 0: ret -1
+        maintenance[0] = label(tree,"TEZZOS Setup",160,54,290,22,16,0x8CE6CD)
+        maintenance[1] = label(tree,"",160,86,290,22,13,0xF2F7FC)
+        maintenance[2] = label(tree,"",160,118,290,22,12,0xBACBDC)
+        maintenance[3] = small_button(tree,43,"Finish USB setup",160,150,290,30,true)
+        maintenance[4] = small_button(tree,44,"Download and install",160,182,290,30,true)
+        maintenance[5] = small_button(tree,45,"Restore previous system",160,214,290,30,false)
+        controls[0] = label(tree,"Screen dimming",160,56,300,24,14,0x8CE6CD)
         controls[1] = small_button(tree,35,"Full brightness",160,88,300,34,false)
         controls[2] = small_button(tree,36,"Dim to 70%",160,130,300,34,false)
         controls[3] = small_button(tree,37,"Dim to 40%",160,172,300,34,false)
-        controls[4] = small_button(tree,38,"USB and Bluetooth in Files",160,96,300,34,false)
-        controls[5] = small_button(tree,39,"Test PC speaker",160,138,300,34,false)
+        controls[4] = small_button(tree,38,"Hardware manager in Files",160,96,300,34,false)
+        controls[5] = small_button(tree,39,"Test HD Audio",160,138,300,34,false)
+        controls[6] = small_button(tree,46,"Scan Bluetooth LE",160,180,300,34,false)
+        controls[7] = small_button(tree,47,"Take and save photo",160,222,300,34,false)
+        controls[8] = label(tree,tezz_volume_label(),160,216,300,24,14,0x8CE6CD)
+        controls[9] = small_button(tree,48,"Quieter",160,258,135,34,false)
+        controls[10] = small_button(tree,49,"Louder",310,258,135,34,false)
         i = 0
         while i < len(controls):
-            if controls[i] <= 0 || (i < 4 && tabs[i] <= 0): ret -1
+            if controls[i] <= 0: ret -1
+            if i < len(tabs) && (tabs[i] <= 0 || maintenance[i] <= 0): ret -1
             i += 1
         if clock_controls(tree) < 0: ret -1
         ret layout_system(tree)
@@ -460,23 +986,35 @@ fn mount_system(tree:*TzWidgetTree) -> int:
 fn layout_system(tree:*TzWidgetTree) -> int:
     unsafe:
         fixed_metrics(tree)
-        left:int = 154
-        col:int = _min(480,tree[0].width-left-16)
+        left:int = _min(226,_max(154,tree[0].width/5))
+        col:int = tree[0].width-left-16
         row:int = _min(44,_max(30,(tree[0].height-78)/6))
         i:int = 0
-        while i < 4:
+        while i < len(tabs):
+            tzgui.widgets.widget_set_visible(tree,maintenance[i],category >= 4)
+            tzgui.layout.widget_update_bounds(tree,maintenance[i],left,54+i*row,col,row-5)
             shade:int = 0x26384B
             if i == category: shade = 0x126578
             tzgui.widgets.widget_set_colors(tree,tabs[i],shade,0xF2F7FC)
-            tzgui.layout.widget_update_bounds(tree,tabs[i],14,54+i*row,124,row-5)
+            tzgui.layout.widget_update_bounds(tree,tabs[i],14,54+i*row,left-30,row-5)
             i += 1
+        tzgui.widgets.widget_set_visible(tree,setup_input.widget,false)
+        tzgui.layout.widget_update_bounds(tree,setup_input.widget,left,54+2*row,col,row-5)
+        if category >= 4: maintenance_text(tree)
         i = 0
+        tzgui.widgets.widget_set_text_copy(tree,controls[8],tezz_volume_label())
         while i < len(controls):
-            show:bool = (category == 2 && i < 4) || (category == 3 && i >= 4)
+            show:bool = (category == 2 && (i < 4 || i >= 8)) || (category == 3 && i >= 4 && i < 8)
             tzgui.widgets.widget_set_visible(tree,controls[i],show)
             y:int = 54+i*row
             if i >= 4: y = 54+(i-4)*row
-            tzgui.layout.widget_update_bounds(tree,controls[i],left,y,col,row-5)
+            x:int = left
+            width:int = col
+            if i >= 9:
+                y = 54+5*row
+                width = (col-8)/2
+                if i == 10: x += width+8
+            tzgui.layout.widget_update_bounds(tree,controls[i],x,y,width,row-5)
             i += 1
         i = 0
         while i < len(system_labels):
@@ -506,7 +1044,8 @@ fn layout_system(tree:*TzWidgetTree) -> int:
                 w -= 118
             if i >= 11 && i <= 14:
                 y = 78+3*row
-                if i == 12 || i == 14: y += row
+                if i == 12: y += row
+                if i >= 13: y = 54+(i-9)*row
             if tzgui.layout.widget_update_bounds(tree,system_labels[i],x,y,w,h) < 0: ret -1
             i += 1
         ret 0
@@ -528,10 +1067,21 @@ fn refresh_files(view:*TzAppWindow) -> int:
         rows:int = file_rows(tree[0].height)
         visible:int = preview_rows(tree[0].height)
         fm_scroll = _max(0,_min(fm_scroll,count-rows))
-        if tzgui.widgets.widget_set_text_copy(tree,fm_path_id,files.path()) < 0: ret -1
+        heading:str = files.path()
+        if files.viewing_devices(): heading = "Hardware manager    /    Home returns to files"
+        if tzgui.widgets.widget_set_text_copy(tree,fm_path_id,heading) < 0: ret -1
         status:str = files.status()
         if confirm_delete >= 0: status = "Delete again to confirm"
         if tzgui.widgets.widget_set_text_copy(tree,fm_status_id,status) < 0: ret -1
+        action:str = "Edit"
+        save_action:str = "Save as"
+        if files.wave_selected():
+            action = "Play"
+            save_action = "Stop"
+        if tzgui.widgets.widget_set_text_copy(tree,fm_tools[5],save_action) < 0: ret -1
+        if files.app_action() == 1: action = "Install"
+        if files.app_action() == 6: action = "Run"
+        if tzgui.widgets.widget_set_text_copy(tree,fm_tools[4],action) < 0: ret -1
         sel:int = files.selected()
         i:int = 0
         while i < len(fm_row_ids):
@@ -691,11 +1241,20 @@ fn activate_files(view:*TzAppWindow, id:int) -> int:
             fm_scroll = 0
             preview_scroll = 0
             ret refresh_files(view)
-        if id == fm_tools[6]:
+        if id == fm_tools[6] || (id == fm_refresh_id && files.viewing_devices()):
+            fm_scroll = 0
             preview_scroll = 0
             files.devices()
             ret refresh_files(view)
+        if files.wave_selected() && (id == fm_tools[4] || id == fm_tools[5]):
+            if id == fm_tools[5]: files._error(tezz_desktop_stop())
+            else: files._error(tezz_desktop_play(files.selected_path()))
+            ret refresh_files(view)
         if id == fm_tools[4]:
+            if files.app_action() != 0:
+                preview_scroll = 0
+                files.app_open()
+                ret refresh_files(view)
             target:str = files.selected_path()
             if note_pending: files._error("Save Notes first")
             else if len(target) == 0: files._error("Select a file first")
@@ -805,7 +1364,15 @@ fn refresh_browser(view:*TzAppWindow) -> int:
             i += 1
         ret 0
 
+extern fn tezz_web_script(p:*u8,n:int,out:*u8,cap:int) -> int
+extern fn tezz_web_rgb(p:*u8,n:int) -> int
+fn script_engine(p:*u8,n:int,out:*u8,cap:int) -> int:
+    ret tezz_web_script(p,n,out,cap)
+fn color_engine(p:*u8,n:int) -> int:
+    ret tezz_web_rgb(p,n)
+
 fn mount_browser(tree:*TzWidgetTree) -> int:
+    browser.engines(script_engine,color_engine)
     unsafe:
         w:int = tree[0].width
         h:int = tree[0].height
@@ -813,7 +1380,7 @@ fn mount_browser(tree:*TzWidgetTree) -> int:
         panel:TzWidgetSpec = TzWidgetSpec{kind:tzgui.state._get_TZ_WIDGET_PANEL(),visible:1,x:0,y:0,w:w,h:h,bg:0x162433}
         br_panel_id = tzgui.tree.widget_add(tree,&panel)
         if br_panel_id <= 0: ret -1
-        br_hint_id = label(tree,"TEZZ Web    /    Ctrl+L  Address      Alt+Left / Right  History",14,10,w - 28,18,12,0xBACBDC)
+        br_hint_id = label(tree,"Ctrl+L Address    Ctrl+S Save    Alt+Left / Right History",14,10,w - 28,18,12,0xBACBDC)
         if br_hint_id <= 0: ret -1
         uw:int = _max(140, w - 246)
         uspec:TzWidgetSpec = TzWidgetSpec{visible:1,x:14,y:34,w:uw,h:34}
@@ -826,7 +1393,7 @@ fn mount_browser(tree:*TzWidgetTree) -> int:
         br_go_id = small_button(tree,2,"Go",bx,34,68,34,true)
         br_pgup_id = small_button(tree,3,"PgUp",bx + 74,34,66,34,false)
         br_pgdn_id = small_button(tree,4,"PgDn",bx + 146,34,w - bx - 160,34,false)
-        br_status_id = label(tree,"Enter an https:// or http:// URL and press Go",14,74,w - 28,20,12,0x8CE6CD)
+        br_status_id = label(tree,"Enter a site name or URL and press Go",14,74,w - 28,20,12,0x8CE6CD)
         if br_go_id <= 0 || br_pgup_id <= 0 || br_pgdn_id <= 0 || br_status_id <= 0: ret -1
         ph:int = _max(120, h - 108)
         pspec:TzWidgetSpec = TzWidgetSpec{kind:tzgui.state._get_TZ_WIDGET_PANEL(),visible:1,x:14,y:98,w:w - 28,h:ph,bg:0x0F1A26}
@@ -840,7 +1407,8 @@ fn mount_browser(tree:*TzWidgetTree) -> int:
             if lid <= 0: ret -1
             br_lines[i] = lid
             i += 1
-        ret 0
+        browser.render(w)
+        ret refresh_browser(&browser_view)
 
 fn arrange_browser(view:*TzAppWindow, resized:bool) -> int:
     if !resized: ret 0
@@ -868,11 +1436,12 @@ fn arrange_browser(view:*TzAppWindow, resized:bool) -> int:
 
 fn activate_browser(view:*TzAppWindow, id:int) -> int:
     unsafe:
+        if update_phase != 0: ret 0
         if id == br_go_id || id == br_url_input.widget:
             url:[char;256]
             if tzgui.retained_input.retained_input_get(&br_url_input,&url[0],256) < 0: ret -1
             if bare_http.busy(): bare_http.stop()
-            else: browser.navigate((&url[0]) as str,tezz_desktop_micros()/1000)
+            else: browser.visit((&url[0]) as str,tezz_desktop_micros()/1000)
             br_scroll = 0
             ret refresh_browser(view)
         if id == br_pgup_id:
@@ -888,24 +1457,43 @@ fn settings_action(view:*TzAppWindow,id:int) -> int:
         t:int = 0
         while t < len(tabs):
             if id == tabs[t]:
+                if wizard == 10: ret 0
+                if wizard != 0: setup_exit()
                 category = t
+                confirm_back = false
+                update_note = ""
                 ret layout_system(&view[0].tree)
             t += 1
-        if id == controls[1]: ret tezz_dim(100)
-        if id == controls[2]: ret tezz_dim(70)
-        if id == controls[3]: ret tezz_dim(40)
+        if category >= 4 && (id == maintenance[3] || id == maintenance[4] || id == maintenance[5]): ret maintenance_click(&view[0].tree,id)
+        if id == controls[1] || id == controls[2] || id == controls[3]:
+            selected:int = 0
+            if id == controls[2]: selected = 1
+            if id == controls[3]: selected = 2
+            if tezz_dim(100-selected*30) < 0: ret 0
+            dim_level = selected
+            ret save_preferences(&view[0].tree)
+        if id == controls[9] || id == controls[10]:
+            delta:int = 5
+            if id == controls[9]: delta = -5
+            tezz_desktop_volume(_max(0,_min(100,tezz_desktop_volume(-1)+delta)))
+            tzgui.widgets.widget_set_text_copy(&view[0].tree,controls[8],tezz_volume_label())
+            ret save_preferences(&view[0].tree)
         if id == controls[4]:
+            fm_scroll = 0
             files.devices()
             preview_scroll = 0
             refresh_files(&files_view)
             fm_was_open = true
             ret compositor._focus(&desktop,3)
+        if id == controls[6]:
+            ret tzgui.widgets.widget_set_text_copy(&view[0].tree,system_labels[1],tezz_desktop_ble())
+        if id == controls[7]:
+            ret tzgui.widgets.widget_set_text_copy(&view[0].tree,system_labels[1],tezz_desktop_photo())
         if id == controls[5]:
-            if tezz_tone() < 0: ret tzgui.widgets.widget_set_text(&view[0].tree,system_labels[1],"PC speaker busy or unavailable")
-            ret tzgui.widgets.widget_set_text(&view[0].tree,system_labels[1],"Tone requested   /   PC speaker only")
+            ret tzgui.widgets.widget_set_text(&view[0].tree,system_labels[1],tezz_desktop_sound())
         if id == system_labels[2]:
             desktop.simple_wall = !desktop.simple_wall
-            caption:str = "Wallpaper   /   Waves"
+            caption:str = "Wallpaper   /   Dusk"
             if desktop.simple_wall: caption = "Wallpaper   /   Solid"
             tzgui.widgets.widget_set_text(&view[0].tree,id,caption)
             compositor.desktop_invalidate(&desktop)
@@ -935,7 +1523,7 @@ fn _handle(input:*GuiEvent,now:int) -> int:
         if desktop.net_popup || desktop.menu != 0 || desktop.drag >= 0: ret compositor.desktop_input(&desktop,input)
         active:int = desktop.active
         e:GuiEvent = input[0]
-        if active == 4 && e.kind == TZ_EVENT_BUTTON && e.key == 1 && (e.buttons&1) != 0 && !bare_http.busy():
+        if active == 4 && update_phase == 0 && e.kind == TZ_EVENT_BUTTON && e.key == 1 && (e.buttons&1) != 0 && !bare_http.busy():
             page:TzRect = desktop.views[4].bounds
             yy:int = e.y-page.y-106
             if yy >= 0 && yy/23 < browser_rows(page.h) && yy%23 < 20 && e.x >= page.x+24 && e.x < page.x+page.w-24:
@@ -944,6 +1532,20 @@ fn _handle(input:*GuiEvent,now:int) -> int:
                     tzgui.retained_input.retained_input_set(&br_url_input,link)
                     browser.navigate(link,now)
                     br_scroll = 0
+                    ret 0
+        if active == 0 && (e.kind == TZ_EVENT_SCROLL || (e.kind == TZ_EVENT_BUTTON && e.key == 1 && (e.buttons&1) != 0)):
+            area:TzRect = desktop.views[0].bounds
+            y:int = e.y-area.y-74
+            if e.x >= area.x+12 && e.x < area.x+area.w-12 && y >= 0 && y < note_rows(area.h)*27:
+                delta:int = note_top+y/27-document.row()
+                if e.kind == TZ_EVENT_SCROLL:
+                    delta = 1
+                    if e.data > 0: delta = -1
+                if delta != 0 && !note_blocked:
+                    if !commit_line(0): ret set_status(&window,"Cannot move. Document limit reached.",0xFFD0B4)
+                    if document.jump(delta):
+                        if display_line() < 0: ret -1
+                        tzgui.app.app_focus(&window,editor.widget)
                     ret 0
         if active == 0 && e.kind == TZ_EVENT_KEY && window.tree.focus_id == editor.widget && e.mods == 0:
             op:int = 0
@@ -955,12 +1557,12 @@ fn _handle(input:*GuiEvent,now:int) -> int:
                 b:int = 0
                 if tzgui.retained_input.retained_input_selection(&editor,&a,&b) >= 0 && a == 0 && b == 0: op = 4
             if op != 0:
-                if !commit_line(op): ret set_status(&window,"Cannot edit. Limit 511 bytes per line, 4096 total.",0xFFD0B4)
+                if !commit_line(op): ret set_status(&window,"Cannot edit. Limit 511 bytes per line, 65536 total.",0xFFD0B4)
                 ret 0
         if active >= 0 && e.kind == TZ_EVENT_SCROLL:
             box:TzRect = desktop.views[active].bounds
             if e.x >= box.x && e.y >= box.y && e.x < box.x+box.w && e.y < box.y+box.h:
-                if active == 4:
+                if active == 4 && update_phase == 0:
                     br_scroll -= e.data/40
                     ret refresh_browser(&browser_view)
                 if active == 3:
@@ -969,9 +1571,26 @@ fn _handle(input:*GuiEvent,now:int) -> int:
                     else: fm_scroll = _max(0,_min(files.count()-file_rows(box.h),fm_scroll-e.data/40))
                     ret refresh_files(&files_view)
         if e.kind == TZ_EVENT_KEY:
-            if active == 0 && (e.mods&2) != 0 && e.key == 83: ret activate(&window,save_id)
+            if e.key == 118 && e.mods == 0:
+                category = 4
+                update_note = ""
+                confirm_back = false
+                layout_system(&system_view.tree)
+                ret compositor._focus(&desktop,1)
+            if active == 0 && e.key == 13 && window.tree.focus_id == note_find.widget: ret activate(&window,next_id)
+            if active == 0 && (e.mods&2) != 0:
+                if e.key == 70: ret tzgui.app.app_focus(&window,note_find.widget)
+                if e.key == 78: ret activate(&window,new_note_id)
+                if e.key == 79: ret activate(&window,close_id)
+                if e.key == 83 && (e.mods&1) != 0: ret activate(&window,save_as_id)
+                if e.key == 83: ret activate(&window,save_id)
             if active == 3 && e.key == 13 && files_view.tree.focus_id == fm_name_input.widget: ret activate_files(&files_view,fm_newfile_id)
-            if active == 4:
+            if active == 4 && update_phase == 0:
+                if (e.mods&2) != 0 && e.key == 83:
+                    saved:str = "Load a successful page before saving"
+                    if bare_http.status_code() >= 200 && bare_http.status_code() < 300:
+                        saved = files.download(bare_http.data(),bare_http.size(),bare_http.is_html())
+                    ret tzgui.widgets.widget_set_text_copy(&browser_view.tree,br_status_id,saved)
                 if e.key == 27 && bare_http.busy():
                     bare_http.stop()
                     ret 0
@@ -980,7 +1599,7 @@ fn _handle(input:*GuiEvent,now:int) -> int:
                     tzgui.app.app_focus(&browser_view,br_url_input.widget)
                     tzgui.retained_input.retained_input_select(&br_url_input,0,tzgui.retained_input.retained_input_get(&br_url_input,0 as *char,0))
                     ret 0
-                if (e.mods&4) != 0 && (e.key == 37 || e.key == 39):
+                if e.mods == 4 && (e.key == 37 || e.key == 39):
                     delta:int = 1
                     if e.key == 37: delta = -1
                     if browser.move(delta,now) != 0:
@@ -989,7 +1608,14 @@ fn _handle(input:*GuiEvent,now:int) -> int:
                     ret 0
                 if e.key == 33: ret activate_browser(&browser_view,br_pgup_id)
                 if e.key == 34: ret activate_browser(&browser_view,br_pgdn_id)
-        ret compositor.desktop_input(&desktop,input)
+        result:int = compositor.desktop_input(&desktop,input)
+        shortcut:int = compositor.take_shortcut()
+        if result < 0 || shortcut < 0: ret result
+        fm_scroll = _max(0,files.open_shortcut(shortcut))
+        preview_scroll = 0
+        confirm_delete = -1
+        fm_was_open = true
+        ret refresh_files(&files_view)
 
 // Compare the front window with its old pixels in RAM. Skip unchanged rows
 // before compositing or touching the (often uncached) physical framebuffer.
@@ -1084,10 +1710,12 @@ fn present() -> int:
 
 fn main() -> int:
     unsafe:
+        button_count = 0
         app = TzApp{}
         window = TzAppWindow{}
         system_view = TzAppWindow{}
         editor = TzRetainedInput{}
+        note_find = TzRetainedInput{}
         files_view = TzAppWindow{}
         browser_view = TzAppWindow{}
         fm_name_input = TzRetainedInput{}
@@ -1100,24 +1728,24 @@ fn main() -> int:
         defer compositor.desktop_release(&desktop)
         if tzgui.app.app_set_clock(&app,tezz_desktop_micros()) != 0: ret 2
         defer tzgui.app.app_deinit(&app)
-        notes_width:int = frame._tz_min(surface.width,584)
-        notes_height:int = frame._tz_min(216,surface.height - 72)
+        notes_width:int = frame._tz_min(surface.width-32,730)
+        notes_height:int = frame._tz_min(448,surface.height - 96)
         notes_y:int = frame._tz_max(28,(surface.height - notes_height) / 2)
-        notes_y = frame._tz_min(notes_y,surface.height - 44 - notes_height)
+        notes_y = frame._tz_min(notes_y,surface.height - 68 - notes_height)
         notes:TzRect = TzRect{x:(surface.width - notes_width) / 2,y:notes_y,w:notes_width,h:notes_height}
         info_width:int = frame._tz_min(surface.width,520)
-        info_x:int = frame._tz_min(surface.width - info_width,notes.x + 112)
-        info_y:int = frame._tz_min(_max(28,surface.height - 394),notes.y + 42)
-        info:TzRect = TzRect{x:info_x,y:info_y,w:info_width,h:_min(350,surface.height-72)}
+        info_x:int = frame._tz_min(surface.width - info_width,(surface.width-584)/2+112)
+        info_y:int = frame._tz_min(_max(28,surface.height - 418),(surface.height-216)/2+42)
+        info:TzRect = TzRect{x:info_x,y:info_y,w:info_width,h:_min(350,surface.height-96)}
         if compositor.desktop_attach(&desktop,&app,&window,0,notes,"Notes",true) != 0: ret 3
         if compositor.desktop_attach(&desktop,&app,&system_view,1,info,"Settings",false) != 0: ret 3
         if compositor.attach_terminal(&desktop) < 0: ret 3
         fm_w:int = frame._tz_min(surface.width - 32, 660)
-        fm_h:int = frame._tz_min(surface.height - 72, 420)
-        fm_rect:TzRect = TzRect{x:(surface.width - fm_w) / 2,y:_max(28,(surface.height - 44 - fm_h) / 2),w:fm_w,h:fm_h}
+        fm_h:int = frame._tz_min(surface.height - 96, 420)
+        fm_rect:TzRect = TzRect{x:(surface.width - fm_w) / 2,y:_max(28,(surface.height - 68 - fm_h) / 2),w:fm_w,h:fm_h}
         br_w:int = frame._tz_min(surface.width - 24, 720)
-        br_h:int = frame._tz_min(surface.height - 72, 440)
-        br_rect:TzRect = TzRect{x:(surface.width - br_w) / 2,y:_max(28,(surface.height - 44 - br_h) / 2),w:br_w,h:br_h}
+        br_h:int = frame._tz_min(surface.height - 96, 440)
+        br_rect:TzRect = TzRect{x:(surface.width - br_w) / 2,y:_max(28,(surface.height - 68 - br_h) / 2),w:br_w,h:br_h}
         if compositor.desktop_attach(&desktop,&app,&files_view,3,fm_rect,"Files",false) != 0: ret 3
         if compositor.desktop_attach(&desktop,&app,&browser_view,4,br_rect,"Browser",false) != 0: ret 3
         if mount(&window.tree) < 0: ret 4
@@ -1135,6 +1763,7 @@ fn main() -> int:
         if tzgui.app.app_focus(&window,editor.widget) < 0: ret 5
         if tzgui.app.app_timer(&window,0,120,0,ready,0 as *char,0 as fn(*char)->int) <= 0: ret 6
         desktop.views[4].focus = br_url_input.widget
+        boot_checked:bool = false
         settings_visible:bool = false
         next_step:int = 0
         network_due:int = tezz_desktop_micros()+250000
@@ -1156,9 +1785,26 @@ fn main() -> int:
                 handled += 1
                 if handled%8 == 0 && tezz_desktop_micros()-now >= 3000: break
             now = tezz_desktop_micros()
-            changed:int = browser.tick(now/1000,browser_view.tree.width)
+            if wizard == 0 && update_phase == 0 && now/1000 >= auto_due && !offered && !confirm_back && tezz_update_auto() != 0 && tezz_update_action() == 1 && bare_net.info(0) == 3 && !bare_http.busy() && !desktop.views[4].visible:
+                auto_due = now/1000+86400000
+                retry_at = 0
+                retry_count = 0
+                auto_fetch = true
+                update_note = ""
+                if bare_http.get("https://updates.tezzcorp.com/tezzos/v1/latest/stable.json",now/1000) >= 0: update_phase = 1
+                else: update_note = "Automatic check failed"
+            changed:int = 0
+            if wizard == 10:
+                setup_result = tezz_install_step(setup_battery() as int)
+                if setup_result <= 0: wizard = 11
+                setup_show(&system_view.tree)
+                compositor.desktop_invalidate(&desktop)
+            if update_phase != 0: maintenance_tick(now/1000)
+            else: changed = browser.tick(now/1000,browser_view.tree.width)
             if changed != 0:
                 if refresh_browser(&browser_view) < 0: ret 13
+                if bare_http.success():
+                    tzgui.retained_input.retained_input_set(&br_url_input,bare_http.address())
                 if bare_http.verified_https():
                     compositor.tezz_network_log("HTTPS response complete")
                 else if bare_http.success():
@@ -1187,6 +1833,9 @@ fn main() -> int:
                 next_step = 0
             settings_visible = desktop.views[1].visible
             if present() != 0: ret 11
+            if !boot_checked:
+                tezz_update_boot()
+                boot_checked = true
             // Commit input and paint before taking one network service turn.
             if now >= network_due: compositor.service_network(tezz_desktop_micros()/1000)
             if handled == 0 && now < next_step: tezz_desktop_wait(1)

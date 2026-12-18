@@ -1,0 +1,9 @@
+{
+  "schema": 1,
+  "product": "tezzos",
+  "channel": "canary",
+  "architecture": "x86_64",
+  "state": "no_release",
+  "install_enabled": false,
+  "release": null
+}

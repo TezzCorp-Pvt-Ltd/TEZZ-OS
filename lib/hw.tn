@@ -193,7 +193,124 @@ fn _pad_spaces(s:str, width:int) -> int:
       len = len + 1
   ret 0
 
+static let inventory:str = ""
+
+fn set_disks(text:str) -> int:
+  inventory = text
+  ret 0
+
+fn disk_summary() -> str:
+  if len(inventory) == 0: ret "No firmware disk report\n"
+  ret inventory
+
+extern fn tezz_boot_usb_status() -> str
+
+extern fn tezz_sata_info(drive:int,field:int,entry:int) -> int
+extern fn tezz_sata_text(drive:int,field:int) -> str
+
+extern fn tezz_ahci_stat(field:int) -> int
+
+fn print_sata() -> int:
+  disks:int = tezz_sata_info(-1,0,0)
+  vga.print("Native AHCI disks: ")
+  vga.print_int(disks)
+  vga.print("\n")
+  d:int = 0
+  while d < disks:
+    controller:int = tezz_sata_info(d,0,0)
+    vga.print_hex(controller & 65535,4)
+    vga.print(":")
+    vga.print_hex(controller >> 16,4)
+    vga.print(" port ")
+    vga.print_int(tezz_sata_info(d,1,0))
+    if tezz_sata_info(d,4,0) == 1: vga.print(" SSD ")
+    else: vga.print(" SATA ")
+    vga.print(tezz_sata_text(d,0))
+    vga.print("  ")
+    vga.print_int(tezz_sata_info(d,3,0))
+    vga.print(" MiB  logical bytes ")
+    vga.print_int(tezz_sata_info(d,2,0))
+    vga.print("\n  ")
+    vga.print(tezz_sata_text(d,1))
+    if tezz_sata_info(d,6,0) != 0: vga.print("  selected for /home")
+    else: vga.print("  inventory only")
+    vga.print("\n")
+    if tezz_sata_info(d,10,0) != 0:
+      vga.print("  Protective MBR start ")
+      vga.print_int(tezz_sata_info(d,11,0))
+      vga.print("  sectors ")
+      vga.print_int(tezz_sata_info(d,12,0))
+      vga.print("  expected 1 / ")
+      vga.print_int(tezz_sata_info(d,13,0))
+      vga.print("\n")
+    i:int = 0
+    while i < tezz_sata_info(d,5,0):
+      vga.print("  partition ")
+      vga.print_int(tezz_sata_info(d,7,i))
+      vga.print("  LBA ")
+      vga.print_int(tezz_sata_info(d,8,i))
+      vga.print("  sectors ")
+      vga.print_int(tezz_sata_info(d,9,i))
+      vga.print("\n")
+      i += 1
+    d += 1
+  if disks > 0:
+    vga.print("AHCI sectors read / written ")
+    vga.print_int(tezz_ahci_stat(0))
+    vga.print(" / ")
+    vga.print_int(tezz_ahci_stat(1))
+    vga.print("  Flushes ")
+    vga.print_int(tezz_ahci_stat(2))
+    vga.print("  Command errors ")
+    vga.print_int(tezz_ahci_stat(3))
+    vga.print("\n")
+  issue:str = tezz_sata_text(-1,0)
+  if len(issue) > 0:
+    vga.print(issue)
+    vga.print("\n")
+  ret 0
+
+extern fn tezz_msc_issue() -> str
+extern fn tezz_msc_barrier() -> str
+extern fn tezz_msc_detail(field:int) -> int
+
+fn print_storage_issue() -> int:
+  issue:str = tezz_msc_issue()
+  if tezzfs.kind() == 1: issue = tezz_sata_text(-1,0)
+  if len(issue) > 0:
+    vga.print(issue)
+    vga.print("\n")
+  ret 0
+
 fn print_lsblk() -> int:
+  vga.print("USB setup     ")
+  vga.print(tezz_boot_usb_status())
+  vga.print("\n")
+  vga.set_color(11, 0)
+  vga.print("Physical media at UEFI startup (inventory only)\n")
+  vga.set_color(15, 0)
+  vga.print(disk_summary())
+  print_sata()
+  if tezzfs.kind() == 2 && len(tezz_msc_barrier()) > 0:
+    vga.print("USB flush  ")
+    vga.print(tezz_msc_barrier())
+    vga.print("  attempts ")
+    vga.print_int(tezz_msc_detail(3))
+    if tezz_msc_detail(0) >= 0:
+      vga.print("  initial sense ")
+      vga.print_hex(tezz_msc_detail(0),6)
+    vga.print("  last op ")
+    vga.print_hex(tezz_msc_detail(1),2)
+    if tezz_msc_detail(2) >= 0:
+      vga.print("  sense ")
+      vga.print_hex(tezz_msc_detail(2),6)
+    vga.print("\n")
+  if len(vfs.sync_issue()) > 0:
+    vga.print("Last sync failure: ")
+    vga.print(vfs.sync_issue())
+    vga.print("\n")
+    print_storage_issue()
+  vga.print("Filesystems and legacy ATA devices\n")
   vga.set_color(11, 0)
   vga.print("NAME        MAJ:MIN RM   SIZE RO TYPE  MOUNTPOINT  MODEL\n")
   vga.print("──────────────────────────────────────────────────────────────────────────────\n")
@@ -244,9 +361,8 @@ fn print_lsblk() -> int:
         vga.print("M  ")
 
       vga.set_color(15, 0)
-      if is_cd != 0: vga.print(" 1 rom   /cdrom      ")
-      else:          vga.print(" 0 disk  /mnt/disk")
-      if is_cd == 0: vga.print_int(d); vga.print("  ")
+      if is_cd != 0: vga.print(" 1 rom   -           ")
+      else:          vga.print(" - disk  -           ")
 
       vga.set_color(11, 0)
       vga.print(ata.get_model(d))
@@ -281,9 +397,7 @@ fn print_lsblk() -> int:
             vga.print("M  ")
 
           vga.set_color(15, 0)
-          vga.print(" 0 part  /mnt/part")
-          vga.print_int(p + 1)
-          vga.print("  ")
+          vga.print(" - part  -           ")
 
           vga.set_color(7, 0)
           ptype:int = ata.get_partition_type(d, p)
@@ -295,6 +409,10 @@ fn print_lsblk() -> int:
 
   vga.set_color(7, 0)
   ret 0
+
+extern fn tezz_skl_status() -> str
+extern fn tezz_cursor_plane() -> int
+extern fn tezz_gpu_fills() -> int
 
 fn print_gpuinfo() -> int:
   vga.print("Display controller: ")
@@ -312,7 +430,17 @@ fn print_gpuinfo() -> int:
   vga.print(" at ")
   vga.print_int(display.get_bpp())
   vga.print(" bpp\n")
-  vga.print("Rendering: software\n")
+  if tezz_cursor_plane() == 1: vga.print("Intel Skylake hardware cursor active\n")
+  else:
+    vga.print(tezz_skl_status())
+    vga.print("\n")
+  fills:int = tezz_gpu_fills()
+  if fills >= 0:
+    vga.print("Rendering: SVGA II 2D fills ")
+    vga.print_int(fills)
+    vga.print("\n")
+  else:
+    vga.print("Rendering: software framebuffer\n")
   ret 0
 
 extern fn tezz_station_kind(index:int) -> int
@@ -536,8 +664,15 @@ fn print_wifi() -> int:
       i += 1
   ret 0
 
+extern fn tezz_usb_info(field:int) -> int
 fn print_bt() -> int:
-  vga.print("Bluetooth transport unavailable.\n")
+  port:int = 1
+  while port <= tezz_usb_info(0):
+    if tezz_usb_info(1280+port) == 0xe00101:
+      vga.print("USB Bluetooth detected, pairing unavailable\n")
+      ret 0
+    port += 1
+  vga.print("No USB Bluetooth interface reported.\n")
   ret 0
 
 fn print_hwinfo() -> int:
@@ -602,11 +737,13 @@ fn print_hwinfo() -> int:
   vga.print_int(display.get_height())
   vga.print(" @ ")
   vga.print_int(display.get_bpp())
-  vga.print(" bpp, software rendering\n\n")
+  if tezz_gpu_fills() >= 0: vga.print(" bpp, SVGA II 2D\n\n")
+  else: vga.print(" bpp, software rendering\n\n")
 
   // Storage
   vga.set_color(14, 0)
-  vga.print("[4] Connected Storage Devices:\n")
+  vga.print("[4] Storage inventory at boot\n")
+  vga.print(disk_summary())
   d:int = 0
   found_storage:int = 0
   while d < 4:
@@ -636,11 +773,13 @@ fn print_hwinfo() -> int:
   vga.set_color(15, 0)
   vga.print("    Wi-Fi:   ")
   vga.set_color(10, 0)
-  vga.print("Driver unavailable\n")
-  vga.set_color(15, 0)
-  vga.print("    BT:      ")
-  vga.set_color(10, 0)
-  vga.print("Transport unavailable\n\n")
+  if wireless.wifi_is_present() != 0:
+    vga.print(wireless.wifi_get_hardware())
+    vga.print("\n    ")
+    vga.print(wireless.wifi_status())
+  else: vga.print("No PCI Wi-Fi adapter reported")
+  vga.print("\n    ")
+  print_bt()
 
   // Input & Motherboard
   vga.set_color(14, 0)

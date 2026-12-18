@@ -27,6 +27,8 @@
 
 import "wireless"
 import "tn_runner"
+import "bundles"
+import "tez_manifest"
 import "vga"
 import "fb"
 import "keyboard"
@@ -39,6 +41,7 @@ import "serial"
 import "rtc"
 import "battery"
 import "vfs"
+import "tezzfs"
 import "hw"
 import "cpu"
 import "pci"
@@ -63,6 +66,15 @@ static let wifi_selection:int
 static let wifi_secret:[u8;64]
 static let wifi_len:int
 extern fn tezz_wifi_info(field:int) -> int
+extern fn tezz_audio_test() -> str
+extern fn tezz_av_step(video:int) -> str
+extern fn tezz_av_code(video:int,field:int) -> int
+extern fn tezz_audio_play(data:str,bytes:int) -> str
+extern fn tezz_audio_control(level:int) -> int
+extern fn tezz_bt(scan:int) -> int
+extern fn tezz_bt_classic(op:int,index:int,pcm:str,size:int) -> int
+extern fn tezz_bt_peer(index:int) -> str
+extern fn tezz_camera(action:int,ptr:int,limit:int) -> int
 extern fn tezz_usb_info(field:int) -> int
 extern fn tezz_phone_import() -> int
 extern fn tezz_usb_import() -> int
@@ -598,6 +610,7 @@ fn _cmd_help() -> int:
   vga.set_color(g_fg, g_bg)
   vga.print("List connected storage drives, partitions and sizes\n")
   vga.set_color(COLOR_WHITE, COLOR_BLACK)
+  vga.print("  sound       test, play FILE.wav, stop, volume 0-100\n")
   vga.print("  gpuinfo     ")
   vga.set_color(g_fg, g_bg)
   vga.print("Display PCI controller and framebuffer mode\n")
@@ -605,7 +618,7 @@ fn _cmd_help() -> int:
   vga.print("  wifi [cmd]  ")
   vga.set_color(g_fg, g_bg)
   vga.print("Status, scan, join N, check, prepare, init or off (Intel 8265)\n")
-  vga.print("  ssh         LAN diagnostics (on, allow, share, unshare, off)\n")
+  vga.print("  ssh         LAN diagnostics (on, dev, allow, share, unshare, off)\n")
   vga.print("  battery     Show battery detection and charge sources\n")
   vga.print("  usb         Show xHCI devices, phone mode and input counters\n")
   vga.print("  usb phone   Import the TEZZOS folder via USB File Transfer\n")
@@ -614,7 +627,8 @@ fn _cmd_help() -> int:
   vga.set_color(COLOR_WHITE, COLOR_BLACK)
   vga.print("  bt [cmd]    ")
   vga.set_color(g_fg, g_bg)
-  vga.print("Display Bluetooth transport status\n")
+  vga.print("scan (LE), discover (Classic), pair N or audio N (temporary)\n")
+  vga.print("  camera      Show UVC status. camera snap saves /home/camera.jpg\n")
   vga.set_color(COLOR_WHITE, COLOR_BLACK)
   vga.print("  hexview <d> <lba>\n")
   vga.set_color(g_fg, g_bg)
@@ -650,12 +664,12 @@ fn _cmd_version() -> int:
   vga.set_color(COLOR_WHITE, COLOR_BLACK)
   vga.print(" version ")
   vga.set_color(COLOR_LIGHT_GREEN, COLOR_BLACK)
-  vga.print("0.1.25")
+  vga.print("0.1.37")
   vga.print("\n")
   vga.set_color(g_fg, g_bg)
   vga.print("  Architecture : x86_64\n")
   vga.print("  Built with   : TezzNative v1.0.0\n")
-  vga.print("  Kernel       : TEZZ KERNAL v0.1.25\n")
+  vga.print("  Kernel       : TEZZ KERNAL v0.1.37\n  Setup        : Native GPT / A/B\n")
   vga.print("  Boot         : ")
   vga.print(boot_status.name())
   vga.print("\n")
@@ -809,14 +823,14 @@ fn _cmd_neofetch() -> int:
   vga.set_color(COLOR_WHITE, COLOR_BLACK)
   vga.print("   OS: ")
   vga.set_color(COLOR_LIGHT_GREEN, COLOR_BLACK)
-  vga.print("TEZZOS 0.1.25\n")
+  vga.print("TEZZOS 0.1.37\n")
 
   vga.set_color(COLOR_LIGHT_CYAN, COLOR_BLACK)
   vga.print("  ╚══██╔══╝██╔════╝╚══███╔╝╚══███╔╝")
   vga.set_color(COLOR_WHITE, COLOR_BLACK)
   vga.print("   Kernel: ")
   vga.set_color(COLOR_LIGHT_GREEN, COLOR_BLACK)
-  vga.print("TEZZ KERNAL v0.1.25\n")
+  vga.print("TEZZ KERNAL v0.1.37\n")
 
   vga.set_color(COLOR_LIGHT_CYAN, COLOR_BLACK)
   vga.print("     ██║   █████╗    ███╔╝   ███╔╝ ")
@@ -914,14 +928,22 @@ fn _cmd_neofetch() -> int:
   vga.print("\n\n")
   ret 0
 
+extern fn tezz_usb_readback_only() -> int
+
 fn _cmd_sync() -> int:
   if vfs.volume_status() == 0:
     vga.print("No TEZZFS volume is mounted. Files are kept in RAM.\n")
     ret -1
   if vfs.sync() != 0:
-    vga.print("Could not commit /home to TEZZFS.\n")
+    vga.print("Could not commit /home to TEZZFS. ")
+    vga.print(vfs.sync_issue())
+    vga.print("\n")
+    hw.print_storage_issue()
     ret -1
-  vga.print("TEZZFS /home committed.\n")
+  if tezz_usb_readback_only() != 0:
+    vga.print("USB readback only. Shut down before removal.\n")
+  else:
+    vga.print("TEZZFS /home committed.\n")
   ret 0
 
 fn _cmd_reboot() -> int:
@@ -1363,12 +1385,12 @@ fn _cmd_mkpersist() -> int:
     ret 0
   if res < 0:
     vga.set_color(COLOR_LIGHT_RED, COLOR_BLACK)
-    vga.print("mkpersist: no USB flash drive with empty partition slot 2 and >= 4 MB free space.\n")
+    vga.print("No eligible TEZZOS USB. Use the raw USB image and F7 Setup.\n")
     vga.set_color(g_fg, g_bg)
     ret 1
   vfs.mount_home()
   if vfs.volume_status() == 1:
-    vfs.sync()
+    if _cmd_sync() != 0: ret 1
     vga.set_color(COLOR_LIGHT_GREEN, COLOR_BLACK)
     vga.print("Persistent TEZZFS /home created and mounted on USB!\n")
     vga.set_color(g_fg, g_bg)
@@ -1561,21 +1583,21 @@ fn _cmd_df() -> int:
   used_nodes:int = 0
   total_bytes:int = 0
   i:int = 0
-  while i < 128:
+  while i < 1152:
     if vfs.node_in_use(i) != 0:
       used_nodes = used_nodes + 1
       total_bytes = total_bytes + vfs.node_size(i)
     i = i + 1
 
-  free_nodes:int = 128 - used_nodes
-  node_pct:int = (used_nodes * 100) / 128
+  free_nodes:int = 1152 - used_nodes
+  node_pct:int = (used_nodes * 100) / 1152
 
   vga.print("\n")
   vga.set_color(COLOR_LIGHT_CYAN, COLOR_BLACK)
   vga.print("Filesystem      Type     Inodes  Used  Free  Use%  Bytes Used  Mounted on\n")
   vga.print("──────────  ────────  ─────────  ────  ────  ────  ──────────  ──────────\n")
   vga.set_color(COLOR_WHITE, COLOR_BLACK)
-  vga.print("rootfs           vfs        128    ")
+  vga.print("rootfs           vfs       1152    ")
   if used_nodes < 10: vga.print(" ")
   vga.print_int(used_nodes)
   vga.print("   ")
@@ -1588,6 +1610,18 @@ fn _cmd_df() -> int:
   if total_bytes < 1000: vga.print(" ")
   vga.print_int(total_bytes)
   vga.print(" B  /\n")
+  if vfs.volume_status() == 1:
+    vga.print("/home TEZZFS v")
+    vga.print_int(tezzfs.version())
+    vga.print(" committed bytes ")
+    vga.print_int(tezzfs.size())
+    vga.print(" free ")
+    vga.print_int(tezzfs.capacity() - tezzfs.size())
+    vga.print(" records ")
+    vga.print_int(tezzfs.entries())
+    vga.print("/")
+    vga.print_int(tezzfs.limit())
+    vga.print("\n")
   vga.set_color(g_fg, g_bg)
   vga.print("──────────  ────────  ─────────  ────  ────  ────  ──────────  ──────────\n\n")
   ret 0
@@ -1810,6 +1844,34 @@ fn _cmd_matrix() -> int:
 // ─── TEZZOS Package Manager (tezz) ──────────────────────────────
 
 fn _cmd_tezz(subcmd:str, pkg:str) -> int:
+  op:int = 0
+  if _str_eq(subcmd,"install") != 0: op = 1
+  if _str_eq(subcmd,"launch") != 0: op = 2
+  if _str_eq(subcmd,"remove") != 0: op = 3
+  if _str_eq(subcmd,"info") != 0: op = 4
+  if _str_eq(subcmd,"pack") != 0: op = 5
+  if _str_eq(subcmd,"new") != 0: op = 7
+  if op > 0:
+    vga.print(bundles.action(op,pkg))
+    if bundles.code() < 0:
+      vga.print("\n")
+      ret 1
+    if op == 2:
+      vga.print("\nProgram exit ")
+      vga.print_int(bundles.code())
+    else:
+      vga.print("  ")
+      vga.print(tez_manifest.id())
+      vga.print("  ")
+      vga.print(tez_manifest.release())
+      if op == 1 || op == 5 || op == 7:
+        vga.print("\n")
+        vga.print(bundles.destination())
+      if op != 4:
+        if vfs.volume_status() == 1: vga.print("\nRun sync to persist changes")
+        else: vga.print("\nSession only. Home is in RAM.")
+    vga.print("\n")
+    ret bundles.code()
   if _str_eq(subcmd, "run") != 0:
     node:int = vfs.vfs_resolve_path(pkg)
     if node < 1 || vfs.node_type(node) != 1 || _str_ends_ci(pkg, ".tn") == 0:
@@ -1833,6 +1895,17 @@ fn _cmd_tezz(subcmd:str, pkg:str) -> int:
     ret code
   if _str_len(subcmd) == 0 || _str_eq(subcmd, "help") != 0 || _str_eq(subcmd, "list") != 0:
     vga.print("Built-in tools: calc, cowsay, edit, matrix, desktop\n")
+    vga.print("Installed console apps in /home/apps\n")
+    app:int = vfs.node_first_child(vfs.vfs_resolve_path("/home/apps"))
+    while app > 0:
+      if vfs.node_type(app) == 1 && _str_ends_ci(vfs.node_name(app),".tez") != 0:
+        vga.print("  ")
+        vga.print(vfs.node_name(app))
+        vga.print("\n")
+      app = vfs.node_next_sibling(app)
+    vga.print("tezz new <id>         Create editable /home/<id>.tn\n")
+    vga.print("tezz pack <file.tn>   tezz info <file.tez>   tezz install <file.tez>\n")
+    vga.print("tezz launch <id>      tezz remove <id>       cat /doc/apps.txt\n")
     vga.print("tezz run <file.tn>   Console subset with main, int, say, vga.print and ret.\n")
     ret 0
   vga.print("Package operation unavailable on this kernel.\n")
@@ -1938,6 +2011,9 @@ fn _cmd_usb(arg:str) -> int:
       else if stage == 13: vga.print("phone/media configuration failed")
       else if stage == 14: vga.print("NCM negotiation failed")
       else if stage == 15: vga.print("RNDIS negotiation failed")
+      else if stage == 16: vga.print("Bluetooth HCI")
+      else if stage == 17: vga.print("UVC camera idle")
+      else if stage == 18: vga.print("class transfer failed")
       else if stage == 8: vga.print("active")
       else if stage == 6: vga.print("unsupported interface")
       else if stage == 9: vga.print("report transfer failed")
@@ -1955,6 +2031,9 @@ fn _cmd_usb(arg:str) -> int:
         vga.print("  last error ")
         vga.print_int(err)
     port += 1
+  vga.print("\n")
+  _av_detail(0)
+  _av_detail(1)
   if tezz_usb_info(21) > 0:
     vga.print("\nLast USB network: ")
     if tezz_usb_info(23) == 2: vga.print("NCM")
@@ -2051,18 +2130,169 @@ fn _cmd_wifi(command:str, argument:str) -> int:
   vga.print("Use wifi scan, wifi, wifi join N or wifi off.\n")
   ret 1
 
+fn _av_detail(video:int) -> int:
+  if video == 0: vga.print("Bluetooth ")
+  else: vga.print("Camera ")
+  vga.print(tezz_av_step(video))
+  if video == 0:
+    vga.print("  Opcode ")
+    vga.print_hex(tezz_av_code(video,0),4)
+    vga.print("  Status ")
+    vga.print_hex(tezz_av_code(video,1),2)
+  else:
+    vga.print("  Alt ")
+    vga.print_int(tezz_av_code(video,0))
+    vga.print("  Payload ")
+    vga.print_int(tezz_av_code(video,1))
+  vga.print("  USB completion ")
+  vga.print_int(tezz_av_code(video,2))
+  vga.print("\n")
+  ret 0
+
+fn _av_error(status:int,video:int) -> int:
+  if status == -4: vga.print("No available USB interface.\n")
+  else if status == -3: vga.print("USB busy. Retry when enumeration finishes.\n")
+  else:
+    if status == -6: vga.print("Classic Bluetooth exchange failed. Check device mode.\n")
+    else if status == -5: vga.print("No compatible firmware for this Intel revision.\n")
+    else if status == -2 && video == 0: vga.print("Bluetooth command rejected.\n")
+    else if status == -2: vga.print("Camera mode unavailable.\n")
+    else: vga.print("USB transfer failed. Wait for device detection before retrying.\n")
+    _av_detail(video)
+  ret 1
+
 fn _cmd_bt(command:str, argument:str) -> int:
-  if _str_len(command) == 0 || _str_eq(command, "status") != 0:
-    port:int = 1
-    while port <= tezz_usb_info(0):
-      if tezz_usb_info(1280+port) == 0xe00101:
-        vga.print("USB Bluetooth controller ")
-        vga.print_hex(tezz_usb_info(512+port),8)
-        vga.print(" detected. Pairing and audio unavailable.\n")
-        ret 0
-      port += 1
-    ret hw.print_bt()
-  vga.print("Bluetooth operation unavailable.\n")
+  if _str_eq(command,"discover") != 0:
+    vga.print("Looking for Classic Bluetooth peers...\n")
+    count:int = tezz_bt_classic(0,0,"",0)
+    if count < 0: ret _av_error(count,0)
+    i:int = 0
+    while i < count:
+      vga.print_int(i+1)
+      vga.print("  ")
+      vga.print(tezz_bt_peer(i))
+      vga.print("\n")
+      i += 1
+    if count == 0: vga.print("No discoverable devices. Enable pairing mode.\n")
+    else: vga.print("Verify address. Just Works has no identity check. Use bt pair N or bt audio N within 60s.\n")
+    ret 0
+  if _str_eq(command,"pair") != 0 || _str_eq(command,"audio") != 0 || _str_eq(command,"play") != 0:
+    choice:int = _str_to_int(argument)
+    if _str_len(argument) != 1 || choice < 1 || choice > 8:
+      vga.print("Use the number from bt discover.\n")
+      ret 1
+    mode:int = 1
+    if _str_eq(command,"audio") != 0: mode = 2
+    size:int = 0
+    pcm:str = ""
+    if _str_eq(command,"play") != 0:
+      mode = 3
+      node:int = vfs.vfs_resolve_path("/home/audio.wav")
+      if node < 0 || vfs.readable_file(node) == 0:
+        vga.print("Save a short PCM clip as /home/audio.wav first.\n")
+        ret 1
+      size = vfs.node_size(node)
+      pcm = vfs.vfs_read_file("/home/audio.wav")
+    status:int = tezz_bt_classic(mode,choice,pcm,size)
+    if status == -8:
+      vga.print("Use a PCM WAV clip lasting up to 10 seconds.\n")
+      ret 1
+    if status == -7:
+      vga.print("Run bt discover again and check the device address.\n")
+      ret 1
+    if status < 0: ret _av_error(status,0)
+    if mode >= 2: vga.print("SBC audio sent. ")
+    vga.print("Temporary encrypted pairing complete. Disconnected.\n")
+    ret 0
+  scan:int = _str_eq(command,"scan")
+  if scan == 0 && _str_len(command) != 0 && _str_eq(command,"status") == 0:
+    vga.print("Use bt, bt scan, bt discover, bt pair N, bt audio N or bt play N.\n")
+    ret 1
+  result:int = tezz_bt(scan)
+  if result < 0: ret _av_error(result,0)
+  if scan != 0: vga.print("LE advertisers seen (up to 32) ")
+  else: vga.print("Bluetooth HCI version code ")
+  vga.print_int(result)
+  vga.print("\n")
+  ret 0
+
+static let camera_frame:[char;1048576]
+fn _cmd_camera(command:str) -> int:
+  version:int = tezz_camera(0,0,0)
+  if version < 0: ret _av_error(version,1)
+  vga.print("UVC ")
+  vga.print_hex(version,4)
+  mode:int = tezz_camera(1,0,0)
+  if mode <= 0:
+    vga.print("  No supported MJPEG mode.\n")
+    ret 1
+  vga.print("  MJPEG ")
+  vga.print_int(mode >> 16)
+  vga.print(" x ")
+  vga.print_int(mode & 65535)
+  vga.print("\n")
+  if _str_eq(command,"snap") == 0: ret 0
+  result:str = save_photo()
+  vga.print(result)
+  vga.print("\n")
+  _av_detail(1)
+  if _str_eq(result,"Saved /home/camera.jpg. Sync to persist.") != 0: ret 0
+  ret 1
+
+fn save_photo() -> str:
+  if vfs.vfs_resolve_path("/home/camera.jpg") >= 0: ret "Move /home/camera.jpg first"
+  unsafe:
+    bytes:int = tezz_camera(2,(&camera_frame[0]) as int,len(camera_frame))
+    if bytes == -3: ret "USB busy. Try again."
+    if bytes == -4: ret "No available camera"
+    if bytes == -2: ret "Unsupported camera mode or bandwidth"
+    if bytes < 0: ret "Capture failed. Run usb for details"
+    if bytes == 0: ret "No complete JPEG received"
+    if vfs.write_bytes("/home/camera.jpg",(&camera_frame[0]) as str,bytes) != bytes:
+      ret "Could not save camera frame"
+  ret "Saved /home/camera.jpg. Sync to persist."
+
+fn play_file(path:str) -> str:
+  node:int = vfs.vfs_resolve_path(path)
+  if node < 0: ret "File unavailable"
+  size:int = vfs.node_size(node)
+  if size < 44 || size > 33554432: ret "WAV size outside 44 B to 32 MiB"
+  if vfs.readable_file(node) == 0: ret "Cannot read WAV"
+  ret tezz_audio_play(vfs.vfs_read_file(path),size)
+
+fn _cmd_sound(action:str,arg:str) -> int:
+  result:str = ""
+  if _str_eq(action,"stop") != 0:
+    tezz_audio_control(-2)
+    vga.print("Playback stopped\n")
+    ret 0
+  if _str_eq(action,"volume") != 0:
+    n:int = _str_len(arg)
+    level:int = -1
+    if n > 0:
+      if n > 3: ret 1
+      level = 0
+      unsafe:
+        p:*char = arg as *char
+        i:int = 0
+        while i < n:
+          digit:int = (p[i] as int)-48
+          if digit < 0 || digit > 9: ret 1
+          level = level*10+digit
+          i += 1
+      if level > 100: ret 1
+    vga.print("WAV volume ")
+    vga.print_int(tezz_audio_control(level))
+    vga.print("%\n")
+    ret 0
+  if _str_eq(action,"test") != 0: result = tezz_audio_test()
+  else if _str_eq(action,"play") != 0 && _str_len(arg) > 0: result = play_file(arg)
+  else:
+    vga.print("Use sound test, sound play FILE.wav, sound stop or sound volume 0-100.\n")
+    ret 1
+  vga.print(result)
+  vga.print("\n")
+  if _str_eq(result,"HDA stereo DMA completed") != 0 || _str_eq(result,"Playing WAV") != 0: ret 0
   ret 1
 
 fn _str_to_int(s:str) -> int:
@@ -2442,12 +2672,15 @@ fn _dispatch(line:str) -> int:
   if _str_eq(cmd, "lsblk") != 0 || _str_eq(cmd, "storage") != 0:
     ret hw.print_lsblk()
 
+  if _str_eq(cmd, "camera") != 0: ret _cmd_camera(arg_str)
+  if _str_eq(cmd, "sound") != 0: ret _cmd_sound(arg_str,arg_str2)
   if _str_eq(cmd, "gpuinfo") != 0:
     ret hw.print_gpuinfo()
 
   if _str_eq(cmd, "ssh") != 0:
     action:int = 0
     if _str_eq(arg_str,"on") != 0: action = 1
+    else if _str_eq(arg_str,"dev") != 0: action = 6
     else if _str_eq(arg_str,"allow") != 0: action = 2
     else if _str_eq(arg_str,"off") != 0: action = 3
     else if _str_eq(arg_str,"share") != 0: action = 4
@@ -2526,9 +2759,26 @@ fn _handle_mouse() -> int:
     vga.scrollbar_release()
   ret 0
 
+static let profile_name:[u8;17]
+fn _load_profile() -> int:
+  if g_current_uid != 1000: ret 0
+  unsafe:
+    profile:str = vfs.vfs_read_file("/home/.tezz-user")
+    n:int = len(profile)
+    if n < 1 || n > 16 || _str_eq(profile,"root") != 0: ret 0
+    p:*u8 = profile as *u8
+    for i = 0; i < n; i = i+1:
+      if (p[i] < 97 || p[i] > 122) && (i == 0 || p[i] < 48 || p[i] > 57): ret 0
+    for j = 0; j < n; j = j+1:
+      profile_name[j] = p[j]
+    profile_name[n] = 0 as u8
+    g_current_user = (&profile_name[0]) as str
+  ret 0
+
 fn run() -> int:
   g_windowed = 0
   vfs.set_create_uid(g_current_uid)
+  _load_profile()
   vga.set_color(g_fg, g_bg)
 
   // Welcome message
@@ -2568,6 +2818,7 @@ fn begin_window() -> int:
   _clear_secret()
   g_windowed = 1
   vfs.set_create_uid(g_current_uid)
+  _load_profile()
   vga.set_color(COLOR_LIGHT_CYAN, COLOR_BLACK)
   vga.print("TezzShell    Type 'help' for commands. Esc returns to the desktop.\n\n")
   g_input_len = 0

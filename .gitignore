@@ -6,6 +6,13 @@ build/
 *.ppm
 *.bmp
 *.img
+*.tezupd
+*.UPD
+*.dpapi
+.env
+.env.*
+*.pem
+!*.pub.pem
 *.log
 __pycache__/
 

@@ -234,6 +234,29 @@ int tezz_nic_send(uint8_t *p,unsigned n) {
     step();
     assert(sent_len==n+34 && sent[1]==0x41 && ccmp(&peer_keys,sent,24,sent_len,0));
     assert(equal(sent+38,p+12,n-12));
+    if((n==42 && be(p+12)==0x0806) || (n==46 && p[23]==17 && be(p+36)==7000)) {
+        uint8_t reply[80];
+        unsigned len=sent_len;
+        memcpy(reply,sent,len);
+        complete();
+        reply[1]=0x42;
+        memcpy(reply+4,mac,6); memcpy(reply+10,ap,6); memcpy(reply+16,ap,6);
+        uint8_t *packet=reply+40;
+        if(n==42) {
+            assert(be(packet+6)==1 && packet[27]==1);
+            putbe(packet+6,2);
+            memcpy(packet+8,ap,6); memcpy(packet+18,mac,6);
+            packet[17]=1; packet[27]=2;
+        } else {
+            assert(be(packet+26)!=0 && !memcmp(packet+28,"echo",4));
+            // Swapping both endpoints preserves the IP and UDP checksums.
+            packet[15]=1; packet[19]=2;
+            putbe(packet+22,be(packet+20)); putbe(packet+20,7000);
+        }
+        assert(ccmp(&peer_keys,reply,24,len,1));
+        inject(reply,len);
+        return 0;
+    }
     if(n!=342 || be(p+34)!=68) { complete(); return 0; }
     uint8_t f[376];
     memcpy(f,sent,sizeof f);
@@ -264,7 +287,7 @@ static void lease(void) {
     memset(peer_keys.rx,0,sizeof peer_keys.rx);
     peer_keys.tx=w.k.rx[0][16];
     assert(!run_dhcp() && requests==2);
-    puts("Encrypted DHCP discovery, offer, request and lease passed");
+    puts("Encrypted DHCP, ARP and UDP echo passed");
 }
 #else
 static void lease(void) {}
@@ -354,8 +377,23 @@ int main(void) {
     assert(tezz_station_connected() && probes==6);
     now+=31000;
     assert(tezz_station_step(now)<0);
+    assert(tezz_station_retry()==1 && !tezz_station_retry());
     tezz_station_close();
     assert(!link && !w.k.installed && !w.k.tx);
+    unsigned saved_nonce=test_nonce;
+    now+=500;
+    tezz_station_open(now);
+    assert(tezz_station_rejoin(1) && w.phase==DERIVE && !link);
+    assert(!retry_ap.expires && w.k.round==8192 && !w.k.installed);
+    step();
+    assert(w.phase==PHY && w.reconnect_valid && cmd==0x108);
+    cmd=0; /* Discard the mock request on radio shutdown. */
+    tezz_station_forget();
+    assert(!w.reconnect_valid && !retry_ap.expires);
+    tezz_station_close();
+    assert(test_nonce==saved_nonce+1);
+    test_nonce=saved_nonce; /* Preserve the independent SAE fixture sequence. */
+    puts("PASS one-shot WPA2 reconnect, fresh handshake required");
     associate(2);
     eapol(sae_m1,sizeof sae_m1);
     assert(sent_len==32+sizeof sae_m2 && equal(sent+32,sae_m2,sizeof sae_m2));

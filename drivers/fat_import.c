@@ -2,6 +2,9 @@
  * sectors, FAT16/32, root directory, short names, no replacement. */
 #include <stdint.h>
 #define ABI __attribute__((ms_abi))
+extern int tezz_extra_read_many(int,uint32_t,unsigned,void *);
+extern int64_t ABI pmem__alloc_pages(int64_t), ABI vmem__phys_to_virt(int64_t), ABI pmem__free_n(int64_t,int64_t);
+extern int64_t tezz_update_local(const void *,int64_t);
 extern int64_t tezz_extra_drive(int *);
 extern int tezz_extra_read(int,uint32_t,void *);
 extern int64_t ABI vfs__vfs_resolve_path(const char *);
@@ -65,46 +68,70 @@ static U32 next(Volume *v,U32 c){
     U32 off=c*v->width;
     if(!read_block(v,v->fat+off/512,b)) return 1;
     U32 n=v->width==2?le16(b+off%512):le32(b+off%512)&0xfffffff;
+    if(!n) return 1; /* Free clusters are not end-of-chain. */
     return n>=(v->width==2?0xfff8:0xffffff8)?0:n;
 }
-static int file(Volume *v,const Byte *d,U32 bytes){
-    static Byte content[65536];
-    char path[32]="/home/USB/";
-    unsigned pos=10;
-    if(bytes>sizeof content) return 0;
-    for(unsigned i=0;i<11;i++){
-        Byte c=d[i];
-        if(c==' ') continue;
-        if(!((c>='a' && c<='z') || (c>='A' && c<='Z') ||
-             (c>='0' && c<='9') || c=='_' || c=='-' || c=='~')) return 0;
-        if(i==8) path[pos++]='.';
-        path[pos++]=c;
-    }
-    if(pos==10 || vfs__vfs_resolve_path(path)>=0) return 0;
-    U32 c=le16(d+26),used=0;
+/* Caller rounds the destination allocation up to a whole page. Check
+ * every FAT link including the last, even across fragmented extents. */
+static int read_chain(Volume *v,const Byte *d,U32 bytes,Byte *content){
+    U32 c=le16(d+26),sectors=(bytes+511)/512;
     if(v->width==4) c|=(le16(d+20)&0xfffU)<<16;
-    while(used<bytes){
-        if(!valid(v,c)) return -1;
-        for(U32 j=0;j<v->cluster_size && used<bytes;j++,used+=512)
-            if(!read_block(v,v->data+(c-2)*v->cluster_size+j,content+used)) return -1;
+    while(sectors){
+        if(!valid(v,c)) return 0;
+        U32 n=sectors<v->cluster_size?sectors:v->cluster_size;
+        U32 lba=v->data+(c-2)*v->cluster_size;
+        if(n>v->budget || lba>=v->sectors || n>v->sectors-lba ||
+           tezz_extra_read_many(v->index,v->start+lba,n,content)) return 0;
+        v->budget-=n;
+        content+=n*512;
+        sectors-=n;
         c=next(v,c);
     }
-    if(c) return -1;
-    if(vfs__write_bytes(path,(const char *)content,bytes)!=bytes){
-        vfs__vfs_remove(path);
-        return -1;
-    }
-    return 1;
+    return !c;
 }
-int64_t ABI tezz_usb_import(void){
+static int file(Volume *v,const Byte *d,U32 bytes,int update){
+    char path[32]="/home/USB/";
+    unsigned pos=10;
+    if(update){
+        static const char name[]="TEZZOS  UPD";
+        for(unsigned i=0;i<11;i++) if(d[i]!=name[i]) return 0;
+        if(bytes<576 || bytes>6*1024*1024) return -5;
+    }else{
+        if(bytes>8*1024*1024) return 0;
+        for(unsigned i=0;i<11;i++){
+            Byte c=d[i];
+            if(c==' ') continue;
+            if(!((c>='a' && c<='z') || (c>='A' && c<='Z') ||
+                 (c>='0' && c<='9') || c=='_' || c=='-' || c=='~')) return 0;
+            if(i==8) path[pos++]='.';
+            path[pos++]=c;
+        }
+        if(pos==10 || vfs__vfs_resolve_path(path)>=0) return 0;
+    }
+    unsigned pages=bytes?(bytes+4095)/4096:1;
+    int64_t p=pmem__alloc_pages(pages);
+    if(p<=0) return -4;
+    Byte *content=(void *)(uintptr_t)vmem__phys_to_virt(p);
+    int result=-4;
+    if(read_chain(v,d,bytes,content)){
+        if(update) result=tezz_update_local(content,bytes)?1:-6;
+        else if(vfs__write_bytes(path,(const char *)content,bytes)==bytes) result=1;
+        else vfs__vfs_remove(path);
+    }
+    pmem__free_n(p,pages);
+    return result;
+}
+static int root_files(int update){
     Volume v={0};
     int64_t size=tezz_extra_drive(&v.index);
     if(size<=0 || size>0xffffffff) return -1;
-    v.sectors=size; v.budget=640;
+    v.sectors=size; v.budget=66000;
     if(!mount(&v)) return -2;
-    int64_t dir=vfs__vfs_resolve_path("/home/USB");
-    if(dir<0) dir=vfs__vfs_mkdir("/home/USB");
-    if(dir<=0 || vfs__node_type(dir)!=2) return -3;
+    if(!update){
+        int64_t dir=vfs__vfs_resolve_path("/home/USB");
+        if(dir<0) dir=vfs__vfs_mkdir("/home/USB");
+        if(dir<=0 || vfs__node_type(dir)!=2) return -3;
+    }
     unsigned count=0,blocks=0,total=0;
     U32 c=v.root;
     do {
@@ -117,9 +144,9 @@ int64_t ABI tezz_usb_import(void){
                 if(!b[i]) return count;
                 if(b[i]==229 || (b[i+11]&0x1e)) continue;
                 U32 bytes=le32(b+i+28);
-                if(bytes>131072-total) continue;
-                int copied=file(&v,b+i,bytes);
-                if(copied<0) return -4;
+                if(!update && bytes>16*1024*1024-total) continue;
+                int copied=file(&v,b+i,bytes,update);
+                if(copied<0 || (update && copied)) return copied;
                 if(copied){total+=bytes; if(++count>=16) return count;}
             }
         }
@@ -127,3 +154,6 @@ int64_t ABI tezz_usb_import(void){
     } while(c);
     return count;
 }
+int64_t ABI tezz_usb_import(void){ return root_files(0); }
+/* Never import arbitrary files during an update check. */
+int64_t tezz_usb_package(void){ return root_files(1); }

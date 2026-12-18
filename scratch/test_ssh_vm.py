@@ -46,8 +46,9 @@ def check(args, work):
         sleep(0.6)
         guest.type("ssh\n")
         guest.until(lambda: "SSH off." in guest.log(), "default off")
-        guest.type("ssh on\n")
+        guest.type("ssh dev\n" if args.dev else "ssh on\n")
         guest.until(lambda: "Host SHA256:" in guest.log(), "listener")
+        assert ("DEV untimed" if args.dev else "15 min max") in guest.log()
         host = re.search(r"Host (SHA256:\S+)", guest.log())[1]
         ssh = connect(client, ["report"], True)
         sleep(0.5)
@@ -121,6 +122,7 @@ def check(args, work):
         assert ssh.returncode and not out, (out,err)
         guest.type("ssh on\n")
         guest.until(lambda: guest.log().count("Waiting for ECDSA") >= 2, "restart")
+        assert "15 min max" in guest.log().split("SSH off.")[-1]
         guest.type("net off\n")
         sleep(0.5)
         guest.type("ssh\n")
@@ -138,6 +140,7 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("image", type=Path)
     parser.add_argument("--out", type=Path, required=True)
+    parser.add_argument("--dev", action="store_true", help="pair in untimed development mode")
     parser.add_argument("--qemu", default="qemu-system-x86_64")
     with TemporaryDirectory() as tmp:
         check(parser.parse_args(), Path(tmp))

@@ -57,5 +57,9 @@ fn main() -> int:
     if !same(browser.line(0),"Safe"): ret 20
     page("<pre><script>document.writeln('one'); document.write('two')</script></pre>")
     if !same(browser.line(0),"one") || !same(browser.line(1),"two"): ret 21
+    browser.visit("example.com/test",0)
+    if !same(bare_http.address(),"https://example.com/test"): ret 22
+    browser.visit("http://localhost:8080/",0)
+    if !same(bare_http.address(),"http://localhost:8080/"): ret 23
     say "Browser reader tests passed"
     ret 0

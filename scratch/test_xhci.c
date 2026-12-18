@@ -1,6 +1,6 @@
 /* Driver test with fake MMIO, DMA and time. Run on x86-64:
  * sed -n '/^.global tezz_usb_switch/,$p' boot/interrupts.s > build/switch.s
- * clang -std=c11 -O2 scratch/test_xhci.c build/switch.s -o build/test-xhci
+ * clang -std=c11 -O2 scratch/test_xhci.c build/switch.s boot/firmware.s -o build/test-xhci
  * build/test-xhci
  */
 #include <assert.h>
@@ -478,6 +478,45 @@ int main(void){
     assert(tezz_usb_info(24) == 5 && !tezz_usb_info(1538));
     enumerate_phone_configs(RNDIS,0,DISABLED_PORT);
     test_ncm();
+    /* Replies can arrive on either pipe while a control OUT is pending. */
+    Device *bt=&devices[10];
+    *bt=(Device){.port=7,.slot=10,.memory=&mock.device[10],.protocol=HCI_USB,
+        .av={.ep=3,.rx=5,.packet=16,.rx_size=64}};
+    reset_ring(&bt->interrupt,bt->memory->interrupt);
+    reset_ring(&bt->notify,bt->memory->notify);
+    Hci h={.d=bt,.dual=1};
+    clock_reads=event_index=0;
+    event_cycle=1;
+    memset(mock.events,0,sizeof mock.events);
+    hci_arm(&h,0);
+    hci_arm(&h,1);
+    const uint8_t v[]={14,13,1,5,252,0,55,12,0,6,0,0,0,0,0};
+    memcpy(bt->memory->av_pages[1],v,sizeof v);
+    mock.events[0]=(Trb){bt->hci_rx[1].trb,(SHORT_PACKET<<24)|(64-sizeof v),
+                        (10u<<24)|(TRANSFER_EVENT<<TYPE_SHIFT)|1};
+    assert(!hci_wait(&h,0xfc05,100) && h.n==15 && h.response[9]==6);
+    assert(hci_decode(&h,v,sizeof v,0x1001)==0);
+    const uint8_t reject[]={14,4,1,3,12,1};
+    assert(hci_decode(&h,reject,sizeof reject,0xc03)==-2 && av_diag[0].status==1);
+    const uint8_t secure[]={255,5,6,0,9,252,0};
+    const uint8_t started[]={255,7,2,0,1,0,0,0,0};
+    assert(!hci_decode(&h,secure,7,WAIT_SECURE) && h.secure);
+    assert(!hci_decode(&h,started,9,WAIT_BOOT) && h.booted);
+    Device *cam=&devices[11];
+    *cam=(Device){.port=5,.slot=11,.memory=&mock.device[11],.protocol=UVC_USB,
+                  .av={.ep=3,.packet=1024,.burst=2}};
+    reset_ring(&cam->interrupt,cam->memory->interrupt);
+    uint8_t jpg[8];
+    for(unsigned j=0;j<2;j++){
+        uint8_t payload[]={2,2*j,255,216+j};
+        memcpy(cam->memory->av_pages[j],payload,4);
+        mock.events[1+j]=(Trb){physical(cam->memory->interrupt+j),(SHORT_PACKET<<24)|3068,
+                               (11u<<24)|(TRANSFER_EVENT<<TYPE_SHIFT)|1};
+    }
+    assert(capture(cam,jpg,sizeof jpg)==4 && jpg[1]==216 && jpg[3]==217);
+    assert(cam->interrupt.index==13 && cam->memory->interrupt[0].status==3072);
+    assert(((cam->memory->interrupt[0].control>>16)&15)==2);
+    puts("PASS HCI dual transport, rejection, secure boot events and high bandwidth MJPEG queue");
     puts("PASS: bounded waits, interleaved IO, parked storage, mouse recovery, Android media/RNDIS/NCM, NCM RX/TX and detach, slot recovery");
     return 0;
 }

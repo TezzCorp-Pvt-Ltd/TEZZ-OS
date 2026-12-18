@@ -1,6 +1,6 @@
 # TEZZ-OS Architecture & Milestone Report: Kernel Protection, Package Manager & Bare-Metal Hardware Support
 
-> This report describes early prototypes. TEZZOS currently reports wireless, Bluetooth, and external package operations as unavailable. See the [supported release scope](../README.md#hardware-and-kernel-scope).
+> This report describes early prototypes. The package signatures and system installer described below are proposals. Current builds offer experimental Intel Wi-Fi, Bluetooth inventory and [unsigned TEZ1 console apps](TEZ_APPS.md). See the [supported release scope](../README.md#hardware-and-kernel-scope).
 
 **Corporate Information:** TEZZCORP PRIVATE LIMITED ([https://tezzcorp.com/](https://tezzcorp.com/)) • `info@tezzcorp.com`  
 **OS Version:** TEZZOS 0.1.0 (x86_64 TEZZ KERNAL)
@@ -22,19 +22,9 @@ This milestone resolves all core user-facing and hardware requirements for **TEZ
 
 ---
 
-## 2. Visual Proof of Implementation
+## 2. Prototype screenshots
 
-The following screenshots from live execution demonstrate the newly developed features:
-
-````carousel
-![TEZZ-OS Package Manager, Superuser Elevation & Read-Only Protection](file:///C:/Users/aryaa/.gemini/antigravity-ide/brain/5f801054-0660-41ab-a8fb-ace817be8055/screen_pkg_features.png)
-<!-- slide -->
-![TEZZ-OS Perfect ASCII Logo & Corporate Information](file:///C:/Users/aryaa/.gemini/antigravity-ide/brain/5f801054-0660-41ab-a8fb-ace817be8055/screen_neofetch_perfect.png)
-<!-- slide -->
-![Scroll Retention - Anchored Viewport with Active Mouse Cursor](file:///C:/Users/aryaa/.gemini/antigravity-ide/brain/5f801054-0660-41ab-a8fb-ace817be8055/screen_scroll_stay.png)
-<!-- slide -->
-![Native Package cowsay running in TEZZ-OS](file:///C:/Users/aryaa/.gemini/antigravity-ide/brain/5f801054-0660-41ab-a8fb-ace817be8055/screen_cowsay.png)
-````
+The original screenshots were local to the prototype workstation. For current evidence see the [0.1.37 QEMU desktop](../hosting/os.tezzcorp.com/desktop-037.png) and the [Dell test results](DELL_037.md).
 
 ---
 

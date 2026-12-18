@@ -55,6 +55,10 @@ _tezzos_entry:
     movq %r8, %rsi
     leaq g_bootinfo(%rip), %rdi
     movl $15, %ecx
+    cmpq $1,104(%r8)
+    jne .Lcopy_base
+    addl $262,%ecx  /* 2048-byte inventory and 48-byte slot selection */
+.Lcopy_base:
     rep movsq
 
     /* Own the segment descriptors before installing the kernel IDT. */
@@ -68,6 +72,34 @@ _tezzos_entry:
     movw %ax, %ds
     movw %ax, %es
     movw %ax, %ss
+
+    leaq .Ltss(%rip), %rax
+    movw %ax,.Ltssd+2(%rip)
+    shrq $16,%rax
+    movb %al,.Ltssd+4(%rip)
+    movb %ah,.Ltssd+7(%rip)
+    shrq $16,%rax
+    movl %eax,.Ltssd+8(%rip)
+    leaq task_stack_top(%rip),%rax
+    movq %rax,.Ltss+4(%rip)
+    movw $104,.Ltss+102(%rip)
+    movw $40,%ax
+    ltr %ax
+    /* No fast system call entry points inherited from firmware. */
+    movl $0x80000001,%eax
+    cpuid
+    movl %edx,%ebx
+    shrl $9,%ebx
+    andl $0x800,%ebx           /* CPUID NX -> EFER.NXE */
+    movl $0xc0000080,%ecx
+    rdmsr
+    orl %ebx,%eax
+    andl $-2,%eax
+    wrmsr
+    movl $0x174,%ecx
+    xorl %eax,%eax
+    xorl %edx,%edx
+    wrmsr
 
     /* Allocate 32 bytes shadow space for MS ABI call */
     sub $32, %rsp
@@ -87,11 +119,21 @@ _tezzos_entry:
 .align 4
 .Lmxcsr:
     .long 0x1f80
+.section .bss
+.balign 16
+.Ltss: .skip 104
+.section .data
 .align 8
 .Lgdt:
     .quad 0
     .quad 0x00af9b000000ffff
     .quad 0x00cf93000000ffff
+    .quad 0x00affb000000ffff
+    .quad 0x00cff3000000ffff
+.Ltssd:
+    .word 103,0
+    .byte 0,0x89,0,0
+    .long 0,0
 .Lgdt_end:
 .Lgdtr:
     .word .Lgdt_end - .Lgdt - 1

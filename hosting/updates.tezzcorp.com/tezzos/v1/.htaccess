@@ -1,0 +1,2 @@
+DirectoryIndex index.json
+AddType application/json .json

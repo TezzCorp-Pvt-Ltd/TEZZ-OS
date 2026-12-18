@@ -11,4 +11,18 @@ fn main() -> int:
     if bare_net.info(1) != 0x0a000002: ret 2
     if bare_net.info(2) != 0x0a000001: ret 3
     if bare_net.info(3) != 0x0a000001: ret 4
+    unsafe:
+        if bare_net.udp_request(0,"peer" as *u8,4,0x0a000001,7000,"echo" as *u8,4,111) >= 0: ret 5
+        if bare_net.udp_request(1,"peer" as *u8,4,0x0a000001,7000,"echo" as *u8,4,111) < 0: ret 6
+        bare_net.poll(120)
+        bare_net.poll(130)
+        bare_net.poll(140)
+        if !bare_net.channel_ready(1) || bare_net.channel_size(1) != 4: ret 7
+        if bare_net._long(bare_net.channel_data(1),0) != 0x6563686f: ret 8
+        bare_net.channel_consume(1)
+        if bare_net.udp_request(2,"peer" as *u8,4,0x0a000001,7001,"test" as *u8,4,150) < 0: ret 9
+        bare_net.poll(160)
+        bare_net.poll(170)
+        bare_net.poll(6200)
+        if bare_net.channel_busy(2) || bare_net.channel_ready(2): ret 10
     ret 0

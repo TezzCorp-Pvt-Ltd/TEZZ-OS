@@ -92,8 +92,19 @@ fn _digit(c:int) -> int:
 fn _light(rgb:int) -> int:
     ret (rgb>>16)*3+((rgb>>8)&255)*6+(rgb&255)
 
+struct WebEngines:
+    js:fn(*u8,int,*u8,int)->int
+    css:fn(*u8,int)->int
+static let web:WebEngines
+fn engines(js:fn(*u8,int,*u8,int)->int,css:fn(*u8,int)->int) -> int:
+    web.js = js
+    web.css = css
+    ret 0
+
 fn _ink(p:*u8,n:int) -> int:
     unsafe:
+        color:fn(*u8,int)->int = web.css
+        if color != 0 && n >= 10: ret color(p,n)
         if _eq(p,n,"white"): ret 0x1000000
         if _eq(p,n,"black"): ret 1
         if _eq(p,n,"red"): ret 0xff0001
@@ -390,6 +401,11 @@ fn _script(p:*u8,n:int) -> int:
     if n < 1 || n > 8192 || stack[depth].style.display == 3: ret 0
     unsafe:
         used:int = 0
+        engine:fn(*u8,int,*u8,int)->int = web.js
+        if engine != 0:
+            used = engine(p,n,&script_text[0],4095)
+            if used < 0 || used > 4095: ret 0
+            ret _render_script(used)
         i:int = _ws(p,0,n)
         while i < n:
             if n-i < 14 || !_same(p+i,"document.write" as *u8,14,false): ret 0
@@ -428,7 +444,11 @@ fn _script(p:*u8,n:int) -> int:
             if i < n:
                 if p[i] != 59: ret 0
                 i = _ws(p,i+1,n)
-        i = 0
+        ret _render_script(used)
+
+fn _render_script(used:int) -> int:
+    unsafe:
+        i:int = 0
         while i < used:
             if script_text[i] == 10 && stack[depth].style.white == 2: _break()
             else: _char(script_text[i] as int)
@@ -546,6 +566,9 @@ fn layout(p:*u8,n:int,html:bool,width:int) -> int:
 
 fn render(width:int) -> int:
     unsafe:
+        if current == 0 && !bare_http.busy() && !bare_http.success():
+            welcome:str = "<style>h1{color:rgb(122,206,255)}p{color:rgb(220,234,250)}</style><h1>TEZZ Web</h1><p>Press Ctrl+L to enter a site. Bare domains open over HTTPS.</p><p>Choose a blue link to follow it or use Alt+Left to go back.</p><p><script>const formats = 'HTML, CSS'; document.write('Reader supports ',formats,' and simple inline JavaScript.');</script></p>"
+            ret layout(welcome as *u8,len(welcome),true,width)
         if !bare_http.success(): ret layout(0 as *u8,0,false,width)
         ret layout(bare_http.data(),bare_http.size(),bare_http.is_html(),width)
 
@@ -555,6 +578,24 @@ fn line(index:int) -> str:
     unsafe:
         if index < 0 || index >= row: ret ""
         ret (&lines[index*128]) as str
+
+// Only infer the scheme for a bare DNS name typed into the address bar.
+fn visit(text:str,now:int) -> int:
+    unsafe:
+        p:*u8 = text as *u8
+        n:int = len(text)
+        if n < 1 || n > 247: ret navigate(text,now)
+        dot:bool = false
+        i:int = 0
+        while i < n && p[i] != 47 && p[i] != 63:
+            if p[i] == 58: ret navigate(text,now)
+            if p[i] == 46: dot = true
+            i += 1
+        if !dot: ret navigate(text,now)
+        addr:[u8;256]
+        memcpy((&addr[0]) as *char,"https://" as *char,8)
+        memcpy((&addr[8]) as *char,p as *char,n+1)
+        ret navigate((&addr[0]) as str,now)
 
 fn navigate(url:str,now:int) -> int:
     unsafe:

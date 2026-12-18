@@ -3,6 +3,8 @@
 // ═══════════════════════════════════════════════════════════════
 
 import "heap"
+import "pmem"
+import "vmem"
 import "rtc"
 import "serial"
 import "boot_status"
@@ -26,7 +28,7 @@ let SEEK_SET:int = 0
 let SEEK_CUR:int = 1
 let SEEK_END:int = 2
 
-let MAX_NODES:int = 128
+let MAX_NODES:int = 1152
 let MAX_FDS:int   = 32
 
 struct VfsNode:
@@ -38,6 +40,9 @@ struct VfsNode:
   parent:int          // node index of parent (-1 for root)
   first_child:int     // first child index (-1 if none)
   next_sibling:int    // next sibling in same directory (-1 if none)
+  extent:int
+  crc:int
+  frames:int
   data_ptr:int        // heap pointer to file content buffer
   perm:int            // permissions (0755 dir, 0644 file)
   in_use:int          // 1 if active, 0 if free
@@ -50,14 +55,14 @@ struct VfsFile:
   flags:int           // open mode flags
   in_use:int          // 1 if open
 
-static let g_nodes:[VfsNode;128]
+static let g_nodes:[VfsNode;1152]
 static let g_node_count:int = 0
 
 static let g_fds:[VfsFile;32]
 
 // Current working directory
 static let g_cwd_idx:int = 0
-static let g_cwd_path:[char;4097]
+static let g_cwd_path:[char;36865]
 
 // Temporary buffer for path manipulation and string returns
 static let g_str_buf:[char;1024]
@@ -65,8 +70,8 @@ static let g_part_buf:[char;64]
 static let g_home:int = -1
 static let g_volume:int
 static let g_create_uid:int
-static let g_snapshot_nodes:[int;128]
-static let g_snapshot_records:[int;128]
+static let g_snapshot_nodes:[int;1152]
+static let g_snapshot_records:[int;1152]
 
 // ─── String Helpers ──────────────────────────────────────────────
 
@@ -114,6 +119,8 @@ fn _alloc_node() -> int:
         g_nodes[i].in_use = 1
         g_nodes[i].first_child = (0 - 1)
         g_nodes[i].next_sibling = (0 - 1)
+        g_nodes[i].extent = 0
+        g_nodes[i].frames = 0
         g_nodes[i].data_ptr = 0
         g_nodes[i].size = 0
         g_nodes[i].capacity = 0
@@ -213,6 +220,12 @@ fn vfs_resolve_path(path:str) -> int:
 
       // Look up child by name
       child:int = vfs_find_child(cur_node, part_str)
+      // Canonicalize mount aliases before descending, including relative paths.
+      if cur_node == 0 && g_home > 0:
+        if _vfs_streq(part_str, "users") != 0: child = g_home
+        if _vfs_streq(part_str, "applications") != 0: child = vfs_find_child(g_home, "apps")
+        if _vfs_streq(part_str, "config") != 0: child = vfs_find_child(g_home, "config")
+        if _vfs_streq(part_str, "var") != 0: child = vfs_find_child(g_home, "var")
       if child == (0 - 1):
         ret (0 - 1)
       if node_type(child) == VFS_TYPE_DIR && !_access(child, 1): ret -1
@@ -386,8 +399,49 @@ fn vfs_touch(path:str) -> int:
 fn vfs_write_file(path:str, content:str) -> int:
   ret write_bytes(path, content, _vfs_strlen(content))
 
+// Large V3 file buffers use physical pages rather than the kernel heap.
+fn _release_data(node:int) -> int:
+  unsafe:
+    if g_nodes[node].frames > 0:
+      pmem.free_n(g_nodes[node].frames, (g_nodes[node].capacity + 4095) / 4096)
+    if g_nodes[node].frames == 0 && g_nodes[node].data_ptr != 0:
+      heap.kfree(g_nodes[node].data_ptr)
+    g_nodes[node].frames = 0
+    g_nodes[node].data_ptr = 0
+    g_nodes[node].capacity = 0
+  ret 0
+
+fn _resize(node:int, cap:int, keep:int) -> int:
+  unsafe:
+    frames:int = 0
+    buf:int = 0
+    if tezzfs.version() == 3 && cap >= 65536:
+      frames = pmem.alloc_pages((cap + 4095) / 4096)
+      if frames <= 0: ret -1
+      buf = vmem.phys_to_virt(frames)
+    else:
+      buf = heap.alloc(cap)
+      if buf == 0: ret -1
+    if keep > 0: sys_memcpy(buf, g_nodes[node].data_ptr, keep)
+    _release_data(node)
+    g_nodes[node].data_ptr = buf
+    g_nodes[node].frames = frames
+    g_nodes[node].capacity = cap
+  ret 0
+
+fn _load_data(node:int) -> int:
+  unsafe:
+    n:int = g_nodes[node].size
+    if n == 0 || g_nodes[node].data_ptr != 0: ret 0
+    if g_nodes[node].extent == 0 || _resize(node, ((n + 511) / 512) * 512 + 1, 0) != 0: ret -1
+    if tezzfs.fetch(g_nodes[node].extent, n, g_nodes[node].crc, g_nodes[node].data_ptr) != 0:
+      _release_data(node)
+      ret -1
+    sys_memset(g_nodes[node].data_ptr + n, 0, 1)
+  ret 0
+
 fn write_bytes(path:str, content:str, c_len:int) -> int:
-  if c_len < 0 || c_len > 1048576 || content == 0: ret -1
+  if c_len < 0 || c_len > 268435456 || content == 0: ret -1
   node:int = vfs_touch(path)
   if node < 0: ret -1
 
@@ -400,12 +454,8 @@ fn write_bytes(path:str, content:str, c_len:int) -> int:
     // If content exceeds buffer capacity, expand buffer
     if c_len + 1 > g_nodes[node].capacity:
       new_cap:int = ((c_len + 512) / 256) * 256
-      new_buf:int = heap.alloc(new_cap)
-      if new_buf == 0: ret (0 - 1)
-      if g_nodes[node].data_ptr != 0:
-        heap.kfree(g_nodes[node].data_ptr)
-      g_nodes[node].data_ptr = new_buf
-      g_nodes[node].capacity = new_cap
+      if _resize(node, new_cap, 0) != 0: ret -1
+    g_nodes[node].extent = 0
 
     dst:*char = g_nodes[node].data_ptr as *char
     i:int = 0
@@ -418,7 +468,7 @@ fn write_bytes(path:str, content:str, c_len:int) -> int:
 
 fn vfs_append_file(path:str, content:str) -> int:
   node:int = vfs_touch(path)
-  if node == (0 - 1): ret (0 - 1)
+  if node < 0: ret -1
 
   c_len:int = _vfs_strlen(content)
   pc:*char = content as *char
@@ -430,17 +480,11 @@ fn vfs_append_file(path:str, content:str) -> int:
 
     old_size:int = g_nodes[node].size
     total_len = old_size + c_len
-    if total_len > 1048576: ret -1
+    if total_len > 268435456 || _load_data(node) != 0: ret -1
     if total_len + 1 > g_nodes[node].capacity:
       new_cap:int = ((total_len + 512) / 256) * 256
-      new_buf:int = heap.alloc(new_cap)
-      if new_buf == 0: ret (0 - 1)
-      if old_size > 0 && g_nodes[node].data_ptr != 0:
-        sys_memcpy(new_buf, g_nodes[node].data_ptr, old_size)
-      if g_nodes[node].data_ptr != 0:
-        heap.kfree(g_nodes[node].data_ptr)
-      g_nodes[node].data_ptr = new_buf
-      g_nodes[node].capacity = new_cap
+      if _resize(node, new_cap, old_size) != 0: ret -1
+    g_nodes[node].extent = 0
 
     dst:*char = g_nodes[node].data_ptr as *char
     i:int = 0
@@ -453,6 +497,7 @@ fn vfs_append_file(path:str, content:str) -> int:
 
 fn readable_file(node:int) -> int:
   if !_access(node, 4) || node_type(node) != VFS_TYPE_FILE: ret 0
+  if _load_data(node) != 0: ret 0
   ret 1
 
 fn vfs_read_file(path:str) -> str:
@@ -472,6 +517,8 @@ fn vfs_remove(path:str) -> int:
     if g_nodes[node].is_readonly != 0: ret (0 - 3) // read-only kernel file protected!
 
     parent:int = g_nodes[node].parent
+    if parent == g_home && tezzfs.version() >= 2 && g_nodes[node].node_type == VFS_TYPE_DIR:
+      if _vfs_name_eq(node,"apps") != 0 || _vfs_name_eq(node,"config") != 0 || _vfs_name_eq(node,"var") != 0: ret -3
     if parent < 0: ret (0 - 1)
 
     // If directory, ensure it has no children
@@ -492,8 +539,7 @@ fn vfs_remove(path:str) -> int:
 
     // Free data buffer if any
     if g_nodes[node].data_ptr != 0:
-      heap.kfree(g_nodes[node].data_ptr)
-      g_nodes[node].data_ptr = 0
+      _release_data(node)
 
     g_nodes[node].in_use = 0
     g_nodes[node].size = 0
@@ -543,7 +589,7 @@ fn vfs_get_owner(node_idx:int) -> int:
 
 fn vfs_copy(src_path:str, dst_path:str) -> int:
   src_node:int = vfs_resolve_path(src_path)
-  if !_access(src_node, 4): ret -1
+  if readable_file(src_node) == 0: ret -1
   if src_node == vfs_resolve_path(dst_path): ret -1
   unsafe:
     if g_nodes[src_node].node_type != VFS_TYPE_FILE: ret (0 - 2)
@@ -585,7 +631,7 @@ fn vfs_get_cwd_path() -> str:
     ret "/"
 
   // Walk up to root and build path
-  chain:[int;128]
+  chain:[int;1152]
   depth:int = 0
   cur:int = g_cwd_idx
   while cur > 0 && depth < MAX_NODES:
@@ -670,7 +716,8 @@ fn _record_name_valid(record:int, length:int) -> bool:
 
 fn _validate_snapshot() -> int:
   addr:int = tezzfs.buffer()
-  end:int = addr + tezzfs.size()
+  end:int = addr + tezzfs.table_size()
+  allocated:int = 0
   count:int = tezzfs.entries()
   index:int = 1
   while index <= count:
@@ -679,7 +726,19 @@ fn _validate_snapshot() -> int:
     kind:int = tezzfs.read_le(addr + 2, 1)
     length:int = tezzfs.read_le(addr + 3, 1)
     bytes:int = tezzfs.read_le(addr + 4, 4)
-    if parent >= index || bytes > end - addr - 48: ret -1
+    if parent >= index: ret -1
+    if tezzfs.version() >= 2:
+      if addr > end - 64 || bytes > tezzfs.size() - allocated: ret -1
+      if tezzfs.read_le(addr + 56, 8) != 0: ret -1
+      extent:int = tezzfs.read_le(addr + 48, 4)
+      if bytes > 0:
+        if tezzfs.version() == 2 && extent != 129 + allocated / 512: ret -1
+        if bytes > 268435456: ret -1
+        allocated += ((bytes + 511) / 512) * 512
+      else:
+        if extent != 0 || tezzfs.read_le(addr + 52, 4) != 0: ret -1
+    else:
+      if bytes > end - addr - 48: ret -1
     if kind != VFS_TYPE_FILE && kind != VFS_TYPE_DIR: ret -1
     if kind == VFS_TYPE_DIR && bytes != 0: ret -1
     if tezzfs.read_le(addr + 8, 2) > 511 || tezzfs.read_le(addr + 10, 2) > 1: ret -1
@@ -691,9 +750,12 @@ fn _validate_snapshot() -> int:
       if tezzfs.read_le(old, 2) == parent && _vfs_streq((addr + 16) as str, (old + 16) as str) != 0: ret -1
       prior += 1
     g_snapshot_records[index] = addr
-    addr += 48 + bytes
+    if tezzfs.version() >= 2: addr += 64
+    else: addr += 48 + bytes
     index += 1
+  if tezzfs.version() >= 2 && allocated != tezzfs.size(): ret -1
   if addr != end: ret -1
+  if tezzfs.version() == 3 && tezzfs.remember(count) != 0: ret -1
   ret 0
 
 fn _discard_children(parent:int) -> int:
@@ -702,7 +764,7 @@ fn _discard_children(parent:int) -> int:
     while child >= 0:
       next:int = g_nodes[child].next_sibling
       _discard_children(child)
-      if g_nodes[child].data_ptr != 0: heap.kfree(g_nodes[child].data_ptr)
+      _release_data(child)
       g_nodes[child].data_ptr = 0
       g_nodes[child].in_use = 0
       child = next
@@ -731,14 +793,41 @@ fn _restore_snapshot() -> int:
       g_nodes[node].next_sibling = g_nodes[parent].first_child
       g_nodes[parent].first_child = node
       if kind == VFS_TYPE_FILE && bytes > 0:
-        data:int = heap.alloc(bytes + 1)
+        if tezzfs.version() == 3:
+          g_nodes[node].extent = tezzfs.read_le(record + 48, 4)
+          g_nodes[node].crc = tezzfs.read_le(record + 52, 4)
+          g_nodes[node].size = bytes
+          if bytes < 4096 && _load_data(node) != 0: ret -1
+          index += 1
+          continue
+        cap:int = bytes + 1
+        if tezzfs.version() >= 2: cap = ((bytes + 511) / 512) * 512 + 1
+        data:int = heap.alloc(cap)
         if data == 0: ret -1
-        sys_memcpy(data, record + 48, bytes)
+        if tezzfs.version() >= 2:
+          if tezzfs.read_extent(record, data) != 0:
+            heap.kfree(data)
+            ret -1
+        else:
+          sys_memcpy(data, record + 48, bytes)
         sys_memset(data + bytes, 0, 1)
         g_nodes[node].data_ptr = data
         g_nodes[node].size = bytes
-        g_nodes[node].capacity = bytes + 1
+        g_nodes[node].capacity = cap
       index += 1
+  ret 0
+
+fn _mount_tree() -> int:
+  if _validate_snapshot() != 0: ret -1
+  ret _restore_snapshot()
+
+fn _mount_dirs() -> int:
+  if tezzfs.version() >= 2 || g_volume == 0:
+    if vfs_find_child(g_home, "user") < 0:
+      if vfs_mkdir("/home/user") > 0: chmod("/home/user", 448)
+    if vfs_find_child(g_home, "apps") < 0: vfs_mkdir("/home/apps")
+    if vfs_find_child(g_home, "config") < 0: vfs_mkdir("/home/config")
+    if vfs_find_child(g_home, "var") < 0: vfs_mkdir("/home/var")
   ret 0
 
 fn mount_home() -> int:
@@ -746,12 +835,11 @@ fn mount_home() -> int:
   if g_home <= 0: ret -1
   g_volume = tezzfs.mount()
   if g_volume == 1:
-    if _validate_snapshot() != 0 && (tezzfs.alternate() != 0 || _validate_snapshot() != 0):
-      g_volume = -1
-    else:
-      if _restore_snapshot() != 0:
+    if _mount_tree() != 0:
+      if tezzfs.alternate() != 0 || _mount_tree() != 0:
         _discard_children(g_home)
         g_volume = -1
+  _mount_dirs()
   private_dir:int = vfs_find_child(g_home, "root")
   if private_dir > 0:
     unsafe:
@@ -763,13 +851,31 @@ fn mount_home() -> int:
     serial.log("TEZZFS", "Volume could not be mounted")
   ret g_volume
 
+// A late retry must never discard RAM files or replace an existing home.
+fn adopt_empty_home() -> int:
+  if g_volume != 0 || g_home <= 0: ret 0
+  if tezzfs.mount() != 1: ret 0
+  if tezzfs.generation() != 1 || tezzfs.entries() != 0 || tezzfs.size() != 0: ret -1
+  if !tezzfs.unused_second_bank(): ret -1
+  g_volume = 1
+  _mount_dirs()
+  serial.log("TEZZFS", "Attached blank boot USB to current /home")
+  ret 1
+
 fn volume_status() -> int: ret g_volume
 
+static let g_sync_issue:str = ""
+
+fn sync_issue() -> str: ret g_sync_issue
+
 fn sync() -> int:
+  g_sync_issue = "No writable home mounted"
   if g_volume != 1: ret -1
+  g_sync_issue = "Invalid home entry or node limit"
   start:int = tezzfs.buffer()
   addr:int = start
   end:int = start + tezzfs.capacity()
+  allocated:int = 0
   count:int = 0
   parent:int = 0
   g_snapshot_nodes[0] = g_home
@@ -777,13 +883,31 @@ fn sync() -> int:
     while parent <= count:
       node:int = g_nodes[g_snapshot_nodes[parent]].first_child
       while node >= 0:
-        if node >= MAX_NODES || count >= MAX_NODES - 1: ret -1
+        if node >= MAX_NODES || count >= tezzfs.limit():
+          g_sync_issue = "Home record limit reached"
+          ret -1
         kind:int = g_nodes[node].node_type
         length:int = g_nodes[node].name_len
         bytes:int = g_nodes[node].size
         if kind != VFS_TYPE_FILE && kind != VFS_TYPE_DIR: ret -1
-        if length < 1 || length > 31 || bytes < 0 || bytes > end - addr - 48: ret -1
-        sys_memset(addr, 0, 48)
+        if length < 1 || length > 31 || bytes < 0: ret -1
+        if tezzfs.version() >= 2:
+          blocks:int = (bytes + 511) / 512
+          if blocks * 512 > tezzfs.capacity() - allocated:
+            g_sync_issue = "Home volume full"
+            ret -1
+          sys_memset(addr, 0, 64)
+          if tezzfs.version() == 3:
+            if bytes > 0 && g_nodes[node].extent > 0:
+              tezzfs.write_le(addr + 48, 4, g_nodes[node].extent)
+              tezzfs.write_le(addr + 52, 4, g_nodes[node].crc)
+          if tezzfs.version() == 2 && blocks > 0: tezzfs.write_le(addr + 48, 4, 129 + allocated / 512)
+          allocated += blocks * 512
+        else:
+          if bytes > end - addr - 48:
+            g_sync_issue = "Home exceeds 1 MiB snapshot"
+            ret -1
+          sys_memset(addr, 0, 48)
         tezzfs.write_le(addr, 2, parent)
         tezzfs.write_le(addr + 2, 1, kind)
         tezzfs.write_le(addr + 3, 1, length)
@@ -792,13 +916,36 @@ fn sync() -> int:
         tezzfs.write_le(addr + 10, 2, g_nodes[node].is_readonly)
         tezzfs.write_le(addr + 12, 4, g_nodes[node].owner_uid)
         sys_memcpy(addr + 16, (&g_nodes[node].name_buf[0]) as int, length)
-        if bytes > 0: sys_memcpy(addr + 48, g_nodes[node].data_ptr, bytes)
+        if tezzfs.version() >= 2:
+          addr += 64
+        else:
+          if bytes > 0: sys_memcpy(addr + 48, g_nodes[node].data_ptr, bytes)
+          addr += 48 + bytes
         count += 1
         g_snapshot_nodes[count] = node
-        addr += 48 + bytes
         node = g_nodes[node].next_sibling
       parent += 1
-  ret tezzfs.save(addr - start, count)
+    // Do not touch either bank until the entire tree fits.
+    if tezzfs.version() >= 2:
+      tezzfs.begin_extents()
+      for i = 0; i < count; i = i+1:
+        rc:int = tezzfs.write_extent(start + i * 64, g_nodes[g_snapshot_nodes[i + 1]].data_ptr)
+        if rc != 0:
+          g_sync_issue = "Home extent write failed"
+          if rc == -2: g_sync_issue = "No contiguous space for a safe save"
+          ret -1
+  result:int = tezzfs.save(addr - start, count, allocated)
+  if result == 0 && tezzfs.version() == 3:
+    if tezzfs.remember(count) != 0:
+      g_volume = -1
+      ret -1
+    unsafe:
+      for i = 0; i < count; i = i+1:
+        id:int = g_snapshot_nodes[i + 1]
+        g_nodes[id].extent = tezzfs.read_le(start + i * 64 + 48, 4)
+        g_nodes[id].crc = tezzfs.read_le(start + i * 64 + 52, 4)
+  g_sync_issue = tezzfs.save_issue()
+  ret result
 
 // ─── Filesystem Initialization & System Files ────────────────────
 
@@ -843,23 +990,33 @@ fn init() -> int:
   vfs_mkdir("/home")
   vfs_mkdir("/boot")
   vfs_mkdir("/doc")
+  vfs_mkdir("/users")
+  vfs_mkdir("/applications")
+  vfs_mkdir("/config")
+  vfs_mkdir("/var")
+  vfs_mkdir("/tmp")
+  vfs_set_owner("/tmp", 1000)
+  vfs_mkdir("/system")
+  vfs_write_file("/system/version", "TEZZOS 0.1.37\n")
+  vfs_set_readonly("/system/version", 1)
+  vfs_set_readonly("/system", 1)
 
   // 2. Populate /etc configuration files
-  vfs_write_file("/etc/os-release", "NAME=\"TEZZOS\"\nVERSION=\"0.1.25\"\nID=\"tezzos\"\nPRETTY_NAME=\"TEZZOS 0.1.25 (x86_64)\"\nBUILD_ENGINE=\"TezzNative v1.0.0\"\nARCH=\"x86_64\"\nBOOTLOADER=\"")
+  vfs_write_file("/etc/os-release", "NAME=\"TEZZOS\"\nVERSION=\"0.1.37\"\nID=\"tezzos\"\nPRETTY_NAME=\"TEZZOS 0.1.37 (x86_64)\"\nBUILD_ENGINE=\"TezzNative v1.0.0\"\nARCH=\"x86_64\"\nBOOTLOADER=\"")
   vfs_append_file("/etc/os-release", boot_status.name())
   vfs_append_file("/etc/os-release", "\"\n")
 
   vfs_write_file("/etc/motd", "=================================================================\n  TEZZOS (x86_64 Higher-Half Long Mode Kernel)\n=================================================================\nWelcome! Pure TezzNative operating system booted successfully.\nType 'help' for command manual, 'ls' to browse filesystem.\n")
 
   vfs_write_file("/etc/hostname", "tezzbox\n")
-  vfs_write_file("/etc/version", "0.1.25\n")
+  vfs_write_file("/etc/version", "0.1.37\n")
 
   vfs_write_file("/etc/fstab", "# <file system> <mount point>   <type>  <options>       <dump>  <pass>\nrootfs          /               vfs     rw,relatime     0       1\ndevfs           /dev            devfs   rw,nosuid       0       0\n")
 
   // 3. Mirror read-only boot metadata in the RAM filesystem.
   vfs_touch("/boot/tezz-kernal.elf")
   vfs_write_file("/boot/tezz-kernal.elf", "TEZZ KERNAL image on boot media\n")
-  vfs_write_file("/boot/kernel.info", "Kernel       : TEZZ KERNAL v0.1.25\nImage        : /boot/tezz-kernal.elf\nArchitecture : x86_64 Higher-Half Long Mode\nVirtual Base : 0xFFFFFFFF80000000\nCompiler     : TezzNative v1.0.0 (tezzc --freestanding)\nDisplay      : Run gpuinfo for the active framebuffer mode\nHeap Memory  : 4096 KB dynamic kernel heap\nCorporate    : TEZZCORP PRIVATE LIMITED (https://tezzcorp.com)\nBootloader   : ")
+  vfs_write_file("/boot/kernel.info", "Kernel       : TEZZ KERNAL v0.1.37\nImage        : /boot/tezz-kernal.elf\nArchitecture : x86_64 Higher-Half Long Mode\nVirtual Base : 0xFFFFFFFF80000000\nCompiler     : TezzNative v1.0.0 (tezzc --freestanding)\nDisplay      : Run gpuinfo for the active framebuffer mode\nHeap Memory  : 32768 KB dynamic kernel heap\nCorporate    : TEZZCORP PRIVATE LIMITED (https://tezzcorp.com)\nBootloader   : ")
   vfs_append_file("/boot/kernel.info", boot_status.name())
   vfs_append_file("/boot/kernel.info", "\n")
 
@@ -872,7 +1029,12 @@ fn init() -> int:
   // 4. Populate /doc documentation files
   vfs_write_file("/doc/readme.txt", "TEZZOS OVERVIEW\n\nTEZZOS is an operating system written in TezzNative by\nTEZZCORP PRIVATE LIMITED (https://tezzcorp.com).\nTEZZ KERNAL runs in x86-64 long mode with higher-half virtual mapping.\n\nCorporate Contact: info@tezzcorp.com\n")
 
-  vfs_write_file("/doc/commands.txt", "TEZZOS COMMAND MANUAL\n\nUser Space & Filesystem:\n  ls [path]         List directory contents with permissions and sizes\n  cd <path>         Change current working directory\n  pwd               Print current working directory path\n  cat <file>        Display content of a text file\n  edit <file>       Create or view text files\n  cp <src> <dst>    Copy file to destination\n  mv <src> <dst>    Move or rename file\n  find <name>       Search for files in directory tree\n  touch <file>      Create an empty file\n  mkdir <dir>       Create a new directory\n  write <f> <t>     Write text into a file\n  append <f><t>     Append text into a file\n  rm <file>         Remove file or empty directory (kernel files protected)\n  stat <path>       Display inode metadata\n  df                Display storage usage\n\nDesktop & Utilities:\n  desktop           Open the session note editor\n  tezz list         List built-in tools\n  tezz run <file>   Run a local console subset program\n  chmod 600 <file>  Set file permissions\n  usb import        Import files from an extra FAT drive\n\nPermissions & System:\n  ssh               Show LAN pairing and transfer status\n  whoami            Display active user identity\n  id                Display UID and GID\n  mouse [reset]     Display or re-probe PS/2 mouse hardware\n  calc <expr>       Evaluate math expression\n  help              Display help overview\n  neofetch          Display TEZZ banner and hardware specs\n  uptime            Display elapsed system uptime\n  date              Display hardware RTC clock\n  clear             Clear terminal screen\n  reboot            Reboot computer\n  shutdown          Power off computer\n")
+  vfs_write_file("/doc/commands.txt", "TEZZOS COMMAND MANUAL\n\nUser Space & Filesystem:\n  ls [path]         List directory contents with permissions and sizes\n  cd <path>         Change current working directory\n  pwd               Print current working directory path\n  cat <file>        Display content of a text file\n  edit <file>       Create or view text files\n  cp <src> <dst>    Copy file to destination\n  mv <src> <dst>    Move or rename file\n  find <name>       Search for files in directory tree\n  touch <file>      Create an empty file\n  mkdir <dir>       Create a new directory\n  write <f> <t>     Write text into a file\n  append <f><t>     Append text into a file\n  rm <file>         Remove file or empty directory (kernel files protected)\n  stat <path>       Display inode metadata\n  df                Display storage usage\n\nDesktop & Utilities:\n  desktop           Open the session note editor\n  tezz list         List built-in tools and installed apps\n  tezz new <id>     Create a TEZ1 starter project in /home\n  tezz run <file>   Run a local console subset program\n  chmod 600 <file>  Set file permissions\n  usb import        Import files from an extra FAT drive\n\nPermissions & System:\n  ssh               Show LAN pairing and transfer status\n  whoami            Display active user identity\n  id                Display UID and GID\n  mouse [reset]     Display or re-probe PS/2 mouse hardware\n  calc <expr>       Evaluate math expression\n  help              Display help overview\n  neofetch          Display TEZZ banner and hardware specs\n  uptime            Display elapsed system uptime\n  date              Display hardware RTC clock\n  clear             Clear terminal screen\n  reboot            Reboot computer\n  shutdown          Power off computer\n")
+
+  vfs_write_file("/doc/hello.tez","// TEZ1 com.tezzcorp.hello 1.0.0\nfn main() -> int:\n  say \"Hello from TEZZOS\"\n  say 6*7\n  ret 0\n")
+  vfs_write_file("/doc/apps.txt","TEZ1 console bundles are unsigned. Review the source before installing.\nTry tezz info /doc/hello.tez and tezz install /doc/hello.tez\nThen tezz launch com.tezzcorp.hello or click its desktop icon.\nRemove with tezz remove com.tezzcorp.hello\nRun sync on persistent home. RAM sessions lose changes at reboot.\nTry tezz new local.demo and edit /home/local.demo.tn in Notes.\nUse tezz run /home/local.demo.tn then tezz pack /home/local.demo.tn.\nUse tezz install /home/local.demo.tez then tezz launch local.demo.\n")
+  vfs_set_readonly("/doc/hello.tez",1)
+  vfs_set_readonly("/doc/apps.txt",1)
 
   // 5. Build User Space (/home/user and /home/root)
   vfs_mkdir("/home/user")
@@ -880,7 +1042,7 @@ fn init() -> int:
 
   vfs_mkdir("/home/user/documents")
   vfs_set_owner("/home/user/documents", 1000)
-  vfs_write_file("/home/user/documents/welcome.txt", "Welcome to TEZZOS User Space!\n\nThis is your private user storage directory. You can create,\nedit, and store personal files here safely.\n\nCommands you can use:\n  edit <file>       Create or edit text files\n  cat <file>        Display file contents\n  cp <src> <dst>    Copy file\n  mv <src> <dst>    Rename / move file\n  desktop           Open the session note editor\n  tezz list         List built-in tools\n  tezz run <file>   Run a local console subset program\n  chmod 600 <file>  Set file permissions\n  usb import        Import files from an extra FAT drive\n  ssh               Show LAN pairing and transfer status\n\nCorporate Information:\nTEZZCORP PRIVATE LIMITED (https://tezzcorp.com/) info@tezzcorp.com\n")
+  vfs_write_file("/home/user/documents/welcome.txt", "Welcome to TEZZOS User Space!\n\nThis is your private user storage directory. You can create,\nedit, and store personal files here safely.\n\nCommands you can use:\n  edit <file>       Create or edit text files\n  cat <file>        Display file contents\n  cp <src> <dst>    Copy file\n  mv <src> <dst>    Rename / move file\n  desktop           Open the session note editor\n  tezz list         List built-in tools and installed apps\n  tezz new <id>     Create a TEZ1 starter project in /home\n  tezz run <file>   Run a local console subset program\n  chmod 600 <file>  Set file permissions\n  usb import        Import files from an extra FAT drive\n  ssh               Show LAN pairing and transfer status\n\nCorporate Information:\nTEZZCORP PRIVATE LIMITED (https://tezzcorp.com/) info@tezzcorp.com\n")
   vfs_set_owner("/home/user/documents/welcome.txt", 1000)
 
   vfs_mkdir("/home/user/downloads")

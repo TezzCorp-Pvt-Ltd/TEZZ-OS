@@ -1,0 +1,11 @@
+AddType application/octet-stream .bin .tezupd
+<IfModule mod_headers.c>
+  Header always set X-Content-Type-Options "nosniff"
+  <FilesMatch "\.(bin|tezupd)$">
+    Header always set Cache-Control "public, max-age=31536000, immutable, no-transform"
+  </FilesMatch>
+  <Files "health.bin">
+    Header always set Cache-Control "no-store"
+    Header always set Access-Control-Allow-Origin "https://status.tezzcorp.com"
+  </Files>
+</IfModule>

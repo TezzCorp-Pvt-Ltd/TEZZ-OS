@@ -18,6 +18,7 @@ struct EfiVolume {
     EfiStatus (*open_volume)(EfiVolume *, EfiFile **);
 };
 
+#endif
 typedef struct {
     uint32_t revision;
     EfiHandle parent;
@@ -26,6 +27,7 @@ typedef struct {
 } EfiLoadedImage;
 
 static const EfiGuid loaded_id = {0x5b1b31a1, 0x9562, 0x11d2, {0x8e,0x3f,0,0xa0,0xc9,0x69,0x72,0x3b}};
+#ifndef TEZZ_EFI_EMBED_KERNEL
 static const EfiGuid volume_id = {0x964e5b22, 0x6459, 0x11d2, {0x8e,0x39,0,0xa0,0xc9,0x69,0x72,0x3b}};
 static const uint16_t kernel_name[] = {'\\','K','E','R','N','A','L','.','E','L','F',0};
 #endif
@@ -43,6 +45,7 @@ typedef EfiStatus (*AllocatePages)(uint32_t, uint32_t, size_t, uint64_t *);
 typedef EfiStatus (*FreePages)(uint64_t, size_t);
 static EfiHandle image;
 static EfiBootServices *boot;
+#include "uefi_disks.h"
 static const EfiSystemTable *firmware;
 static EfiTextOut *console;
 static EfiTextIn *keyboard;
@@ -106,7 +109,24 @@ int64_t efi_release(int64_t address) {
     return -1;
 }
 
-int64_t efi_read_kernel(int64_t address, int64_t capacity) {
+#ifdef TEZZ_AB
+#include "uefi_update.h"
+#endif
+int64_t efi_boot_selection(int64_t address) {
+#ifdef TEZZ_AB
+    memcpy((void *)(uintptr_t)address,&selection,sizeof selection);
+#else
+    memset((void *)(uintptr_t)address,0,48);
+#endif
+    return 0;
+}
+int64_t efi_read_kernel(int64_t address, int64_t capacity, int64_t mode) {
+#ifdef TEZZ_AB
+    if (!mode) {
+        size_t n=choose_update((void *)(uintptr_t)address,(size_t)capacity);
+        if (n) return (int64_t)n;
+    }
+#endif
 #ifdef TEZZ_EFI_EMBED_KERNEL
     size_t bytes = (uintptr_t)tezz_kernel_end - (uintptr_t)tezz_kernel_start;
     if (bytes < 64 || bytes >= (size_t)capacity) return -1;

@@ -1,0 +1,19 @@
+import "../lib/tez_manifest.tn"
+
+fn check(s:str) -> bool: ret tez_manifest.parse(s,len(s))
+
+fn main() -> int:
+    if !check("// TEZ1 a.b 0.0.0\nx"): ret 1
+    if !check("// TEZ1 org.demo2.sample 10.2.3\r\nfn main() -> int:\n  ret 0\n"): ret 2
+    if len(tez_manifest.id()) != 16 || len(tez_manifest.release()) != 6: ret 3
+    if check("// TEZ1 ../evil.a 1.0.0\nx"): ret 4
+    if check("// TEZ1 org..demo 1.0.0\nx"): ret 5
+    if check("// TEZ1 org.demo 1.0.00\nx"): ret 6
+    if check("// TEZ1 org.demo 1.0.1.extra\nx"): ret 7
+    if check("// TEZ1 org.demo 1.0.0"): ret 8
+    if check("// TEZ1 a.012345678901234567890123456 1.0.0\nx"): ret 9
+    if check("// TEZ1 demo 1.0.0\nx"): ret 10
+    if check("// TEZ1 org.abcde0123456789012345678 1.0.0\nx"): ret 11
+    if len(tez_manifest.id()) != 0 || len(tez_manifest.release()) != 0: ret 12
+    say "TEZ1 manifest checks passed"
+    ret 0

@@ -76,7 +76,7 @@ enum Stage { BANNER,KEXINIT,ECDH,NEWKEYS,SERVICE,AUTH,APPROVAL,CHANNEL,SESSION,I
 static struct {
     br_hmac_drbg_context rng;
     Byte key[32],host[104],client[104],mac[6];
-    uint64_t expires;
+    uint64_t expires; /* 0 off, UINT64_MAX local development mode */
     U32 ip,mask;
     int paired,sharing;
 } server;
@@ -616,7 +616,10 @@ int64_t tezz_ssh_step(int64_t now,int64_t addr,int64_t mask) {
     }
     server.ip=addr; server.mask=mask;
     if(peer.ip) {
-        if(ticks>=peer.deadline || peer.retries>=6) {
+        /* Only a paired interactive shell may wait indefinitely. Half-open,
+           pending and closing peers still have to release the single slot. */
+        int untimed=server.expires==UINT64_MAX && server.paired && peer.stage==INTERACTIVE;
+        if((!untimed && ticks>=peer.deadline) || peer.retries>=6) {
             if(peer.connected) send_segment(20,0);
             drop();
         }
@@ -634,7 +637,7 @@ const char *ABI tezz_ssh_control(int64_t action) {
         if(peer.connected) send_segment(20,0);
         stop();
     }
-    if(action==1 && !server.expires) {
+    if((action==1 || action==6) && !server.expires) {
         U32 hosts=~server.mask;
         if(!server.ip || !server.mask || hosts<3 || (hosts&(hosts+1)))
             return "SSH needs a local IPv4 address and netmask. Run net.";
@@ -647,10 +650,14 @@ const char *ABI tezz_ssh_control(int64_t action) {
         text(&w,HOST); text(&w,"nistp256"); blob(&w,pub,65);
         if(w.bad || w.n!=104) { stop(); return "SSH host key error."; }
         tezz_nic_mac(server.mac);
-        server.expires=ticks+900000;
+        server.expires=action==6?UINT64_MAX:ticks+900000;
         tezz_local_listener=receive;
     }
     if(!server.expires) return "SSH off. Use ssh on after connecting to a trusted LAN.";
+    if(action==6 && server.expires!=UINT64_MAX)
+        return "Timed SSH active. Run ssh off, then ssh dev to pair again.";
+    if(action==1 && server.expires==UINT64_MAX)
+        return "Untimed SSH active. Run ssh off, then ssh on for timed access.";
     if(action==5) { server.sharing=0; return "SSH file sharing disabled."; }
     if(action==4) {
         if(!server.paired) return "Approve a client key first.";
@@ -665,14 +672,18 @@ const char *ABI tezz_ssh_control(int64_t action) {
             return "Run ssh and verify the pending client fingerprint first.";
         memcpy(server.client,peer.key,104); server.paired=1;
         if(!key_ok()) { stop(); return "SSH pairing failed. Service stopped."; }
-        return "SSH key approved for this window. Use ssh off to revoke.";
+        return server.expires==UINT64_MAX ?
+            "SSH key approved. No session timer. Use ssh off to revoke." :
+            "SSH key approved for this window. Use ssh off to revoke.";
     }
     char fp[44];
     fingerprint(server.host,fp);
     Writer w={(Byte *)status,0,sizeof status,0};
     #define SHOW(s) add(&w,s,strlen(s))
     SHOW(server.sharing?"SSH read/write in /home/share. Use ssh unshare.":"SSH read-only");
-    SHOW(" LAN port 2222, user tezz, 15 min max\nHost SHA256:");
+    SHOW(" LAN port 2222, user tezz");
+    SHOW(server.expires==UINT64_MAX?", DEV untimed. Stop with ssh off":", 15 min max");
+    SHOW("\nHost SHA256:");
     SHOW(fp);
     if(peer.stage==APPROVAL) {
         fingerprint(peer.key,fp); peer.reviewed=1;

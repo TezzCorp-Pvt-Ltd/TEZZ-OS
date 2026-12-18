@@ -79,7 +79,7 @@ def verify(args, folder):
     assert unpack_from("<I", data, fat*512+32)[0] == count
     assert size >= 4099 and len(data) == (start+size)*512
     home = start*512
-    for offset, magic, length in [(home, b"TZFSVOL1", 20), (home+512, b"TZFSSNP1", 28)]:
+    for offset, magic, length in [(home, b"TZFSVOL2", 20), (home+512, b"TZFSSNP2", 28)]:
         assert data[offset:offset+8] == magic
         assert crc32(data[offset:offset+length]) == unpack_from("<I", data, offset+length)[0]
     before = sha256(data[:home]).digest()

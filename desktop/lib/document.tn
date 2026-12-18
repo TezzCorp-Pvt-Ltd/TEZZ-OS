@@ -3,8 +3,8 @@ import "./files.tn"
 import "tzgui.input_buffer"
 
 static let name:[u8;256]
-static let original:[u8;4097]
-static let buffer:[u8;4097]
+static let original:[u8;65537]
+static let buffer:[u8;65537]
 static let current:[u8;512]
 static let start:int
 static let end:int
@@ -22,22 +22,76 @@ fn join_position() -> int:
     while j > 0 && buffer[j-1] != 10: j -= 1
     ret i-j
 
-// Show neighboring lines in the expanded view, including unsaved edits.
-static let context:[u8;4612]
-fn preview(text:str,above:int) -> str:
+static let context:[u8;512]
+static let candidate:[u8;32]
+fn untitled() -> bool:
     unsafe:
-        pos:int = start
-        while pos > 0 && above > 0:
-            pos -= 1
-            while pos > 0 && buffer[pos-1] != 10: pos -= 1
-            above -= 1
-        n:int = start-pos
-        memcpy((&context[0]) as *char,(&buffer[pos]) as *char,n)
-        context[n] = 62 as u8
-        context[n+1] = 32 as u8
-        n += 2
-        n += files._text(&context[n],text,512)
-        memcpy((&context[n]) as *char,(&buffer[end]) as *char,size-end+1)
+        files._text(&candidate[0],"/home/Untitled00.txt",32)
+        i:int = 1
+        while i < 100:
+            candidate[14] = (48+i/10) as u8
+            candidate[15] = (48+i%10) as u8
+            if files.tezz_fs_resolve((&candidate[0]) as str) < 0: ret load((&candidate[0]) as str)
+            i += 1
+        ret false
+
+fn row() -> int:
+    i:int = 0
+    n:int = 0
+    while i < start:
+        if buffer[i] == 10: n += 1
+        i += 1
+    ret n
+
+fn position(delta:int) -> int:
+    pos:int = start
+    while delta < 0:
+        if pos == 0: ret -1
+        pos -= 1
+        while pos > 0 && buffer[pos-1] != 10: pos -= 1
+        delta += 1
+    while delta > 0:
+        while pos < size && buffer[pos] != 10: pos += 1
+        if pos >= size: ret -1
+        pos += 1
+        delta -= 1
+    ret pos
+
+fn jump(delta:int) -> bool:
+    pos:int = position(delta)
+    if pos < 0: ret false
+    start = pos
+    ret true
+
+fn neighbor(delta:int) -> str:
+    unsafe:
+        pos:int = position(delta)
+        if pos < 0: ret ""
+        i:int = 0
+        while pos+i < size && buffer[pos+i] != 13 && buffer[pos+i] != 10 && i < 511:
+            context[i] = buffer[pos+i]
+            i += 1
+        context[i] = 0 as u8
+        ret (&context[0]) as str
+
+fn summary(text:str) -> str:
+    unsafe:
+        n:int = files._text(&context[0],"Ln ",512)
+        value:int = row()+1
+        k:int = 0
+        while k < 2:
+            d:int = 100000
+            while d > 1 && d > value: d /= 10
+            while d > 0:
+                context[n] = (48+(value/d)%10) as u8
+                n += 1
+                d /= 10
+            if k == 0:
+                n += files._text(&context[n],"   /   ",512-n)
+                value = size-(end-start)+len(text)
+            k += 1
+        if crlf: files._text(&context[n]," bytes   CRLF",512-n)
+        else: files._text(&context[n]," bytes   LF",512-n)
         ret (&context[0]) as str
 
 fn path() -> str:
@@ -57,7 +111,7 @@ fn load(s:str) -> bool:
         if node >= 0 && files.tezz_fs_readable(node) == 0: ret false
         text:str = files.tezz_fs_read(s)
         n:int = len(text)
-        if len(s) == 0 || len(s) > 255 || n > 4096 || (node >= 0 && n != files.tezz_fs_size(node)): ret false
+        if len(s) == 0 || len(s) > 255 || n > 65536 || (node >= 0 && n != files.tezz_fs_size(node)): ret false
         p:*u8 = text as *u8
         i:int = 0
         first:int = 0
@@ -74,8 +128,8 @@ fn load(s:str) -> bool:
         crlf = windows
         existed = node >= 0
         files._text(&name[0],s,256)
-        files._text(&original[0],text,4097)
-        files._text(&buffer[0],text,4097)
+        files._text(&original[0],text,65537)
+        files._text(&buffer[0],text,65537)
         revision = n
         size = n
         start = 0
@@ -87,13 +141,13 @@ fn change(text:str,op:int,a:int,b:int) -> bool:
     unsafe:
         n:int = len(text)
         next:int = size + n - (end-start)
-        if next > 4096 || n > 511: ret false
+        if next > 65536 || n > 511: ret false
         if op == 3:
             if a > b:
                 tmp:int = a
                 a = b
                 b = tmp
-            if a < 0 || b > n || next-(b-a)+1+(crlf as int) > 4096: ret false
+            if a < 0 || b > n || next-(b-a)+1+(crlf as int) > 65536: ret false
         memmove((&buffer[start+n]) as *char,(&buffer[end]) as *char,size-end+1)
         memcpy((&buffer[start]) as *char,text as *char,n)
         size = next
@@ -120,6 +174,29 @@ fn change(text:str,op:int,a:int,b:int) -> bool:
             buffer[after-1] = 10 as u8
             start = after
         ret true
+
+// Search after the caret and wrap once. Stored positions are UTF-8 byte offsets.
+fn find_next(query:str,caret:int) -> int:
+    unsafe:
+        q:*u8 = query as *u8
+        n:int = len(query)
+        if n == 0 || n > size: ret -1
+        first:int = start+caret
+        if first < start || first > end: first = start
+        if first == size: first = 0
+        i:int = first
+        while true:
+            j:int = 0
+            if i+n <= size:
+                while j < n && buffer[i+j] == q[j]: j += 1
+            if j == n:
+                start = i
+                while start > 0 && buffer[start-1] != 10: start -= 1
+                ret i-start
+            i += 1
+            if i >= size: i = 0
+            if i == first: ret -1
+    ret -1
 
 fn save(target:str,create:bool) -> int:
     unsafe:

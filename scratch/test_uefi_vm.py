@@ -312,7 +312,7 @@ def verify(guest, usb, empty_usb, loader):
     wait_frame(live, text_rect, "Page Down")
     guest.type("version\n")
     guest.until(lambda: "TezzNative v1.0.0" in guest.log(), "current compiler version")
-    guest.until(lambda: "Kernel       : TEZZ KERNAL v0.1.25" in guest.log(), "kernel name")
+    guest.until(lambda: "Kernel       : TEZZ KERNAL v0.1.32" in guest.log(), "kernel name")
     guest.type("cat /boot/kernel.info\n")
     guest.until(lambda: "Image        : /boot/tezz-kernal.elf" in guest.log(), "kernel image path")
     guest.until(lambda: f"Bootloader   : {loader}" in guest.log(), "boot metadata")
@@ -320,8 +320,9 @@ def verify(guest, usb, empty_usb, loader):
     guest.until(lambda: 'NAME="TEZZOS"' in guest.log(), "TEZZOS name")
     guest.type("gpuinfo\n")
     guest.until(lambda: f"{width}x{height} at 32 bpp" in guest.log(), "reported framebuffer geometry")
+    before = len(guest.log())
     guest.type("tezz install example\n")
-    guest.until(lambda: "Package operation unavailable on this kernel." in guest.log(), "package failure status")
+    guest.until(lambda: "Expected a .tez bundle" in guest.log()[before:], "reject non-bundle install")
 
 
 def verify_recovery(guest, choice, usb):
@@ -332,7 +333,7 @@ def verify_recovery(guest, choice, usb):
         guest.until(lambda: "Recovery Terminal ready" in guest.log(), "recovery terminal")
         sleep(0.4)
         guest.type("version\n")
-        guest.until(lambda: "TEZZOS version 0.1.25" in guest.log(), "version")
+        guest.until(lambda: "TEZZOS version 0.1.32" in guest.log(), "version")
         before = guest.capture("shell")
         if choice == 4:
             assert "Minimal keyboard recovery" in guest.log() and "[USB]" not in guest.log()

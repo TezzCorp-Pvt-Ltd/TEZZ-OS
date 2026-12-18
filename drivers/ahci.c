@@ -1,5 +1,6 @@
 #include <stddef.h>
-#include <stdint.h>
+#include "ahci.h"
+extern int memcmp(const void *, const void *, size_t);
 
 #define TEZZ_ABI __attribute__((ms_abi))
 extern int64_t TEZZ_ABI pci__get_count(void);
@@ -46,6 +47,29 @@ static volatile uint32_t *hba, *port;
 static uint8_t *dma;
 static uint64_t dma_phys, sectors;
 static unsigned pci_index, port_index, failed;
+static SataDisk current;
+static uint64_t read_sectors, written_sectors, flushes, command_errors;
+int64_t TEZZ_ABI tezz_ahci_stat(int64_t field) {
+    switch (field) {
+        case 0: return read_sectors;
+        case 1: return written_sectors;
+        case 2: return flushes;
+        case 3: return command_errors;
+        default: return 0;
+    }
+}
+static const char *error_message = "";
+const SataDisk *tezz_ahci_current(void) { return &current; }
+const char *tezz_ahci_error(void) { return error_message; }
+
+static void ata_string(char *dst, const uint16_t *words, unsigned length) {
+    for (unsigned i=0; i<length; ++i) {
+        unsigned c=(words[i/2] >> (i&1 ? 0 : 8)) & 255;
+        dst[i] = c>=32 && c<127 ? (char)c : ' ';
+    }
+    while (length && dst[length-1]==' ') --length;
+    dst[length]=0;
+}
 
 static int wait_clear(volatile uint32_t *reg, uint32_t mask) {
     for (unsigned attempt = 0; attempt < 2000000; ++attempt) {
@@ -64,6 +88,12 @@ static int stop_port(volatile uint32_t *registers) {
 
 static int command(unsigned opcode, uint64_t lba, unsigned count, void *buffer, unsigned write) {
     if (!port || failed) return -1;
+    if (opcode!=ATA_IDENTIFY && (!sectors || (port[PORT_SSTS/4]&15)!=3 ||
+        (port[PORT_IS/4]&((1u<<6)|(1u<<22))))) {
+        error_message="SATA link changed";
+        sectors=0;
+        return -1;
+    }
     CommandHeader *header = (void *)dma;
     CommandTable *table = (void *)(dma + COMMAND_OFFSET);
     uint8_t *data = dma + DATA_OFFSET;
@@ -99,12 +129,19 @@ static int command(unsigned opcode, uint64_t lba, unsigned count, void *buffer, 
         if (!(port[PORT_CI / 4] & 1)) {
             __asm__ volatile("mfence" ::: "memory");
             if ((port[PORT_TFD / 4] & 0xa9) || header->transferred != bytes) break;
+            if (opcode==ATA_READ_EXT) read_sectors+=count;
+            if (opcode==ATA_WRITE_EXT) written_sectors+=count;
+            if (opcode==ATA_FLUSH_EXT) ++flushes;
             if (!write && bytes && buffer) memcpy(buffer, data, bytes);
             return 0;
         }
         __asm__ volatile("pause");
     }
 error:
+    ++command_errors;
+    error_message = opcode==ATA_IDENTIFY ? "IDENTIFY failed" :
+                    opcode==ATA_FLUSH_EXT ? "ATA flush failed" :
+                    write ? "ATA write failed" : "ATA read failed";
     /* An unfinished command may still own the DMA pages. Retire the port before reuse. */
     if (stop_port(port)) failed = 1;
     port = NULL;
@@ -131,7 +168,27 @@ static int configure_hba(unsigned index) {
         return -1;
     }
     registers[HBA_GHC / 4] = (registers[HBA_GHC / 4] | 0x80000000u) & ~2u;
+    current.controller = (uint32_t)pci__read_32(bus,device,fn,0);
     hba = registers;
+    return 0;
+}
+
+static int read_identity(void) {
+    if (command(ATA_IDENTIFY, 0, 1, NULL, 0)) return -1;
+    const uint16_t *w = (const void *)(dma + DATA_OFFSET);
+    ata_string(current.model,w+27,40);
+    ata_string(current.serial,w+10,20);
+    current.rotation=w[217];
+    current.logical=512;
+    if ((w[106]&0xd000)==0x5000) {
+        uint32_t words=w[117] | ((uint32_t)w[118]<<16);
+        current.logical=words>=256 && words<=UINT32_MAX/2 ? words*2 : 0;
+    }
+    current.sectors=(uint64_t)w[100] | (uint64_t)w[101]<<16 |
+                    (uint64_t)w[102]<<32 | (uint64_t)w[103]<<48;
+    if (!current.sectors || current.sectors>(UINT64_C(1)<<48)) return -1;
+    sectors = (w[83]&0xe400)==0x6400 && current.logical==512 ? current.sectors : 0;
+    current.registers=port;
     return 0;
 }
 
@@ -159,14 +216,38 @@ static int identify(volatile uint32_t *registers) {
     }
     if (signature != 0x00000101) return -1;
     registers[PORT_CMD / 4] |= CMD_ST;
-    if (command(ATA_IDENTIFY, 0, 1, NULL, 0)) return -1;
-    const uint16_t *words = (const void *)(dma + DATA_OFFSET);
-    /* LBA48, FLUSH CACHE EXT, and 512-byte logical sectors. */
-    if ((words[83] & 0xe400) != 0x6400 ||
-        ((words[106] & 0xd000) == 0x5000 && (words[117] != 256 || words[118] != 0))) return -1;
-    sectors = (uint64_t)words[100] | (uint64_t)words[101] << 16 |
-              (uint64_t)words[102] << 32 | (uint64_t)words[103] << 48;
-    return sectors && sectors <= (UINT64_C(1) << 48) ? 0 : -1;
+    return read_identity();
+}
+
+/* A write target is pinned to one physical port and the original ATA identity.
+ * Never move it to another port after a disconnect or failed command. */
+int tezz_ahci_verify(const SataDisk *target) {
+    if (!port || failed || target->registers!=port || !target->serial[0] ||
+        (port[PORT_SSTS/4]&15)!=3 || (port[PORT_IS/4]&((1u<<6)|(1u<<22))) ||
+        read_identity() || !sectors || sectors!=target->sectors ||
+        memcmp(current.serial,target->serial,20) || memcmp(current.model,target->model,40)) {
+        error_message="SATA target changed or unavailable";
+        sectors=0;
+        return -1;
+    }
+    return 0;
+}
+
+int tezz_ahci_select(const SataDisk *target) {
+    if (failed || port || !target->registers || !target->serial[0]) return -1;
+    current=*target;
+    if (identify(target->registers) || tezz_ahci_verify(target)) return -1;
+    return 0;
+}
+
+int tezz_ahci_reselect(const SataDisk *target) {
+    if (failed || (port && stop_port(port))) {
+        failed=1;
+        return -1;
+    }
+    port=NULL;
+    sectors=0;
+    return tezz_ahci_select(target);
 }
 
 int64_t TEZZ_ABI tezz_ahci_next(void) {
@@ -178,7 +259,7 @@ int64_t TEZZ_ABI tezz_ahci_next(void) {
     sectors = 0;
     if (!dma) {
         int64_t address = pmem__alloc_n(DMA_PAGES);
-        if (address <= 0 || ((uint64_t)address >> 32)) return 0;
+        if (address <= 0 || (uint64_t)address > (UINT64_C(1)<<32)-DMA_PAGES*4096) return 0;
         dma_phys = (uint64_t)address;
         dma = (void *)(uintptr_t)vmem__phys_to_virt(address);
     }
@@ -190,7 +271,8 @@ int64_t TEZZ_ABI tezz_ahci_next(void) {
                 unsigned index = port_index++;
                 if (!(implemented & (1u << index))) continue;
                 volatile uint32_t *registers = hba + 0x100 / 4 + index * 0x80 / 4;
-                if (!identify(registers)) return (int64_t)sectors;
+                current.port=index;
+                if (!identify(registers)) return (int64_t)current.sectors;
                 if (port && stop_port(port)) failed = 1;
                 port = NULL;
             }
@@ -203,7 +285,7 @@ int64_t TEZZ_ABI tezz_ahci_next(void) {
 }
 
 static int transfer(int64_t lba, int64_t count, void *data, unsigned write) {
-    if (!data || lba < 0 || count < 1 || (uint64_t)lba >= sectors ||
+    if (!port || failed || !data || lba < 0 || count < 1 || (uint64_t)lba >= sectors ||
         (uint64_t)count > sectors - (uint64_t)lba) return -1;
     uint8_t *buffer = data;
     while (count) {

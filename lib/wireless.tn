@@ -8,6 +8,9 @@ import "serial"
 
 extern fn tezz_station_address(field:int,mac:int) -> str
 extern fn tezz_station_open(now:int) -> int
+extern fn tezz_station_retry() -> int
+extern fn tezz_station_rejoin(count:int) -> int
+extern fn tezz_station_forget() -> int
 extern fn tezz_station_close() -> int
 extern fn tezz_station_status() -> str
 extern fn tezz_station_step(now:int) -> int
@@ -182,6 +185,7 @@ static let g_wifi_id:int
 // 1 INIT, 2 transition after DMA shutdown, 3 runtime, 4 cancelling.
 static let scan_stage:int
 static let scan_wait:int
+static let reconnect:int
 static let scan_done:bool
 
 fn station_detail(field:int) -> int:
@@ -263,6 +267,8 @@ fn lmac_version() -> int: ret iwl_boot.lmac_version()
 fn umac_version() -> int: ret iwl_boot.umac_version()
 
 fn radio_stop() -> int:
+  reconnect = 0
+  tezz_station_forget()
   if iwl_boot.state() < 0: ret -1
   if iwl_boot.state() > 0:
     if scan_stage != 0: scan_stage = 4
@@ -302,6 +308,7 @@ fn _commands(now:int) -> int:
     ret iwl_boot.close_service(now,"Wi-Fi stopped")
   if scan_done:
     if tezz_station_step(now) == 0: ret 7
+    if tezz_station_retry() == 1: reconnect = now+30000
     tezz_station_close()
     iwl_service.stop()
     ret iwl_boot.close_service(now,tezz_station_status())
@@ -314,6 +321,9 @@ fn _commands(now:int) -> int:
   if result == 2:
     scan_done = true
     tezz_station_open(now)
+    if reconnect > 0:
+      reconnect = 0
+      tezz_station_rejoin(iwl_scan.count())
     if iwl_scan.count() > 0: ret 7
     tezz_station_close()
   iwl_service.stop()
@@ -326,6 +336,9 @@ fn _commands(now:int) -> int:
   ret iwl_boot.close_service(now,iwl_service.status())
 
 fn radio_step(now:int) -> int:
+  if reconnect > 0 && (now >= reconnect || iwl_boot.state() < 0):
+    reconnect = 0
+    tezz_station_forget()
   if iwl_boot.state() == 0:
     if scan_wait > now: ret 1
     state:int = iwl8265.step(now)
@@ -348,6 +361,12 @@ fn radio_step(now:int) -> int:
       iwl_boot.clear_result()
       ret 1
     scan_stage = 0
+    if reconnect > 0:
+      if scan_done && ended == 0 && radio_scan() == 0:
+        scan_wait = now+500
+        ret 1
+      reconnect = 0
+      tezz_station_forget()
     ret ended
   if phase == 7: ret _commands(now)
   if phase != 4: ret phase

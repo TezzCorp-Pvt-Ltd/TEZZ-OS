@@ -1,5 +1,6 @@
 import "event"
 import "./calendar.tn"
+import "./files.tn"
 import "bare_net"
 import "frame"
 import "gui"
@@ -39,6 +40,7 @@ extern fn tezz_wifi_present() -> int
 extern fn tezz_wifi_phase() -> int
 extern fn tezz_wifi_request(stop:int) -> int
 extern fn tezz_ssh_step(now:int,addr:int,mask:int) -> int
+extern fn tezz_wifi_cancel_retry() -> int
 extern fn tezz_wifi_step(now:int) -> int
 extern fn tezz_wifi_status() -> str
 extern fn tezz_wifi_adapter() -> str
@@ -104,7 +106,7 @@ struct Desktop:
     capture:int
 
 fn _title_height() -> int: ret 28
-fn _task_height() -> int: ret 44
+fn _task_height() -> int: ret 68
 fn _grip_size() -> int: ret 14
 
 fn _contains(box:TzRect, x:int, y:int) -> bool:
@@ -154,8 +156,8 @@ fn desktop_attach(desktop:*Desktop, app:*TzApp, window:*TzAppWindow, index:int, 
 fn attach_terminal(desktop:*Desktop) -> int:
     unsafe:
         width:int = frame._tz_min(848,desktop[0].screen.width - 24)
-        height:int = frame._tz_min(464,desktop[0].screen.height - 92)
-        box:TzRect = TzRect{x:(desktop[0].screen.width-width)/2,y:28+(desktop[0].screen.height-height-72)/2,w:width,h:height}
+        height:int = frame._tz_min(464,desktop[0].screen.height - 116)
+        box:TzRect = TzRect{x:(desktop[0].screen.width-width)/2,y:28+(desktop[0].screen.height-height-96)/2,w:width,h:height}
         term:*DesktopView = &desktop[0].views[2]
         term[0] = DesktopView{bounds:box,title:"Terminal",label_width:gui.gui_text_measure("Terminal",14,500,"")}
         desktop[0].order[0] = 0
@@ -239,12 +241,12 @@ fn terminal(desktop:*Desktop) -> int:
     ret _focus(desktop,2)
 
 fn _net_popup_rect(width:int, height:int) -> TzRect:
-    ret TzRect{x:frame._tz_max(8,width-352),y:frame._tz_max(8,height-370),w:344,h:318}
+    ret TzRect{x:frame._tz_max(8,width-352),y:frame._tz_max(8,height-394),w:344,h:318}
 
 fn _wifi_box(width:int,height:int) -> TzRect:
     w:int = frame._tz_min(width-16,408)
-    h:int = frame._tz_min(height-60,360)
-    ret TzRect{x:width-w-8,y:height-h-52,w:w,h:h}
+    h:int = frame._tz_min(height-84,360)
+    ret TzRect{x:width-w-8,y:height-h-76,w:w,h:h}
 
 // Anchor each view to the taskbar. Repaint the full bounds on transitions.
 fn _wifi_view(d:*Desktop) -> TzRect:
@@ -273,15 +275,16 @@ fn toggle_net_popup(desktop:*Desktop, show:bool) -> int:
         if show && !desktop[0].net_popup:
             desktop[0].net_choice = 0
             desktop[0].wifi_details = false
-        if desktop[0].net_popup != show && _mark(desktop,TzRect{x:desktop[0].screen.width-265,y:desktop[0].screen.height-44,w:100,h:44}) < 0: ret -1
+        if desktop[0].net_popup != show && _tray_damage(desktop) < 0: ret -1
         desktop[0].net_popup = show
         pop:TzRect = _wifi_box(desktop[0].screen.width,desktop[0].screen.height)
         ret _mark(desktop,TzRect{x:pop.x-2,y:pop.y-2,w:pop.w+4,h:pop.h+4})
 
 fn _notice_box(width:int,height:int) -> TzRect:
-    ret TzRect{x:width-244,y:height-100,w:232,h:44}
+    ret TzRect{x:width-244,y:height-124,w:232,h:44}
 
 fn _wired_enable(enable:bool) -> int:
+    if !enable: tezz_wifi_cancel_retry()
     if enable && tezz_link() == 6:
         tezz_nic_step(0)
     else if enable == bare_net.is_enabled(): ret 0
@@ -381,6 +384,7 @@ fn desktop_tick(desktop:*Desktop, now:int) -> int:
             changed:bool = desktop[0].link != link || desktop[0].phone != phone
             desktop[0].phone = phone
             desktop[0].power = power
+            if picked < 0 && files.refresh_shortcuts() && desktop_invalidate(desktop) < 0: ret -1
             desktop[0].update_at = now + 1000000
             calendar.update(tezz_calendar(),desktop[0].twelve,desktop[0].region,desktop[0].quarters)
             desktop[0].link = link
@@ -388,7 +392,7 @@ fn desktop_tick(desktop:*Desktop, now:int) -> int:
             if changed && desktop[0].net_popup && _mark(desktop,_wifi_box(desktop[0].screen.width,desktop[0].screen.height)) < 0: ret -1
             width:int = desktop[0].screen.width
             if width >= 640:
-                ret _mark(desktop,TzRect{x:width-265,y:desktop[0].screen.height-44,w:265,h:44})
+                ret _tray_damage(desktop)
         ret 0
 
 fn _route(desktop:*Desktop, index:int, input:GuiEvent) -> int:
@@ -451,6 +455,7 @@ fn _resize_drag(desktop:*Desktop, index:int, dx:int, dy:int, primary:bool) -> in
         minimum_h:int = 130
         if index == 0: minimum_h = 176
         minimum_w:int = 256
+        if index == 0: minimum_w = 400
         if index == 1:
             minimum_w = 500
             minimum_h = 350
@@ -470,11 +475,42 @@ fn _resize_drag(desktop:*Desktop, index:int, dx:int, dy:int, primary:bool) -> in
         if _set_bounds(desktop, index, desktop[0].proposal) < 0: ret -1
         ret 0
 
+// All hit targets share the same geometry as their glass backgrounds.
+struct Tray:
+    net:int
+    battery:int
+    clock:int
+    clock_width:int
+
+fn _tray(width:int,twelve:bool) -> Tray:
+    cw:int = 100
+    if twelve: cw = 122
+    clock:int = width-16-cw
+    battery:int = clock-72
+    ret Tray{net:battery-118,battery:battery,clock:clock,clock_width:cw}
+
+// A clock format change moves the entire tray. Cover both the old and new
+// rectangles even when only this second's status changed.
+fn _tray_left(width:int) -> int:
+    wide:Tray = _tray(width,true)
+    ret wide.net-6
+
+fn _tray_damage(d:*Desktop) -> int:
+    unsafe:
+        w:int = d[0].screen.width
+        if w < 640: ret 0
+        x:int = _tray_left(w)
+        ret _mark(d,TzRect{x:x,y:d[0].screen.height-_task_height(),w:w-x,h:_task_height()})
+
 fn _tab_width(width:int) -> int:
-    ret frame._tz_min(112,(width-317)/5)
+    ret frame._tz_min(58,(_tray_left(width)-30)/6)
+
+fn _center_text(screen:*GuiSurface,clip:*TzRect,x:int,y:int,w:int,title:str,color:int,size:int) -> int:
+    advance:int = gui.gui_text_measure(title,size,500,"")
+    ret _text_c(screen,clip,x+(w-advance)/2,y,title,color,size)
 
 fn _menu_rect(height:int) -> TzRect:
-    ret TzRect{x:8,y:height-300,w:240,h:248}
+    ret TzRect{x:8,y:height-324,w:240,h:248}
 
 fn _menu(desktop:*Desktop, mode:int) -> int:
     unsafe:
@@ -603,6 +639,7 @@ fn _wifi_input(d:*Desktop,e:GuiEvent) -> int:
 fn desktop_input(desktop:*Desktop, input:*GuiEvent) -> int:
     unsafe:
         event:GuiEvent = input[0]
+        if picked >= 0: ret _tile_drag(desktop,event)
         active:int = desktop[0].active
         if event.kind == TZ_EVENT_KEY && event.key == 117 && desktop[0].drag < 0 && desktop[0].capture < 0:
             if desktop[0].menu != 0: _menu(desktop,0)
@@ -667,6 +704,12 @@ fn desktop_input(desktop:*Desktop, input:*GuiEvent) -> int:
             if event.key == 116: ret _focus(desktop, 4)
             if (event.mods & 4) != 0 && desktop[0].capture < 0:
                 if event.key == 9: ret _cycle(desktop)
+                if event.key == 37: ret _split(desktop,0)
+                if event.key == 39: ret _split(desktop,1)
+                if event.key == 68:
+                    while desktop[0].active >= 0:
+                        if _hide(desktop,desktop[0].active,true) < 0: ret -1
+                    ret 0
                 if active >= 0 && event.key == 120: ret _hide(desktop, active, true)
                 if active >= 0 && event.key == 121: ret _maximize(desktop, active)
         if event.kind != TZ_EVENT_POINTER && event.kind != TZ_EVENT_BUTTON && event.kind != TZ_EVENT_SCROLL:
@@ -698,23 +741,27 @@ fn desktop_input(desktop:*Desktop, input:*GuiEvent) -> int:
         down:bool = event.kind == TZ_EVENT_BUTTON && event.key == 1 && primary
         if event.y >= desktop[0].screen.height - _task_height():
             tab:int = _tab_width(desktop[0].screen.width)
-            if down && event.x < 52: ret _menu(desktop,1)
-            if down && event.x < 52 + tab*5:
-                index:int = (event.x-52)/tab
+            if event.y < desktop[0].screen.height-58 || event.y >= desktop[0].screen.height-16 || event.x < 16: ret 0
+            if down && event.x < 16+tab: ret _menu(desktop,1)
+            if down && event.x < 16 + tab*6:
+                index:int = (event.x-16)/tab-1
                 if index == active: ret _hide(desktop, index, true)
                 ret _focus(desktop, index)
-            if down && event.x >= desktop[0].screen.width - 165: ret _focus(desktop,1)
-            if down && event.x >= desktop[0].screen.width - 265:
+            if desktop[0].screen.width < 640: ret 0
+            tray:Tray = _tray(desktop[0].screen.width,desktop[0].twelve)
+            if down && event.x >= tray.battery && event.x < tray.clock+tray.clock_width: ret _focus(desktop,1)
+            if down && event.x >= tray.net && event.x < tray.net+114:
                 ret toggle_net_popup(desktop,!desktop[0].net_popup)
             ret 0
-        if active < 0: ret 0
         i:int = 0
         index:int = active
         while i < 5:
             index = desktop[0].order[i]
             if desktop[0].views[index].visible && _contains(_chrome(&desktop[0].views[index]),event.x,event.y): break
             i += 1
-        if i == 5: ret 0
+        if i == 5:
+            if down: ret _shortcut_input(desktop,event.x,event.y)
+            ret 0
         view:*DesktopView = &desktop[0].views[index]
         if !view[0].visible || !_contains(_chrome(view), event.x, event.y): ret 0
         if down && _focus(desktop, index) < 0: ret -1
@@ -798,8 +845,8 @@ fn _paint_view(desktop:*Desktop, index:int, clip:*TzRect) -> int:
             if _fill(screen,clip,title,color) < 0: ret -1
             if !view[0].maximized && _fill(screen,clip,TzRect{x:title.x,y:title.y,w:title.w,h:1},edge) < 0: ret -1
             if _fill(screen,clip,TzRect{x:title.x,y:box.y-1,w:title.w,h:1},edge) < 0: ret -1
-            if _fill(screen,clip,TzRect{x:title.x+9,y:title.y+8,w:3,h:12},0x66DCFF) < 0: ret -1
-            if _text(screen,clip,title.x+20,title.y+7,view[0].title) < 0: ret -1
+            tezz_icon(clip as int,title.x+7,title.y+4,20,index)
+            if _text(screen,clip,title.x+34,title.y+7,view[0].title) < 0: ret -1
             k:int = 0
             while k < 3:
                 face:int = 0x172A43
@@ -807,7 +854,7 @@ fn _paint_view(desktop:*Desktop, index:int, clip:*TzRect) -> int:
                 if k == 2:
                     face = 0x592D42
                     rim = 0xA5586F
-                if _panel(screen,clip,TzRect{x:right-82+k*28,y:title.y+3,w:24,h:22},rim,face) < 0: ret -1
+                tezz_glass(clip as int,right-82+k*28,title.y+3,23,22,11,face,218)
                 k += 1
             if _fill(screen,clip,TzRect{x:right-75,y:title.y+14,w:10,h:1},0xF4FAFF) < 0: ret -1
             square:TzRect = TzRect{x:right-47,y:title.y+9,w:10,h:10}
@@ -956,12 +1003,204 @@ fn _wifi_paint(d:*Desktop,screen:*GuiSurface,clip:*TzRect) -> int:
         if _wifi_label(screen,clip,x+16,y+49,w-32,status,color,12) < 0: ret -1
         ret _wifi_button(screen,clip,x+w-150,foot,138,action,true)
 
+static let pending_shortcut:int = -1
+fn take_shortcut() -> int:
+    i:int = pending_shortcut
+    pending_shortcut = -1
+    ret i
+
+extern fn tezz_icon(clip:int,x:int,y:int,size:int,id:int) -> void
+extern fn tezz_glass(clip:int,x:int,y:int,w:int,h:int,r:int,tint:int,alpha:int) -> void
+
+static let places:[TzRect;134]
+static let picked:int = -1
+static let offset_x:int
+static let offset_y:int
+static let moved:bool
+static let before:TzRect
+
+fn _shortcut_rows(height:int) -> int:
+    ret frame._tz_max(1,(height-_task_height()-12)/92-1)
+
+fn tile(d:*Desktop,i:int) -> TzRect:
+    unsafe:
+        if places[i].w != 0: ret places[i]
+        rows:int = _shortcut_rows(d[0].screen.height)
+        x:int = 10
+        row:int = i
+        if i < 5:
+            x += (i/(rows+1))*100
+            row = i%(rows+1)
+        else:
+            x += ((5+rows)/(rows+1))*100
+            row = i-5-files.shortcut_page()
+            if i == 133: row = rows
+            ret TzRect{x:x,y:12+row*92,w:156,h:84}
+        ret TzRect{x:x,y:12+row*92,w:96,h:84}
+
+fn _shortcut_input(d:*Desktop,x:int,y:int) -> int:
+    unsafe:
+        rows:int = _shortcut_rows(d[0].screen.height)
+        i:int = 133
+        while i >= 0:
+            if i < 5 || (i == 133 && files.shortcut_count() > rows) || (i >= 5+files.shortcut_page() && i < 5+files.shortcut_count() && i < 5+files.shortcut_page()+rows):
+                b:TzRect = tile(d,i)
+                if _contains(b,x,y):
+                    picked = i
+                    before = b
+                    offset_x = x-b.x
+                    offset_y = y-b.y
+                    moved = false
+                    ret 0
+            i -= 1
+        ret 0
+
+fn _tile_drag(d:*Desktop,e:GuiEvent) -> int:
+    unsafe:
+        i:int = picked
+        if e.kind == TZ_EVENT_KEY && e.key == 27:
+            places[i] = before
+            picked = -1
+            ret desktop_invalidate(d)
+        if e.kind != TZ_EVENT_POINTER && e.kind != TZ_EVENT_BUTTON: ret 0
+        x:int = frame._tz_max(0,frame._tz_min(d[0].screen.width-before.w,e.x-offset_x))
+        y:int = frame._tz_max(0,frame._tz_min(d[0].screen.height-_task_height()-before.h,e.y-offset_y))
+        if x-before.x > 3 || before.x-x > 3 || y-before.y > 3 || before.y-y > 3: moved = true
+        if moved:
+            _mark(d,tile(d,i))
+            places[i] = TzRect{x:x,y:y,w:before.w,h:before.h}
+            _mark(d,places[i])
+        if (e.buttons&1) != 0: ret 0
+        picked = -1
+        if moved: ret 0
+        if i < 5: ret _focus(d,i)
+        if i == 133:
+            files.shortcut_more(_shortcut_rows(d[0].screen.height))
+            ret desktop_invalidate(d)
+        if i-5 >= files.shortcut_count(): ret 0
+        pending_shortcut = i-5
+        ret _focus(d,3)
+
+// A shortcut has a 31-byte name. Split on UTF-8 boundaries and keep the
+// extension on the second line even for a name made of very wide glyphs.
+fn _caption(screen:*GuiSurface,clip:*TzRect,b:TzRect,title:str) -> int:
+    unsafe:
+        limit:int = b.w-14
+        width:int = gui.gui_text_measure(title,12,500,"")
+        if width <= limit:
+            tezz_glass(clip as int,b.x+(b.w-width-12)/2,b.y+48,width+12,22,10,0x071329,147)
+            ret _text_c(screen,clip,b.x+(b.w-width)/2,b.y+52,title,0xFFFFFF,12)
+        first:[u8;32]
+        tail:[u8;36]
+        p:*u8 = title as *u8
+        n:int = frame._tz_min(31,len(title))
+        k:int = 0
+        while k < n:
+            first[k] = p[k]
+            k += 1
+        first[n] = 0 as u8
+        head:str = (&first[0]) as str
+        split:int = n
+        best:int = 0
+        while k > 0:
+            k -= 1
+            if ((p[k] as int)&192) != 128:
+                first[k] = 0 as u8
+                if gui.gui_text_measure(head,12,500,"") <= limit:
+                    if split == n: split = k
+                    suffix:str = (p+k) as str
+                    if gui.gui_text_measure(suffix,12,500,"") > limit: break
+                    if k > 0 && (p[k-1] == 45 || p[k-1] == 95 || p[k-1] == 32):
+                        best = k
+                        break
+        if best > 0: split = best
+        k = 0
+        while k < split:
+            first[k] = p[k]
+            k += 1
+        first[split] = 0 as u8
+        last:str = (p+split) as str
+        if gui.gui_text_measure(last,12,500,"") > limit:
+            k = split
+            while k < n:
+                tail[k+3] = p[k]
+                k += 1
+            tail[n+3] = 0 as u8
+            k = split
+            while k < n:
+                k += 1
+                if ((p[k] as int)&192) != 128:
+                    tail[k] = 46 as u8
+                    tail[k+1] = 46 as u8
+                    tail[k+2] = 46 as u8
+                    last = (&tail[k]) as str
+                    if gui.gui_text_measure(last,12,500,"") <= limit: break
+        a:int = gui.gui_text_measure(head,12,500,"")
+        z:int = gui.gui_text_measure(last,12,500,"")
+        width = frame._tz_max(a,z)+12
+        tezz_glass(clip as int,b.x+(b.w-width)/2,b.y+47,width,36,10,0x071329,165)
+        if _text_c(screen,clip,b.x+(b.w-a)/2,b.y+50,head,0xFFFFFF,12) < 0: ret -1
+        ret _text_c(screen,clip,b.x+(b.w-z)/2,b.y+65,last,0xFFFFFF,12)
+
+fn _shortcut_paint(d:*Desktop,clip:*TzRect) -> int:
+    unsafe:
+        screen:*GuiSurface = &d[0].screen
+        rows:int = _shortcut_rows(screen[0].height)
+        i:int = 0
+        while i < 134:
+            id:int = i
+            title:str = ""
+            if i < 5: title = d[0].views[i].title
+            else if i == 133 && files.shortcut_count() > rows:
+                title = "More"
+                id = 7
+            else if i >= 5+files.shortcut_page() && i < 5+files.shortcut_count() && i < 5+files.shortcut_page()+rows:
+                id = 6
+                if files.shortcut_app(i-5): id = 5
+                title = files.shortcut_name(i-5)
+            if len(title) > 0:
+                b:TzRect = tile(d,i)
+                overlap:TzRect
+                if frame.tz_rect_intersect(&overlap,&b,clip) != 0:
+                    tezz_icon(clip as int,b.x+(b.w-42)/2,b.y+2,42,id)
+                    if _caption(screen,clip,b,title) < 0: ret -1
+            i += 1
+        ret 0
+
+// Tile the active app and its most recent visible neighbour without
+// closing either document. Repeating the same shortcut restores the app.
+fn _split(d:*Desktop,side:int) -> int:
+    unsafe:
+        index:int = d[0].active
+        if index < 0: ret 0
+        width:int = d[0].screen.width
+        half:int = (width-12)/2
+        height:int = d[0].screen.height-_title_height()-_task_height()-8
+        i:int = 0
+        while i < 5:
+            idx:int = d[0].order[i]
+            v:*DesktopView = &d[0].views[idx]
+            if v[0].visible:
+                if half < 400 || (idx == 1 && half < 500) || (idx == 3 && half < 560) || (idx == 4 && half < 470):
+                    if i == 0: ret _maximize(d,index)
+                    ret 0
+                bounds:TzRect = TzRect{x:4+side*(half+4),y:_title_height()+4,w:half,h:height}
+                if !v[0].maximized: v[0].normal = v[0].bounds
+                if _set_bounds(d,idx,bounds) <= 0: ret 0
+                v[0].maximized = true
+                if i > 0: break
+                side = 1-side
+            i += 1
+        ret 0
+
+
 fn desktop_paint(desktop:*Desktop, clip:*TzRect) -> int:
     unsafe:
         screen:*GuiSurface = &desktop[0].screen
         if desktop[0].simple_wall:
             if _fill(screen,clip,clip[0],0x102239) < 0: ret -1
         else if tezz_wallpaper(clip[0].x,clip[0].y,clip[0].w,clip[0].h) < 0: ret -1
+        if _shortcut_paint(desktop,clip) < 0: ret -1
         active:int = desktop[0].active
         i:int = 4
         while i >= 0:
@@ -972,81 +1211,74 @@ fn desktop_paint(desktop:*Desktop, clip:*TzRect) -> int:
         width:int = screen[0].width
         if clip[0].y+clip[0].h <= top && desktop[0].menu == 0 && !desktop[0].net_popup && desktop[0].notice_until == 0: ret 0
         if clip[0].y+clip[0].h > top:
-            if _fill(screen,clip,TzRect{y:top,w:width,h:44},0x101D30) < 0: ret -1
-            if _fill(screen,clip,TzRect{y:top,w:width,h:1},0x465F80) < 0: ret -1
             tab:int = _tab_width(width)
-            if clip[0].x < 52:
-                if _panel(screen,clip,TzRect{x:6,y:top+5,w:40,h:34},0x426689,0x1B3851) < 0: ret -1
-                i = 0
-                while i < 4:
-                    if _fill(screen,clip,TzRect{x:16+(i%2)*11,y:top+12+(i/2)*11,w:9,h:9},0x66DCFF) < 0: ret -1
-                    i += 1
+            tezz_glass(clip as int,10,top+4,12+6*tab,54,27,0x102341,168)
             i = 0
-            while i < 5:
-                x:int = 52+i*tab
-                if x+tab > clip[0].x && x < clip[0].x+clip[0].w:
-                    rim:int = 0x354B66
-                    face:int = 0x182A40
-                    if active == i:
-                        rim = 0x63CAFF
-                        face = 0x22466B
-                    if _panel(screen,clip,TzRect{x:x,y:top+5,w:tab-5,h:34},rim,face) < 0: ret -1
-                    if desktop[0].views[i].visible || desktop[0].views[i].minimized:
-                        if _fill(screen,clip,TzRect{x:x+(tab-29)/2,y:top+36,w:24,h:2},0x59D6FF) < 0: ret -1
-                    label:int = desktop[0].views[i].label_width
-                    if label <= 0: label = 56
-                    if label > tab-11:
-                        if _text_c(screen,clip,x+5,top+16,desktop[0].views[i].title,0xF4FAFF,12) < 0: ret -1
-                    else if _text(screen,clip,x+(tab-5-label)/2,top+15,desktop[0].views[i].title) < 0: ret -1
+            while i < 6:
+                x:int = 16+i*tab
+                color:int = 0x54719A
+                alpha:int = 80
+                icon:int = i-1
+                if i == 0: icon = 8
+                if i > 0 && active == i-1:
+                    color = 0x488BCE
+                    alpha = 180
+                tezz_glass(clip as int,x,top+10,tab-4,42,frame._tz_min(21,(tab-4)/2),color,alpha)
+                size:int = frame._tz_min(tab-10,28)
+                tezz_icon(clip as int,x+(tab-4-size)/2,top+31-size/2,size,icon)
+                if i > 0 && (desktop[0].views[i-1].visible || desktop[0].views[i-1].minimized):
+                    if _fill(screen,clip,TzRect{x:x+(tab-18)/2,y:top+48,w:14,h:2},0xA7EEFF) < 0: ret -1
                 i += 1
-            if width >= 640 && clip[0].x+clip[0].w > width-265:
-                tray:int = 0x182A40
-                if desktop[0].net_popup: tray = 0x22466B
-                if _panel(screen,clip,TzRect{x:width-263,y:top+5,w:95,h:34},0x426689,tray) < 0: ret -1
-                if _panel(screen,clip,TzRect{x:width-100,y:top+5,w:95,h:34},0x426689,0x182A40) < 0: ret -1
-                link:str = "Net: Offline"
-                if !bare_net.is_enabled(): link = "Net: Off"
+            area:Tray = _tray(width,desktop[0].twelve)
+            if width >= 640 && clip[0].x+clip[0].w > area.net-6:
+                tray:int = 0x334D72
+                if desktop[0].net_popup: tray = 0x2478B5
+                tezz_glass(clip as int,area.net-6,top+4,width-area.net-4,54,27,0x102341,174)
+                tezz_glass(clip as int,area.net,top+10,114,42,21,tray,130)
+                tezz_glass(clip as int,area.battery,top+10,68,42,21,0x38527D,118)
+                tezz_glass(clip as int,area.clock,top+10,area.clock_width,42,21,0x38527D,118)
+                tezz_icon(clip as int,area.net+9,top+19,24,9)
+                link:str = "Offline"
+                if !bare_net.is_enabled(): link = "Off"
                 else if desktop[0].link == 1: link = "No cable"
                 if desktop[0].link == 2: link = "DHCP..."
                 if desktop[0].link == 3: link = "Ethernet"
-                if desktop[0].link == 5: link = "Starting..."
-                if desktop[0].link == 6: link = "Unavailable"
-                if desktop[0].phone == 2 && desktop[0].link != 3: link = "USB media"
+                if desktop[0].link == 5: link = "Starting"
+                if desktop[0].link == 6: link = "Offline"
+                if desktop[0].phone == 2 && desktop[0].link != 3: link = "Phone"
                 if desktop[0].phone == 1:
-                    if !bare_net.is_enabled(): link = "USB ready"
-                    else if desktop[0].link == 3: link = "USB online"
+                    if !bare_net.is_enabled(): link = "USB off"
+                    else if desktop[0].link == 3: link = "USB"
                 if tezz_station_online() != 0 && desktop[0].link == 3: link = "Wi-Fi"
-                if _text_c(screen,clip,width-256,top+16,link,0xF4FAFF,12) < 0: ret -1
+                if _center_text(screen,clip,area.net+34,top+24,62,link,0xF4FAFF,11) < 0: ret -1
                 hb_color:int = 0x2D425E
                 if desktop[0].blink && !desktop[0].quiet: hb_color = 0x59D6FF
-                if _fill(screen,clip,TzRect{x:width-181,y:top+19,w:6,h:6},hb_color) < 0: ret -1
-                if _panel(screen,clip,TzRect{x:width-164,y:top+5,w:60,h:34},0x426689,0x182A40) < 0: ret -1
+                if _fill(screen,clip,TzRect{x:area.net+98,y:top+28,w:6,h:6},hb_color) < 0: ret -1
                 pct:int = calendar.percent(desktop[0].power)
                 tone:int = 0xBACBDC
                 if pct >= 0 && pct <= 15: tone = 0xFFB880
                 if (desktop[0].power & 512) != 0: tone = 0x8CE6CD
                 if pct >= 0 && desktop[0].power < 256:
-                    if _text_c(screen,clip,width-150,top+8,"At boot",tone,10) < 0: ret -1
+                    if _center_text(screen,clip,area.battery,top+15,68,"At boot",tone,10) < 0: ret -1
                 else:
-                    if _panel(screen,clip,TzRect{x:width-145,y:top+9,w:21,h:9},tone,0x182A40) < 0: ret -1
-                    if _fill(screen,clip,TzRect{x:width-124,y:top+11,w:2,h:5},tone) < 0: ret -1
-                    if pct > 0 && _fill(screen,clip,TzRect{x:width-143,y:top+11,w:(17*pct+99)/100,h:5},tone) < 0: ret -1
-                if _text_c(screen,clip,width-148,top+22,calendar.battery(desktop[0].power),tone,11) < 0: ret -1
-                clock_x:int = width-78
-                if desktop[0].twelve: clock_x = width-89
-                if _text_c(screen,clip,clock_x,top+8,calendar.time(),0xF4FAFF,12) < 0: ret -1
-                if _text_c(screen,clip,width-84,top+23,calendar.date(),0xBACBDC,11) < 0: ret -1
+                    if _panel(screen,clip,TzRect{x:area.battery+23,y:top+17,w:21,h:9},tone,0x182A40) < 0: ret -1
+                    if _fill(screen,clip,TzRect{x:area.battery+44,y:top+19,w:2,h:5},tone) < 0: ret -1
+                    if pct > 0 && _fill(screen,clip,TzRect{x:area.battery+25,y:top+19,w:(17*pct+99)/100,h:5},tone) < 0: ret -1
+                if _center_text(screen,clip,area.battery,top+31,68,calendar.battery(desktop[0].power),tone,11) < 0: ret -1
+                if _center_text(screen,clip,area.clock,top+15,area.clock_width,calendar.time(),0xF4FAFF,12) < 0: ret -1
+                if _center_text(screen,clip,area.clock,top+31,area.clock_width,calendar.date(),0xBACBDC,11) < 0: ret -1
         if desktop[0].menu != 0:
             menu:TzRect = _menu_rect(screen[0].height)
-            if _fill(screen,clip,menu,0x182A43) < 0: ret -1
+            tezz_glass(clip as int,menu.x,menu.y,menu.w,menu.h,18,0x0B203E,225)
             if _text(screen,clip,24,menu.y+10,"TEZZOS   /   Apps") < 0: ret -1
             i = 0
             while i < 5:
-                if _text(screen,clip,32,menu.y+42+i*36,desktop[0].views[i].title) < 0: ret -1
+                tezz_icon(clip as int,25,menu.y+38+i*36,24,i)
+                if _text(screen,clip,62,menu.y+42+i*36,desktop[0].views[i].title) < 0: ret -1
                 i += 1
             restart:str = "Restart..."
             if desktop[0].menu == 2: restart = "Confirm restart"
-            if _fill(screen,clip,TzRect{x:8,y:menu.y+212,w:240,h:36},0x354568) < 0: ret -1
+            tezz_glass(clip as int,16,menu.y+211,224,32,16,0x425A85,160)
             if _text(screen,clip,32,menu.y+222,restart) < 0: ret -1
         if desktop[0].net_popup && clip[0].y < top:
             if desktop[0].wifi_page: ret _wifi_paint(desktop,screen,clip)

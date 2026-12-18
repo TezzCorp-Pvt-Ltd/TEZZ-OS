@@ -49,6 +49,10 @@ def use_volume(args, path, tag, scenario, *, uefi=False):
         "-qmp", "stdio", "-monitor", "none", "-display", "none", "-no-reboot",
         "-serial", "file:" + serial.as_posix(), "-vga", "std",
     ]
+    other = getattr(args, "other_sata", None)
+    if other:
+        command += ["-drive", f"if=none,format=raw,id=other,file={other.as_posix()}",
+                    "-device", "ide-hd,bus=ide.3,drive=other"]
     if uefi:
         nvram = out / "vars.fd"
         copyfile(args.vars, nvram)

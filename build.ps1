@@ -4,6 +4,8 @@ param(
     [string]$OutputDir = "build",
     [switch]$Iso,
     [switch]$UsbImage,
+    [string]$UpdatePublicKey,
+    [long]$FactorySequence = 35,
     [switch]$Run
 )
 
@@ -60,7 +62,11 @@ try {
     $common = @($triple, "-std=c11", "-O2", "-flto", "-mcmodel=kernel", "-mno-red-zone",
         "-ffreestanding", "-fno-pie", "-fno-stack-protector", "-fno-unwind-tables",
         "-fno-asynchronous-unwind-tables", "-I", $runtime, "-DTN_MINIC_HOSTED_C_ABI=1")
-    $sources = @($desktop, "desktop/platform.c", "desktop/typography.c", "drivers/xhci.c", "drivers/ahci.c", "drivers/storage.c", "drivers/fat_import.c", "drivers/mtp.c", "drivers/power_ec.c", "drivers/e1000.c", "drivers/net_stack.c")
+    Invoke-BuildTool clang @($triple,"-Os","-ffreestanding","-fpie","-fno-stack-protector","-mno-red-zone","-c","kernel/worker.c","-o","$out/worker.o")
+    Invoke-BuildTool ld.lld @("-m","elf_x86_64","-T","tools/worker.ld","--oformat=binary","$out/worker.o","-o","$out/worker.bin")
+    Invoke-BuildTool clang @($triple,"-Wa,-I$out","-c","kernel/worker_blob.s","-o","$out/worker_blob.o")
+    $objects += "$out/worker_blob.o"
+    $sources = @($desktop, "kernel/tasks.c", "desktop/platform.c", "desktop/typography.c", "drivers/xhci.c", "drivers/ahci.c", "drivers/storage.c", "drivers/fat_import.c", "drivers/mtp.c", "drivers/power_ec.c", "drivers/e1000.c", "drivers/hda.c", "drivers/net_stack.c")
     $sources += @("gui_scanout.c", "gui_surface_heap.c", "hardware/common/minic.c") |
         ForEach-Object { Join-Path $runtime $_ }
     foreach ($source in $sources) {
@@ -71,7 +77,13 @@ try {
     }
     $tlsFlags = @("-Os", "-fno-builtin", "-Idrivers/tls-include", "-Ivendor/bearssl/inc",
         "-Ivendor/bearssl/src", "-DBR_RDRAND=0", "-DBR_AES_X86NI=0", "-DBR_SSE2=0")
-    $tlsSources = @("drivers/https.c", "drivers/wifi.c", "drivers/ssh.c") + @(Get-ChildItem vendor/bearssl/src -Recurse -Filter *.c |
+    if ($UpdatePublicKey) {
+        Invoke-BuildTool python @("tools/release.py", "header", $UpdatePublicKey, (Join-Path $out "update_key.h"))
+        $tlsFlags += @("-DTEZZ_UPDATE_KEY", "-I", $out)
+    } elseif ($UsbImage) {
+        Write-Warning "No release key supplied. This USB will reject all downloaded updates."
+    }
+    $tlsSources = @("drivers/update.c", "drivers/install.c", "drivers/https.c", "drivers/wifi.c", "drivers/ssh.c") + @(Get-ChildItem vendor/bearssl/src -Recurse -Filter *.c |
         Sort-Object FullName | ForEach-Object { $_.FullName })
     foreach ($source in $tlsSources) {
         $object = Join-Path $out ("tls-{0}.o" -f [IO.Path]::GetFileNameWithoutExtension($source))
@@ -108,11 +120,19 @@ try {
             $pending = Join-Path $out ("usb-" + [Guid]::NewGuid().ToString("N") + ".img")
             Invoke-BuildTool python @("tools/efi_payload.py", $elf, $payload)
             Invoke-BuildTool clang @($efiTarget, "-c", $payload, "-o", $embedded)
-            Invoke-BuildTool clang ($efiFlags + @("-fno-builtin", "-DTEZZ_EFI_EMBED_KERNEL", "-c", "boot/uefi_platform.c", "-o", $adapter))
-            Invoke-BuildTool lld-link @("/nodefaultlib", "/subsystem:efi_application", "/entry:tezz_efi_entry",
-                "/machine:x64", "/opt:ref", "/out:$standalone", $efiCore, $adapter, $efiEntry, $embedded)
+            $verifyObjects = @()
+            $crypto = $tlsSources | Where-Object { $_ -match '[\\/](i31_.*|ccopy|i32_div32|ec_prime_i31|ec_secp.*|ecdsa_i31_bits|ecdsa_i31_vrfy_raw|sha2small|dec32be|enc32be|enc64be)\.c$' }
+            foreach ($source in $crypto) {
+                $object = Join-Path $out ("verify-{0}.obj" -f [IO.Path]::GetFileNameWithoutExtension($source))
+                Invoke-BuildTool clang ($efiFlags + $tlsFlags + @("-c", $source, "-o", $object))
+                $verifyObjects += $object
+            }
+            Invoke-BuildTool clang ($efiFlags + $tlsFlags + @("-DTEZZ_AB", "-DTEZZ_EFI_EMBED_KERNEL", "-c", "boot/uefi_platform.c", "-o", $adapter))
+            Invoke-BuildTool lld-link (@("/nodefaultlib", "/subsystem:efi_application", "/entry:tezz_efi_entry",
+                "/machine:x64", "/opt:ref", "/out:$standalone", $efiCore, $adapter, $efiEntry, $embedded) + $verifyObjects)
             Invoke-BuildTool $TezzC @("buildexe", "tools/uefi_usb.tn", $builder)
             Invoke-BuildTool $builder @($standalone, "vendor/intel/LICENCE.iwlwifi-firmware", $pending)
+            Invoke-BuildTool python @("tools/release.py", "prepare", $pending, "$FactorySequence")
             Move-Item -LiteralPath $pending -Destination $usb -Force
             $digest = (Get-FileHash -Algorithm SHA256 -LiteralPath $usb).Hash.ToLowerInvariant()
             Set-Content -LiteralPath "$usb.sha256" -Value "$digest  tezzos-usb.img" -Encoding Ascii

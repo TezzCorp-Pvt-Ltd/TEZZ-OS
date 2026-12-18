@@ -1,0 +1,118 @@
+import "vfs"
+import "tn_runner"
+import "tez_manifest"
+
+extern fn sys_memcpy(dst:int,src:int,count:int) -> int
+
+static let dest:[u8;64]
+static let exit_code:int
+
+fn code() -> int: ret exit_code
+fn destination() -> str:
+  unsafe: ret (&dest[0]) as str
+
+fn _path(root:str,id:str) -> str:
+  unsafe:
+    p:*u8 = root as *u8
+    i:int = 0
+    while p[i] != 0:
+      dest[i] = p[i]
+      i += 1
+    p = id as *u8
+    j:int = 0
+    while p[j] != 0:
+      dest[i+j] = p[j]
+      j += 1
+    i += j
+    dest[i] = 46 as u8
+    dest[i+1] = 116 as u8
+    dest[i+2] = 101 as u8
+    dest[i+3] = 122 as u8
+    dest[i+4] = 0 as u8
+  ret destination()
+
+fn _suffix(path:str,ext:str) -> bool:
+  n:int = vfs._vfs_strlen(path)-vfs._vfs_strlen(ext)
+  if n <= 0: ret false
+  // FAT short names normally surface uppercase. Preserve the actual path.
+  unsafe:
+    s:*u8 = path as *u8
+    e:*u8 = ext as *u8
+    i:int = 0
+    while e[i] != 0:
+      c:int = s[n+i] as int
+      if c >= 65 && c <= 90: c += 32
+      if c != e[i] as int: ret false
+      i += 1
+  ret true
+
+// Generate editable source without touching an existing project.
+fn new_project(id:str) -> str:
+  exit_code = -1
+  size:int = vfs._vfs_strlen(id)
+  if !tez_manifest.valid_id(id,size): ret "Invalid application ID"
+  path:str = _path("/home/",id)
+  dest[8+size] = 110 as u8
+  dest[9+size] = 0 as u8
+  if vfs.vfs_resolve_path(path) >= 0: ret "Destination already exists"
+  unsafe:
+    buf:[u8;192]
+    head:str = "// TEZ1 "
+    tail:str = " 1.0.0\nfn main() -> int:\n  say \"Hello from TEZZOS\"\n  say 6*7\n  ret 0\n"
+    total:int = 8+size+vfs._vfs_strlen(tail)
+    sys_memcpy((&buf[0]) as int,head as int,8)
+    sys_memcpy((&buf[8]) as int,id as int,size)
+    sys_memcpy((&buf[8+size]) as int,tail as int,total-8-size+1)
+    text:str = (&buf[0]) as str
+    if !tez_manifest.parse(text,total) || tn_runner.run(text,total) != 0: ret "Invalid template"
+    if vfs.write_bytes(path,text,total) != total:
+      if vfs.vfs_resolve_path(path) > 0: vfs.vfs_remove(path)
+      ret "Cannot create source"
+  exit_code = 0
+  ret "Created"
+
+// 1 install, 2 launch by ID, 3 remove by ID, 4 inspect, 5 pack, 6 launch by path, 7 new.
+// Validation uses only the side-effect-free console evaluator. No install hooks.
+fn action(op:int,arg:str) -> str:
+  exit_code = -1
+  if op == 7: ret new_project(arg)
+  path:str = arg
+  if op == 2 || op == 3:
+    if !tez_manifest.valid_id(arg,vfs._vfs_strlen(arg)): ret "Invalid application ID"
+    path = _path("/home/apps/",arg)
+  else if op == 5:
+    if !_suffix(path,".tn"): ret "Expected a .tn source"
+  else if !_suffix(path,".tez"): ret "Expected a .tez bundle"
+  node:int = vfs.vfs_resolve_path(path)
+  if node <= 0 || vfs.readable_file(node) == 0: ret "Bundle missing or unreadable"
+  n:int = vfs.node_size(node)
+  text:str = vfs.vfs_read_file(path)
+  if n < 1 || n > 4096 || vfs._vfs_strlen(text) != n: ret "Need text up to 4096 bytes"
+  if !tez_manifest.parse(text,n): ret "Invalid TEZ1 manifest"
+  if (op == 2 || op == 3) && vfs._vfs_streq(arg,tez_manifest.id()) == 0: ret "Application ID mismatch"
+  if op == 3:
+    if vfs.vfs_remove(path) != 0: ret "Remove failed"
+    exit_code = 0
+    ret "Removed"
+  result:int = tn_runner.run(text,n)
+  if result < 0: ret "Invalid or unsupported console source"
+  if op == 2 || op == 6:
+    if op == 6 && vfs._vfs_streq(path,_path("/home/apps/",tez_manifest.id())) == 0: ret "Install the app first"
+    exit_code = result
+    ret tn_runner.result()
+  if op == 4:
+    exit_code = 0
+    ret "TEZ1 console, unsigned"
+  if op != 1 && op != 5: ret "Unknown operation"
+  root:str = "/home/apps/"
+  if op == 5: root = "/home/"
+  if op == 1 && vfs.vfs_resolve_path("/home/apps") < 0:
+    if vfs.vfs_mkdir("/home/apps") < 0: ret "Cannot create apps directory"
+  target:str = _path(root,tez_manifest.id())
+  if vfs.vfs_resolve_path(target) >= 0: ret "Destination already exists"
+  if vfs.vfs_copy(path,target) != n:
+    if vfs.vfs_resolve_path(target) > 0: vfs.vfs_remove(target)
+    ret "Copy failed"
+  exit_code = 0
+  if op == 5: ret "Packed"
+  ret "Installed"

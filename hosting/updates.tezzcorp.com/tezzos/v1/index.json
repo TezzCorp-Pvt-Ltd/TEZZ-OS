@@ -1,0 +1,16 @@
+{
+  "schema": 1,
+  "product": "tezzos",
+  "state": "preview",
+  "install_enabled": false,
+  "channels": {
+    "stable": "latest/stable.json",
+    "beta": "latest/beta.json",
+    "developer": "latest/developer.json",
+    "canary": "latest/canary.json"
+  },
+  "capabilities": "capabilities.json",
+  "history": "history.json",
+  "recovery": "recovery.json",
+  "default_channel": "stable"
+}

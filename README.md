@@ -1,10 +1,22 @@
-# TEZZOS 0.1.25 (hardware test build)
+# TEZZOS 0.1.37 (hardware test build)
 
 TEZZOS is a freestanding x86-64 operating system written in TezzNative. The TEZZOS UEFI loader prepares page tables and hands the memory map and framebuffer to TEZZ KERNAL. The hybrid ISO also boots through the [TEZZOS BIOS loader](boot/bios.s). Both paths use the same kernel entry and boot information structure.
 
 The [0.1.22 desktop](https://tezznative.org/download/tezzos/0.1.22/desktop.png) has framed windows, separate taskbar buttons, a larger pointer and padding around Terminal text. The input caret blinks every half second while Terminal has focus. The [network panel](https://tezznative.org/download/tezzos/0.1.22/network.png) separates Wi-Fi diagnostics from Ethernet. Both screenshots show QEMU.
 
-### Testing 0.1.25
+### Testing 0.1.37
+
+Use the [matching TezzNative networking SDK](https://github.com/TezzCorp-Pvt-Ltd/TezzNative/commit/6f114ea6497e85c6e31248aee2f92f019e5a4262) and its pinned TEZZC submodule. See [GEMINI.md](GEMINI.md) for the build layout, test commands and an evaluation task for Gemini.
+
+Follow the [Dell 0.1.37 guide](docs/DELL_037.md) for the signed SSD update, Intel cursor checks, Bluetooth audio tests and isolated browser scripts. The [0.1.36 results](docs/DELL_036.md) include the owner's physical display check. This is a private preview. Preserve existing installations while qualifying it.
+
+For a fresh SATA installation, use the [graphical Setup guide](docs/SETUP.md). Build with `./tools/preview.ps1` and select `build/preview037/tezzos-installer.img` for a disposable UEFI test. Press **F7 > Try / Install / Repair**. Keep the original persistent USB intact. Setup R2 adds **Erase entire disk** for dedicated GPT installations. This destroys all existing partitions on the selected disk. Only this mode accepts the Dell's saturated protective size after both GPT copies validate.
+
+Use the [persistent USB and update guide](docs/USB_UPDATES.md) for TEZZOS Setup, signing, A/B recovery and release publishing. Enrolled A/B USB systems and fresh native A/B installations support compatible signed kernel updates. The ISO remains a live and recovery build.
+
+- Open **F4 → Devices** for boot media, home storage, USB devices and PCI functions. Normal UEFI boot records up to 16 firmware-visible disks. Run `lsblk` for the full list. A detected disk may have no mounted filesystem. See the [Phase 1 checks](docs/IMPLEMENTATION_PLAN.md#phase-1-evidence).
+- Minimize windows to see built-in tools, readable home files and installed console apps. Run `tezz new local.demo` to create a project. See the [bundle, installation and removal guide](docs/TEZ_APPS.md).
+- **F5** accepts bare DNS names using HTTPS. **Ctrl+S** saves responses up to 64 KiB. The [compiled TezzNative network SDK guide](docs/NETWORK_SDK.md) covers TCP, UDP, HTTP and TLS limits. This build requires the accompanying parent SDK changes in `bare_net.tn` and `bare_http.tn`.
 
 See the [workspace guide](docs/WORKSPACE_0.1.25.md) for Notes, Files, Settings, device import, locally approved SSH file exchange, the console interpreter and hardware checks. This is an experimental build. The desktop and network services still run in kernel space.
 
@@ -17,7 +29,7 @@ Build the current source with `powershell -ExecutionPolicy Bypass -File build.ps
 ### Also included from 0.1.23
 
 - Intel 8265 discovery now reconciles the primary channel advertised by the access point with the scan channel. Idle links send keepalives. WPA2 and WPA3 Personal can renew group keys. Check `wifi` for idle probes, group renewals and any disconnect reason reported by the access point.
-- [Read-only SSH diagnostics](docs/tezz_desktop.md#ssh-diagnostics) are off by default. Run `ssh on` locally and use [the client helper](tools/tezz_ssh.py) from a second computer on the same trusted LAN. This is experimental kernel code.
+- [Read-only SSH diagnostics](docs/tezz_desktop.md#ssh-diagnostics) are off by default. Run `ssh on` locally for a timed session or `ssh dev` for an untimed development session and use [the client helper](tools/tezz_ssh.py) from a second computer on the same trusted LAN. This is experimental kernel code.
 
 ### What's new in 0.1.22
 
@@ -49,7 +61,7 @@ Run `net` for Ethernet and DHCP status. The emulated Intel 82540EM passed DHCP a
 qemu-system-x86_64 -machine q35 -m 512M -cdrom build/tezzos.iso -boot d -serial stdio -vga std -netdev user,id=lan,restrict=on -device e1000,netdev=lan
 ```
 
-Use `gpuinfo` for the detected PCI display controller and the actual framebuffer geometry. `tezz list` shows built-in tools available in the shell.
+Use `gpuinfo` for the detected PCI display controller and the actual framebuffer geometry. `tezz list` shows built-in tools and installed console bundles.
 `version` and `cat /boot/kernel.info` report the active loader. To boot the UEFI path in QEMU, supply OVMF firmware as shown in the verifier command below.
 
 ## Build from source
@@ -89,7 +101,7 @@ For a physical x64 boot, copy the ISO to a spare USB drive as a disk image, then
 
 ## Persistent home directory
 
-TEZZFS v1 mounts `/home` from a marked volume on a SATA/AHCI disk or supported xHCI USB storage with 512-byte logical sectors. The kernel looks on AHCI first. The 0.1.25 UEFI USB image includes a 4 MiB TEZZFS partition with a **1 MiB unencrypted snapshot limit**, including file metadata. Keep the drive connected through shutdown. Use a spare USB without sensitive data. Without a recognized volume, `/home` runs in RAM. A new TEZZFS volume starts empty. Ordinary disks without the format marker are left untouched.
+TEZZFS 2.0 stores up to 1,024 records on a marked home volume. The 52 MiB A/B preview includes a 4 MiB unencrypted home partition with 2,030,592 bytes of usable file space per generation. Standalone images can use up to 32 MiB. The A/B boot path selects its own USB home. The live ISO can use a marked SATA or USB volume. Without one the session runs in memory.
 
 ```sh
 python tools/tezzfs_image.py build/home.img
@@ -100,7 +112,7 @@ qemu-system-x86_64 -machine q35 -m 512M -cdrom build/tezzos.iso -boot d -serial 
 
 Use `sync` to commit shell changes. **Save note**, `shutdown`, and `reboot` also commit a mounted home volume. Only the contents of `/home` are persistent.
 
-TEZZFS alternates between two checksummed snapshots of up to 1 MiB each. It writes the inactive payload, flushes it, reads it back and verifies its CRC before writing the new header. After a second flush it checks the header CRC, generation, size, entry count and payload checksum before switching the active slot. The disk format stays at v1. A failed commit leaves the previous slot available. If the last flush or read fails, the outcome of the new write is uncertain until remount.
+Use df for committed free space and lsblk for the generation. The allocator writes into the inactive arena and checks the index and each file before publishing a header. Keep the drive attached through shutdown. Back up before migration. Existing v1 volumes keep their original limits until migrated.
 [TEZZFS format](docs/tezzfs.md).
 
 ```sh
@@ -159,8 +171,8 @@ The optional `--usb` flag runs with the i8042 controller disabled and adds a boo
 | Display | Validated 32-bit RGB masks from GOP or VBE, a bitmap console, and retained TezzNative widgets. The desktop publishes damaged rectangles and uses its own backbuffer. | Physical display validation, display mode changes, and native GPU acceleration. |
 | Input and timing | Interrupt-driven i8042 input, bounded polling, optional serial input, xHCI root-port keyboards and relative mice. Hotplug produces a desktop notice and a PC speaker chime. | Physical USB and speaker validation, hubs and richer HID reports. |
 | Memory | Boot memory-map-based physical allocation, a kernel heap, and four-level kernel page mapping for MMIO. | Process address spaces, full memory protection, and multi-core support. |
-| OS services | TezzShell, VFS, Files, Notes, Settings, text Browser, SATA/AHCI and experimental USB mass storage. | Physical USB persistence, NVMe, process isolation and executable loading. |
-| Network | USB RNDIS and Intel 82540EM DHCPv4 in QEMU, CDC NCM in driver tests, PCI inventory and experimental I219 support. ARP, IPv4, DNS A, four TCP channels, link-local IPv6 and asynchronous HTTP and HTTPS GET. | Physical Wi-Fi validation, broader Ethernet coverage, routed IPv6, AAAA lookup and TLS 1.3. |
+| OS services | TezzShell, VFS, Files, Notes, Settings, text Browser, SATA/AHCI and experimental USB mass storage. | Physical USB persistence, native NVMe I/O, process isolation and native executable loading. |
+| Network | USB RNDIS and Intel 82540EM DHCPv4 in QEMU, CDC NCM in driver tests, PCI inventory and experimental I219 support. ARP, IPv4, DNS A, four TCP channels, link-local IPv6 and UDP request/reply and asynchronous HTTP and HTTPS GET, HEAD and POST. | Physical Wi-Fi validation, broader Ethernet coverage, routed IPv6, AAAA lookup and TLS 1.3. |
 | Architecture | x86-64 kernel and x64 ISO. | Native ARM64 kernel port. |
 
 Architectural details and the platform references are in [Desktop and hardware integration](docs/tezz_desktop.md).

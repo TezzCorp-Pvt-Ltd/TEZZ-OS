@@ -72,9 +72,11 @@ static void hmac(const br_hmac_key_context *key,const void *data,unsigned n,uint
     br_hmac_out(&h,out);
     erase(&h,sizeof h);
 }
+#ifdef WIFI_TEST
+static unsigned test_nonce;
+#endif
 static int nonce(uint8_t *out) {
 #ifdef WIFI_TEST
-    static unsigned test_nonce;
     for(unsigned i=0;i<32;i++) out[i]=i+1+32*(test_nonce%6);
     test_nonce++;
 #else

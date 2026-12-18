@@ -41,7 +41,11 @@ objects+=("$out/tezzos.o")
 common=("$triple" -std=c11 -O2 -flto -mcmodel=kernel -mno-red-zone -ffreestanding
     -fno-pie -fno-stack-protector -fno-unwind-tables -fno-asynchronous-unwind-tables
     -I "$runtime" -DTN_MINIC_HOSTED_C_ABI=1)
-for source in "$out/desktop.c" desktop/platform.c desktop/typography.c drivers/xhci.c drivers/ahci.c drivers/storage.c drivers/power_ec.c drivers/e1000.c drivers/net_stack.c "$runtime"/{gui_scanout.c,gui_surface_heap.c,hardware/common/minic.c}; do
+"$clang" "$triple" -Os -ffreestanding -fpie -fno-stack-protector -mno-red-zone -c kernel/worker.c -o "$out/worker.o"
+"$lld" -T tools/worker.ld --oformat=binary "$out/worker.o" -o "$out/worker.bin"
+"$clang" "$triple" "-Wa,-I$out" -c kernel/worker_blob.s -o "$out/worker_blob.o"
+objects+=("$out/worker_blob.o")
+for source in kernel/tasks.c "$out/desktop.c" desktop/platform.c desktop/typography.c drivers/xhci.c drivers/ahci.c drivers/storage.c drivers/fat_import.c drivers/mtp.c drivers/power_ec.c drivers/e1000.c drivers/hda.c drivers/net_stack.c "$runtime"/{gui_scanout.c,gui_surface_heap.c,hardware/common/minic.c}; do
     flags=(-fno-builtin)
     if [[ $source == "$out/desktop.c" ]]; then flags=(-fbuiltin -Dmain=tezz_desktop_main); fi
     name=${source##*/}
@@ -49,7 +53,7 @@ for source in "$out/desktop.c" desktop/platform.c desktop/typography.c drivers/x
     "$clang" "${common[@]}" "${flags[@]}" -c "$source" -o "$object"
     objects+=("$object")
 done
-for source in drivers/https.c drivers/wifi.c drivers/ssh.c vendor/bearssl/src/*/*.c; do
+for source in drivers/update.c drivers/install.c drivers/https.c drivers/wifi.c drivers/ssh.c vendor/bearssl/src/*/*.c; do
     name=${source##*/}
     object=$out/tls-${name%.c}.o
     "$clang" "${common[@]}" -Os -fno-builtin -Idrivers/tls-include -Ivendor/bearssl/inc \

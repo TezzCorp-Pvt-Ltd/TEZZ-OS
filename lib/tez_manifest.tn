@@ -1,0 +1,69 @@
+// TEZ1 is one plain console source with a required first-line manifest.
+static let name:[u8;28]
+static let version:[u8;18]
+
+fn id() -> str:
+  unsafe: ret (&name[0]) as str
+
+fn release() -> str:
+  unsafe: ret (&version[0]) as str
+
+fn valid_id(text:str,n:int) -> bool:
+  if n < 3 || n > 27: ret false
+  unsafe:
+    p:*u8 = text as *u8
+    labels:int = 1
+    i:int = 0
+    first:bool = true
+    while i < n:
+      c:int = p[i] as int
+      if c >= 97 && c <= 122: first = false
+      else if first: ret false
+      else if c == 46:
+        labels += 1
+        first = true
+      else if c < 48 || c > 57: ret false
+      i += 1
+    ret labels >= 2 && !first
+
+fn parse(text:str,n:int) -> bool:
+  name[0] = 0 as u8
+  version[0] = 0 as u8
+  if text == 0 || n < 19 || n > 4096: ret false
+  unsafe:
+    p:*u8 = text as *u8
+    tag:*u8 = "// TEZ1 " as *u8
+    i:int = 0
+    while i < n:
+      if i < 8 && p[i] != tag[i]: ret false
+      if p[i] > 126 || (p[i] < 32 && p[i] != 9 && p[i] != 10 && p[i] != 13): ret false
+      i += 1
+    i = 8
+    while i < n && p[i] != 32: i += 1
+    if i == n || !valid_id((p+8) as str,i-8): ret false
+    size:int = i-8
+    i += 1
+    start:int = i
+    part:int = 0
+    while part < 3:
+      if part > 0:
+        if i == n || p[i] != 46: ret false
+        i += 1
+      begin:int = i
+      while i < n && p[i] >= 48 && p[i] <= 57: i += 1
+      if begin == i || i-begin > 5 || (i-begin > 1 && p[begin] == 48): ret false
+      part += 1
+    end:int = i
+    if i < n && p[i] == 13: i += 1
+    if i >= n || p[i] != 10: ret false
+    i = 0
+    while i < size:
+      name[i] = p[8+i]
+      i += 1
+    name[size] = 0 as u8
+    i = 0
+    while i < end-start:
+      version[i] = p[start+i]
+      i += 1
+    version[i] = 0 as u8
+    ret true
